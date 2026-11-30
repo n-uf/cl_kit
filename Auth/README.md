@@ -2,10 +2,11 @@
 
 The Claude Code sign-in of a profile's ONE folder, in one Swift module. It answers one question: which account is this
 folder signed in to, and is that verified or guessed. Around it: the folder's Keychain item names (never read here: an
-app that reads the item passes its own `StoredSignInReader`), the watch for a changed sign-in, and Claude Code's own
-sign-in, renew and sign-out on the folder.
+app that reads the item passes its own `StoredSignInReader`), the watch for a changed sign-in, Claude Code's own
+sign-in, renew and sign-out on the folder, and its week reset (`WeekReset`: whether to offer it, and the Terminal script
+that runs it).
 
-It sits beside ProfileCore (`Core/`), above it: it imports ProfileCore (`Login`, `AccountID`, `AccountIdentity`), and
+It sits beside ProfileCore (`Core/`), above it: it imports ProfileCore (`AccountID`, `AccountIdentity`, the usage types), and
 ProfileCore never imports it (ProfileCore stays Foundation-only, with no Keychain and no processes). It is built
 as a static library after ProfileCore and Runs (`scripts/modules.sh`); cl_audit's app and cl_quick link it (cl_audit's
 widget doesn't), each from its vendored copy of cl_kit.
@@ -20,7 +21,8 @@ transcripts); cl_quick took `AccountKey` and the process trail (`ProcessTrail`, 
 | `Folder.swift` | `AuthFolder`: the folder's path, default or not (`~/.claude` however spelled), its record (`.claude.json`), its Keychain item names (`Claude Code-credentials`, or `-` and 8 hex of the path's SHA-256), the environment a `claude` run on it gets (no key or other provider; `CLAUDE_CONFIG_DIR` set, or unset for the default folder), and `isReady` (there as a plain folder; never made) |
 | `Identity.swift` | `SignedInAccount` from each source (`record`: guessed; `process`, a running claude's `initialize` account, and `server`, Anthropic's reply about the sign-in: verified), `match` (ProfileCore's one seat comparison), `filled(from:)` (a verified word with the record's ids on its seat), and `FolderSignIn.answer`, Claude Code's account on the folder: `verified`, `seatNotKnown`, `guessed`, `differs` or `none`, and `numbersBelongTo`, whose the verified source's numbers are |
 | `RecordReader.swift` | `FolderRecordReader`: the one `.claude.json` reader (oauthAccount's named fields only, bounded, parsed again only when the stamp moved, `generation` counting each change for every caller); `AuthTools.reader` and `SignInChangeWatch.look(_:folder:)` read through it; an instance the app owns |
-| `StoredSignIn.swift` | `StoredSignInReader`: the one door to a stored sign-in; ClaudeAuth names no store and reads none |
+| `StoredSignIn.swift` | `StoredSignInReader`: the one door to a stored sign-in, and `Login`, what it returns (a token with its expiry and plan, none, refused, unreadable; here since 26.11.11, its parser the app's); ClaudeAuth names no store and reads none |
+| `WeekReset.swift` | `WeekReset`, Claude's week reset through Claude Code itself (the kit reads, counts and claims nothing). The gate: the folder record's cached features (`cachedGrowthBookFeatures ?? cachedFeatureFlags`, named keys only, the bounded read), offered when `tengu_cedar_ember` is on, `tengu_nifty_lemur` isn't, and the chosen object's stamp is under 24 h old, at most 5 min ahead and newer than the app's last sign-in (`flags`, `on`, `offered`, and `Gate`, read again only when the record changes). The threshold: the week at 95% or more, or the week (or a window not said) holding the account back, never a 5-hour-only full (`wanted`). The command `claude "/limit-reset weekly"` (`command`, `arguments`) and its Terminal script (`scriptLines`, `writeScript`: home, the provider variables unset, CLAUDE_CONFIG_DIR set and the folder checked again, or unset for the default folder, then an end mark) |
 | `Watch.swift` | `RecordStamp` and `SignInChangeWatch`: another account signed in to the folder since the last look (signing out isn't a change) |
 | `Runs.swift` | `ClaudeCommand`, `AuthRun` (renew's "Reply with OK." on Haiku, `claude auth logout`, the real runner), `SignInScript` (`claude auth login --claudeai --email` in Terminal; `Watch`, the files ClaudeSignIn follows; `write`, the owner-only file writer) |
 | `Authenticator.swift` | `Authenticator`: one folder's sign-in behind one type, with every tool in `AuthTools` (the stored sign-in reader, the runner, Terminal, the launch guard, the record reader, the environment); `RecordFile`, the bounded record read (`read`, `oauthAccount`) |
