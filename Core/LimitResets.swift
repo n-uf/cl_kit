@@ -55,16 +55,20 @@ public struct LimitResets: Equatable {
         public var isSession: Bool { !isWeek && (kind == .session || clears.contains("five_hour")) }
         /// It resets something else (a model's own limit, a kind not known): neither the week nor the session.
         public var isOther: Bool { !isWeek && !isSession }
-        /// It can be used now: the reply says so, and it has resets left (or doesn't say how many).
-        public var usable: Bool { usableNow == true && (resetsLeft ?? 1) > 0 }
+        /// It can be used now: the reply says so (`usable_now` true) and says resets are left (`resets_left` above 0). One
+        /// count rule everywhere: a count not said (or not a count) is 0.
+        public var usable: Bool { usableNow == true && (resetsLeft ?? 0) > 0 }
+        /// It can be claimed now: usable, and it has an id to name.
+        public var claimable: Bool { usable && id != nil }
     }
 
-    /// A week grant that can't be used now: why (as given) and when its grant ends, either may be missing.
+    /// A week grant that can't be used now: why (as given), and when the grant itself ends (`grantEnds`, its `ends_at`).
+    /// That is the grant's end, not when it can be used again: the reply doesn't say that. Either may be missing.
     public struct Cooldown: Equatable {
         public var grant: Grant
         public var reason: String?
-        public var until: Date?
-        public init(grant: Grant, reason: String?, until: Date?) { self.grant = grant; self.reason = reason; self.until = until }
+        public var grantEnds: Date?
+        public init(grant: Grant, reason: String?, grantEnds: Date?) { self.grant = grant; self.reason = reason; self.grantEnds = grantEnds }
     }
 
     /// The grants, in the reply's order (at most `grantsMax`).
@@ -72,8 +76,8 @@ public struct LimitResets: Equatable {
 
     public init(grants: [Grant] = []) { self.grants = grants }
 
-    /// The largest reply read (bytes): a larger one is no answer. And the most grants, labels' and reasons' length, and
-    /// the clears kept per grant.
+    /// The largest reply read (bytes): a larger one is no answer. And the most grants, the longest id, label and reason
+    /// (a longer id is none, never cut: it is sent back), and the clears kept per grant.
     public static let replyMax = 1 << 20
     public static let grantsMax = 64
     public static let textMax = 200
@@ -87,37 +91,62 @@ public struct LimitResets: Equatable {
     }
 
     /// The same from a reply already parsed (the usage reply's object).
+    /// The same from a reply already parsed (the usage reply's object). Entries that aren't objects are dropped before
+    /// the cap, so they can't hide grants.
     public static func of(_ j: [String: Any]) -> LimitResets {
         let list = ((j["cedar_ember"] as? [String: Any])?["grants"] ?? j["grants"]) as? [Any] ?? []
-        return LimitResets(grants: list.prefix(grantsMax).compactMap { ($0 as? [String: Any]).map(grant) })
+        return LimitResets(grants: Array(list.lazy.compactMap { $0 as? [String: Any] }.prefix(grantsMax)).map(grant))
+    }
+
+    /// What is trimmed from every text's ends, the same set everywhere: white space, line ends and control characters.
+    static let edges = CharacterSet.whitespacesAndNewlines.union(.controlCharacters)
+
+    /// A text as kept: cut before the work (so a long one costs no more than a short one), runs of white space and
+    /// control characters made one space, trimmed, at most `max` characters; nil when it isn't a text or nothing is left.
+    static func clean(_ v: Any?, max: Int = textMax) -> String? {
+        guard let s = v as? String else { return nil }
+        var out = String.UnicodeScalarView()
+        var gap = false
+        for u in s.unicodeScalars.prefix(4 * max) {
+            if edges.contains(u) { gap = !out.isEmpty; continue }
+            if gap { out.append(" "); gap = false }
+            out.append(u)
+        }
+        let t = String(String(out).prefix(max))
+        return t.isEmpty ? nil : t
+    }
+
+    /// A JSON true or false (never a number standing for one).
+    static func flag(_ v: Any?) -> Bool? {
+        guard let n = v as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { return nil }
+        return n.boolValue
+    }
+
+    /// A grant's id: a text (trimmed, at most `textMax`; a longer one is none, never cut) or a whole number from 0.
+    static func grantID(_ v: Any?) -> String? {
+        if let s = v as? String {
+            guard s.utf8.count <= 4 * textMax else { return nil }
+            let t = s.trimmingCharacters(in: edges)
+            return t.isEmpty || t.count > textMax ? nil : t
+        }
+        guard let n = v as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
+        let d = n.doubleValue
+        guard d.isFinite, d >= 0, d < 1e15, d == d.rounded() else { return nil }
+        return String(n.int64Value)
     }
 
     static func grant(_ g: [String: Any]) -> Grant {
-        func text(_ k: String) -> String? {
-            guard let s = (g[k] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
-            return String(s.prefix(textMax))
-        }
-        func id() -> String? {
-            for k in ["id", "grant_id"] {
-                if let s = text(k) { return s }
-                if let n = g[k] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { return n.stringValue }
-            }
-            return nil
-        }
         func int(_ k: String) -> Int? {
             guard let n = g[k] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
             let d = n.doubleValue
             return d.isFinite && d >= 0 && d < 1e6 ? Int(d) : nil
         }
-        func bool(_ k: String) -> Bool? {
-            guard let n = g[k] as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { return nil }
-            return n.boolValue
-        }
-        let clears = ((g["clears"] as? [Any]) ?? []).compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }.prefix(clearsMax).map { String($0.prefix(textMax)) }
-        return Grant(id: id(), label: text("label"), resetsLeft: int("resets_left"), kind: Grant.Kind(text("type")),
-                     clears: Array(clears), endsAt: UsageParser.date(g["ends_at"]), usableNow: bool("usable_now"),
-                     unavailableReason: text("unavailable_reason"))
+        let ends = flag(g["ends_at"]) == nil ? UsageParser.date(g["ends_at"]) : nil
+        let clears = ((g["clears"] as? [Any]) ?? []).lazy.compactMap { $0 as? String }.prefix(clearsMax)
+            .compactMap { clean($0)?.lowercased() }
+        return Grant(id: grantID(g["id"]) ?? grantID(g["grant_id"]), label: clean(g["label"]), resetsLeft: int("resets_left"),
+                     kind: Grant.Kind(clean(g["type"])), clears: Array(clears), endsAt: ends, usableNow: flag(g["usable_now"]),
+                     unavailableReason: clean(g["unavailable_reason"]))
     }
 
     // MARK: what they leave
@@ -129,28 +158,32 @@ public struct LimitResets: Equatable {
     /// The others (a model's own limit, a kind not known), kept apart.
     public var otherGrants: [Grant] { grants.filter(\.isOther) }
 
-    /// The week resets left now: the sum of `resetsLeft` over the week grants usable now (one that doesn't say counts 0).
-    public var weekLeft: Int { weekGrants.filter(\.usable).reduce(0) { $0 + ($1.resetsLeft ?? 0) } }
+    /// The week resets that can be claimed now: the sum of `resetsLeft` over the claimable week grants (`claimable`:
+    /// usable, with an id), so it never counts a reset no claim can name.
+    public var weekLeft: Int { weekGrants.filter(\.claimable).reduce(0) { $0 + ($1.resetsLeft ?? 0) } }
 
-    /// The week grant to claim now, of the usable ones that can be claimed (they have an id): the one that ends soonest
-    /// (one that doesn't say ends last), then the one with the most left (one that doesn't say counts 0), then the
-    /// reply's order. nil when none.
-    public var weekToClaim: Grant? {
-        let open = weekGrants.enumerated().filter { $0.element.usable && $0.element.id != nil }
-        return open.min { a, b in
+    /// The week grant to claim now, of the claimable ones, in `soonest` order. nil when none.
+    public var weekToClaim: Grant? { LimitResets.soonest(weekGrants.filter(\.claimable)) }
+
+    /// A week grant waiting: the reply says it can't be used now (`usable_now` false) and it has resets left (one used up
+    /// isn't waiting), with its reason and the grant's end; of several, the first in `soonest` order. nil when none, or
+    /// when a week grant can be claimed now. A grant whose `usable_now` isn't said is neither claimable nor waiting.
+    public var cooldown: Cooldown? {
+        guard weekToClaim == nil,
+              let g = LimitResets.soonest(weekGrants.filter { $0.usableNow == false && ($0.resetsLeft ?? 0) > 0 }) else { return nil }
+        return Cooldown(grant: g, reason: g.unavailableReason, grantEnds: g.endsAt)
+    }
+
+    /// The one order of grants: the one that ends soonest (one that doesn't say ends last), then the one with the most
+    /// left, then the reply's order.
+    static func soonest(_ grants: [Grant]) -> Grant? {
+        grants.enumerated().min { a, b in
             let ea = a.element.endsAt ?? .distantFuture, eb = b.element.endsAt ?? .distantFuture
             if ea != eb { return ea < eb }
             let la = a.element.resetsLeft ?? 0, lb = b.element.resetsLeft ?? 0
             if la != lb { return la > lb }
             return a.offset < b.offset
         }?.element
-    }
-
-    /// A week grant the reply says can't be used now (`usable_now` false), with its reason and end; nil when none, or when
-    /// another week grant is usable now.
-    public var cooldown: Cooldown? {
-        guard weekToClaim == nil, let g = weekGrants.first(where: { $0.usableNow == false }) else { return nil }
-        return Cooldown(grant: g, reason: g.unavailableReason, until: g.endsAt)
     }
 }
 
@@ -173,7 +206,8 @@ public enum LimitResetClaim {
         /// Content-Type, Accept and the beta header; never Authorization or User-Agent (the caller's).
         public var headers: [String: String]
         public var body: Data
-        /// The claim's own id (a fresh UUID each time, so a claim sent twice is told apart).
+        /// The claim's own id (a fresh UUID for each claim built, so two claims are told apart). An answer that is
+        /// `unknown` is retried with this same request, never a new one.
         public var requestID: String
     }
 
@@ -196,28 +230,47 @@ public enum LimitResetClaim {
     public enum Outcome: Equatable {
         /// It was taken.
         case ok
-        /// It was refused, with the reason as the answer gave it (or the HTTP status when it gave none).
+        /// It was refused and nothing was spent, with the reason as the answer gave it (white space made one space, at
+        /// most `LimitResets.textMax`), or "HTTP <status>" for a 4xx that gave none.
         case refused(String)
-        /// Not known (no answer, or one that says neither).
+        /// Not known whether it was taken: no answer, a timeout (408) or a server error (5xx), a 2xx whose body can't be
+        /// read, or one that says it failed without a reason. The caller may send the SAME `Request` again (its
+        /// `requestID` unchanged), never a new one: a new request_id can spend a second reset.
         case unknown
     }
 
     /// The claim's answer: `status` (nil: no answer reached the app) and its body (any shape, at most
-    /// `LimitResets.replyMax` read). 2xx is ok unless the body says it failed; 4xx and 5xx are refused with the reason the
-    /// body gives (`error.message`, `error`, `message`, `detail`, `reason`), else "HTTP <status>".
+    /// `LimitResets.replyMax` read).
+    /// - 2xx with no body (or only white space), or 204: ok. With a body: ok when it is a JSON object that doesn't say it
+    ///   failed (`success` or `ok` false, or an `error` that is a text, true, or an object with a message or a type; a
+    ///   null error is none); refused when it says so with a reason; unknown when it says so without one, or the body
+    ///   isn't a JSON object (a sign-in page in between, say) or is larger than the cap.
+    /// - 408 and 5xx: unknown (the server may have taken it).
+    /// - Any other 4xx: refused, with the body's reason (`error.message`, `error`, `message`, `detail`, `reason`), else
+    ///   "HTTP <status>".
+    /// - Anything else: unknown.
     public static func answer(status: Int?, body: Data?) -> Outcome {
-        let j = body.flatMap { $0.count <= LimitResets.replyMax ? (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] : nil }
-        func text(_ v: Any?) -> String? {
-            guard let s = (v as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
-            return String(s.prefix(LimitResets.textMax))
-        }
-        let reason = text((j?["error"] as? [String: Any])?["message"]) ?? text(j?["error"]) ?? text(j?["message"])
-            ?? text(j?["detail"]) ?? text(j?["reason"])
-        let saidFailed = (j?["success"] as? Bool) == false || (j?["ok"] as? Bool) == false || j?["error"] != nil
         guard let status else { return .unknown }
+        let data = body ?? Data()
+        let j = data.count <= LimitResets.replyMax ? (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] : nil
+        let clean = { LimitResets.clean($0) }
+        let error = j?["error"]
+        let reason = clean((error as? [String: Any])?["message"]) ?? clean(error) ?? clean(j?["message"])
+            ?? clean(j?["detail"]) ?? clean(j?["reason"])
+        let errorSaid: Bool
+        switch error {
+        case let s as String: errorSaid = clean(s) != nil
+        case let o as [String: Any]: errorSaid = clean(o["message"]) != nil || clean(o["type"]) != nil
+        default: errorSaid = LimitResets.flag(error) == true
+        }
+        let saidFailed = LimitResets.flag(j?["success"]) == false || LimitResets.flag(j?["ok"]) == false || errorSaid
         switch status {
-        case 200..<300: return saidFailed ? .refused(reason ?? "HTTP \(status)") : .ok
-        case 400..<600: return .refused(reason ?? "HTTP \(status)")
+        case 200..<300:
+            if status == 204 || data.allSatisfy({ $0 == 0x20 || $0 == 0x09 || $0 == 0x0A || $0 == 0x0D }) { return .ok }
+            guard j != nil else { return .unknown }
+            return saidFailed ? reason.map(Outcome.refused) ?? .unknown : .ok
+        case 408, 500..<600: return .unknown
+        case 400..<500: return .refused(reason ?? "HTTP \(status)")
         default: return .unknown
         }
     }
