@@ -3,6 +3,37 @@
 All notable changes to cl_kit are listed here, newest first. Calendar versions, `YY.M.R`, tagged `vYY.M.R` (see README ▸
 Versions and release).
 
+## 26.11.11
+
+The week reset, in the kit for both apps (the operator, 2026-11-29: one rule, the threshold at 95%), and the token
+parser moved to cl_audit. **Source breaks**: `Login.parse` is gone (cl_audit's own now), and `Login` moved from
+ProfileCore to ClaudeAuth (a file that names it imports ClaudeAuth).
+
+- **WeekReset (Auth/WeekReset.swift).** Claude's week reset through Claude Code itself; the kit reads, counts and
+  claims nothing.
+  - The gate, as cl_quick's `QCResetGate` and cl_audit's `WeekReset.on`: the folder record's cached features
+    (`cachedGrowthBookFeatures ?? cachedFeatureFlags`, the whole object; named keys only; the kit's bounded read, never
+    blocking on a FIFO, a link at its end followed). It is offered when `tengu_cedar_ember.enabled` is the boolean true
+    and `tengu_nifty_lemur` isn't on, and the chosen object's own stamp (`…At`, ms) is under 24 h old, at most 5 min
+    ahead and newer than the last sign-in the app passes (`notBefore`). `flags(inJSON:)`, `flags(record:)`,
+    `on(_:now:notBefore:)` and `offered(_:now:notBefore:)` are pure and take the clock. `Gate` is the same, with the
+    record read again only when it changes: one per app.
+  - The threshold, one for both apps: `wanted(week:heldBack:)` and `wanted(_ display:)`. A reset is wanted when the
+    week is at 95% or more (`threshold`), or the week (or a window not said) holds the account back. Never for a full
+    5-hour limit with room in the week.
+  - The command: `command` (`/limit-reset weekly`, never a bare `/limit-reset`) and `arguments`.
+  - The script: `scriptLines` and `writeScript` (SignInScript.write: owner only, never through a link). It runs from
+    home, unsets the provider variables, sets CLAUDE_CONFIG_DIR and checks the folder again (or unsets it for
+    ~/.claude), runs `claude "/limit-reset weekly"`, then makes the end mark the app watches. `removesItself` and a
+    `title` line are optional; the app keeps its own way of opening Terminal, its menu item and key.
+- **Login.** The type stays as the seam `StoredSignInReader` and `Authenticator.readSignIn` return, now in
+  Auth/StoredSignIn.swift. Its parser (`Login.parse` and its hex decode) moves to cl_audit, the only app that reads a
+  stored item: copy it from v26.11.10 Core/Login.swift as an extension. Core/Login.swift is gone.
+- **Checks.** auth: the week reset (the gate on every case of both apps' suites, from bytes and from records: a FIFO,
+  a link, a folder in the record's place, the shared gate seeing a change; the threshold at 94/95/100, a 5-hour-only
+  full, held back by the week; the script's lines, and the script run with zsh and a stand-in claude, a folder gone,
+  never through a link). core: `Login.parse`'s checks leave with it (to cl_audit).
+
 ## 26.11.10
 
 The kit slimmed down: it now holds only what both apps need, with small, necessary exceptions (the operator,
