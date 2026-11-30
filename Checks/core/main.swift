@@ -284,6 +284,90 @@ do {
           "the merge keeps the idle 5-hour number: the 5-hour row stays")
 }
 
+// ============ 3c. limit resets: the usage reply's grants, what they leave, the claim built and its answer ============
+// (sample data only: made-up ids and labels)
+do {
+    func reply(_ grants: String) -> Data { Data((#"{"five_hour":{"utilization":10},"cedar_ember":{"grants":["# + grants + #"]}}"#).utf8) }
+    func resets(_ grants: String) -> LimitResets? { LimitResets.decode(reply(grants)) }
+    // none: no cedar_ember at all, or an empty list
+    check(LimitResets.decode(Data(#"{"five_hour":{"utilization":10}}"#.utf8)) == LimitResets() && resets("") == LimitResets()
+          && resets("")?.weekLeft == 0 && resets("")?.cooldown == nil && resets("")?.weekToClaim == nil,
+          "none: no grants, nothing left, no cooldown")
+    // one weekly grant with 2 left
+    let weekly = resets(#"{"id":"g-1","label":"Weekly reset","resets_left":2,"type":"weekly","clears":["seven_day"],"ends_at":"2026-12-31T00:00:00Z","usable_now":true}"#)
+    let g = weekly?.grants.first
+    check(g?.id == "g-1" && g?.label == "Weekly reset" && g?.resetsLeft == 2 && g?.kind == .weekly && g?.clears == ["seven_day"]
+          && g?.endsAt == UsageParser.date("2026-12-31T00:00:00Z") && g?.usableNow == true && g?.isWeek == true && g?.usable == true,
+          "one weekly grant: its fields as given")
+    check(weekly?.weekLeft == 2 && weekly?.weekToClaim == g && weekly?.cooldown == nil && weekly?.weekGrants.count == 1
+          && weekly?.sessionGrants.isEmpty == true, "...2 week resets left, it is the one to claim, no cooldown")
+    // a full grant, and one that clears seven_day under another type: both week grants
+    let full = resets(#"{"grant_id":"g-2","type":"full","resets_left":1,"usable_now":true},{"id":"g-3","type":"bonus","clears":["seven_day","five_hour"],"resets_left":3,"usable_now":true}"#)
+    check(full?.grants.map(\.kind) == [.full, .other("bonus")] && full?.grants.allSatisfy(\.isWeek) == true && full?.weekLeft == 4
+          && full?.grants.first?.id == "g-2", "a full grant, and one that clears seven_day: week grants (4 left); grant_id read as the id")
+    // a cooldown with its reason and end
+    let cool = resets(#"{"id":"g-4","type":"weekly","resets_left":1,"usable_now":false,"unavailable_reason":"used_recently","ends_at":1798675200}"#)
+    check(cool?.weekLeft == 0 && cool?.weekToClaim == nil
+          && cool?.cooldown == LimitResets.Cooldown(grant: cool!.grants[0], reason: "used_recently", until: Date(timeIntervalSince1970: 1798675200)),
+          "a week grant not usable now: no week resets left, a cooldown with its reason and end (epoch seconds read)")
+    let coolAndOk = resets(#"{"id":"g-4","type":"weekly","usable_now":false},{"id":"g-5","type":"weekly","resets_left":1,"usable_now":true}"#)
+    check(coolAndOk?.cooldown == nil && coolAndOk?.weekToClaim?.id == "g-5" && coolAndOk?.weekLeft == 1,
+          "...but no cooldown while another week grant can be claimed")
+    // a session-only grant and a model-only grant: kept apart, no week resets
+    let apart = resets(#"{"id":"s-1","type":"session","resets_left":5,"usable_now":true},{"id":"m-1","type":"model","clears":["opus_weekly"],"resets_left":1,"usable_now":true}"#)
+    check(apart?.weekLeft == 0 && apart?.weekGrants.isEmpty == true && apart?.sessionGrants.map(\.id) == ["s-1"]
+          && apart?.otherGrants.map(\.id) == ["m-1"] && apart?.weekToClaim == nil && apart?.cooldown == nil,
+          "a session-only and a model-only grant: kept apart, no week resets")
+    check(LimitResets.Grant(kind: .unknown, clears: ["five_hour"]).isSession && !LimitResets.Grant(kind: .session, clears: ["seven_day"]).isSession,
+          "a grant that clears five_hour is a session one; one that also clears seven_day is a week one")
+    // garbage and missing fields: never a failure, what isn't understood left out
+    check(LimitResets.decode(Data("not json".utf8)) == nil && LimitResets.decode(Data("[1,2]".utf8)) == nil
+          && LimitResets.decode(Data(repeating: 0x20, count: LimitResets.replyMax + 1)) == nil,
+          "not JSON, not an object, or over the cap: no answer")
+    let odd = resets(#"7,"x",null,{},{"id":true,"label":"   ","resets_left":"two","type":5,"clears":"seven_day","usable_now":"yes","ends_at":"soon"},{"id":42,"resets_left":-3,"usable_now":1}"#)
+    check(odd?.grants.count == 3 && odd?.grants[0] == LimitResets.Grant() && odd?.grants[1] == LimitResets.Grant()
+          && odd?.grants[2].id == "42" && odd?.grants[2].resetsLeft == nil && odd?.grants[2].usableNow == nil && odd?.weekLeft == 0,
+          "garbage: non-objects skipped; wrong types read as missing (a true id, a number for usable_now, a negative count)")
+    check(LimitResets.decode(Data(#"{"cedar_ember":"off"}"#.utf8)) == LimitResets() && LimitResets.decode(Data(#"{"grants":[{"id":"t","type":"weekly","usable_now":true}]}"#.utf8))?.weekToClaim?.id == "t",
+          "a cedar_ember that isn't an object: no grants; grants at the top level read too")
+    let many = (0..<100).map { #"{"id":"g\#($0)"}"# }.joined(separator: ",")
+    check(resets(many)?.grants.count == LimitResets.grantsMax
+          && resets(#"{"label":"\#(String(repeating: "x", count: 500))"}"#)?.grants.first?.label?.count == LimitResets.textMax,
+          "bounded: at most 64 grants, texts cut at 200")
+    check(LimitResets.of(["cedar_ember": ["grants": [["id": "p", "type": "full", "resets_left": 1, "usable_now": true]]]]).weekLeft == 1,
+          "of(_:): from a reply already parsed")
+    // the claim: its request (URL, method, headers, body) and a fresh request_id each time
+    let claimable = LimitResets.Grant(id: "g-1", kind: .weekly)
+    let fixed = UUID(uuidString: "00000000-0000-4000-8000-000000000001")!
+    let r = LimitResetClaim.request(organization: uuid(51), grant: claimable, requestID: fixed)
+    let body = r.flatMap { (try? JSONSerialization.jsonObject(with: $0.body)) as? [String: String] }
+    check(r?.url.absoluteString == "https://api.anthropic.com/api/organizations/\(uuid(51))/reset_rate_limits" && r?.method == "POST"
+          && body == ["program": "cedar_ember", "grant_id": "g-1", "request_id": fixed.uuidString.lowercased()]
+          && r?.requestID == fixed.uuidString.lowercased(),
+          "the claim: POST reset_rate_limits in the organisation, the body's three fields")
+    check(r?.headers == ["Content-Type": "application/json", "Accept": "application/json", "anthropic-beta": "oauth-2025-04-20"]
+          && r?.headers["Authorization"] == nil && r?.headers["User-Agent"] == nil,
+          "its headers: the beta one, never Authorization or a User-Agent (the caller's)")
+    let one = LimitResetClaim.request(organization: uuid(51), grant: claimable), two = LimitResetClaim.request(organization: uuid(51), grant: claimable)
+    check(one != nil && two != nil && one?.requestID != two?.requestID && UUID(uuidString: one?.requestID ?? "") != nil,
+          "a fresh request_id per claim")
+    check(LimitResetClaim.request(organization: "", grant: claimable) == nil && LimitResetClaim.request(organization: "a/../b", grant: claimable) == nil
+          && LimitResetClaim.request(organization: uuid(51), grant: LimitResets.Grant(kind: .weekly)) == nil,
+          "no claim without an organisation, with one that isn't a plain id, or for a grant with no id")
+    check(LimitResetClaim.usageQuery == "cedar_ember=1&skip_spend=1", "the usage reply's query for the grants")
+    // its answer, whatever its shape
+    check(LimitResetClaim.answer(status: 200, body: Data("{}".utf8)) == .ok && LimitResetClaim.answer(status: 204, body: nil) == .ok
+          && LimitResetClaim.answer(status: 200, body: Data("garbage".utf8)) == .ok,
+          "2xx: taken (any body that doesn't say otherwise)")
+    check(LimitResetClaim.answer(status: 200, body: Data(#"{"success":false,"reason":"cooldown"}"#.utf8)) == .refused("cooldown")
+          && LimitResetClaim.answer(status: 429, body: Data(#"{"error":{"type":"rate_limit","message":"Try again later"}}"#.utf8)) == .refused("Try again later")
+          && LimitResetClaim.answer(status: 400, body: Data(#"{"detail":"no grant"}"#.utf8)) == .refused("no grant")
+          && LimitResetClaim.answer(status: 500, body: nil) == .refused("HTTP 500"),
+          "refused: the reason as the answer gives it, else the status")
+    check(LimitResetClaim.answer(status: nil, body: nil) == .unknown && LimitResetClaim.answer(status: 302, body: nil) == .unknown,
+          "no answer, or a status that says neither: not known")
+}
+
 // ============ 4. times in words (a fixed calendar), and the level ============
 do {
     let now = gmt.date(from: DateComponents(year: 2026, month: 11, day: 13, hour: 10, minute: 0))!
