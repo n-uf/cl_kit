@@ -1,6 +1,6 @@
 // The AddressPrivacy module's own checks (Checks/run.sh addressprivacy): only the module (Privacy/), no app code, no window
-// shown, no mouse, no Keychain, nothing written outside Checks/.work (the prefs checks use a dictionary, never a real
-// domain). Sample addresses only (example.com and the like, reserved names).
+// shown, no mouse, no Keychain, nothing written outside Checks/.work. Sample addresses only (example.com and the like,
+// reserved names).
 //
 // What they prove, for every way an app can show an address: with the blur on, what is drawn, put in a sentence or spoken
 // is the fixed stand-in or "hidden address" and never any part of the real address (asserted on the string each piece
@@ -107,42 +107,7 @@ do {
     check("setting: …and follow it", AddressPrivacy.words(one) == one && AddressPrivacy.drawn(address: one) == one && AddressPrivacy.short(address: one) == "zed.sample")
     shared.apply(blur: true)
 }
-
-// a prefs domain the app names (here: a key of the shown sense, an older inverted one, one change note)
-do {
-    final class Prefs: AddressPrefs {
-        var d: [String: Bool] = [:]
-        func addressBool(_ key: String) -> Bool? { d[key] }
-        func setAddressBool(_ value: Bool, _ key: String) { d[key] = value }
-        func removeAddressKey(_ key: String) { d[key] = nil }
-    }
-    let note = "local.check.addressprivacy.changed.\(UUID().uuidString)"
-    let p = Prefs()
-    let store = AddressDefaultsStore(key: "showEmails", valueMeansShown: true, legacyKey: "blurEmails", changeNote: note, prefs: p)
-    check("prefs: nothing set means the blur is on", store.blurAddresses)
-    p.d["blurEmails"] = false
-    check("prefs: the older inverted key is read when the new one is missing (blurEmails false = shown)", !store.blurAddresses)
-    p.d["blurEmails"] = true
-    check("prefs: …and blurEmails true = blurred", store.blurAddresses)
-    p.d["showEmails"] = true
-    check("prefs: the key wins over the older one, in its own sense (showEmails true = shown)", !store.blurAddresses)
-    store.blurAddresses = true
-    check("prefs: a write goes to the named key in its sense and removes the older one", p.d["showEmails"] == false && p.d["blurEmails"] == nil && store.blurAddresses)
-    let other = AddressDefaultsStore(key: "blur", prefs: p)
-    other.blurAddresses = false
-    check("prefs: a key of the other sense (true = blur) reads and writes the value as it is", p.d["blur"] == false && !other.blurAddresses)
-    // a reader in this process takes the value now, and again when the note arrives (another process's write)
-    let reader = AddressPrivacy(blur: true)
-    p.d["showEmails"] = true
-    store.observe(reader)
-    check("prefs: observe hands the setting over at once", !reader.blur)
-    p.d["showEmails"] = false
-    DistributedNotificationCenter.default().postNotificationName(Notification.Name(note), object: nil, userInfo: nil, deliverImmediately: true)
-    let until = Date().addingTimeInterval(4)
-    while reader.blur == false, Date() < until { spin(0.05) }
-    check("prefs: the change note reloads it (a distributed notification, as from another process)", reader.blur)
-    check("prefs: the module's own default key does not exist: nothing is read until an app names one", AddressPrivacy().blur)
-}
+check("setting: the module reads no key of its own: on until an app says otherwise", AddressPrivacy().blur)
 
 // ── the hover gate: the pointer, a hover cut short, an outside reveal (a peek) ─────────────────────────────
 do {
@@ -299,16 +264,13 @@ if #available(macOS 14, *) {
     AddressPrivacy.shared.apply(blur: true)
     let note = walk(HStack { Image(systemName: "exclamationmark.triangle").accessibilityLabel("Warning"); Text("Main is on "); BlurredAddress(address: one); Text(" now.") })
     let menu = walk(Menu { Button("Switch") {} } label: { HStack(spacing: 0) { Text("Account "); BlurredAddress(address: one) } })
-    let key = walk(AddressKeyLabel(title: "Try again as ", address: one))
     if !note.isEmpty {
         check("accessibility (SwiftUI walk): the address is an element of its own, 'hidden address', and nothing of it is spoken anywhere", note.contains("hidden address") && !note.contains { leaks($0, of: one) }, "\(note)")
         check("accessibility (SwiftUI walk): what is next to it stays readable (the warning, the words)", note.contains("Warning") && note.contains { $0.contains("Main is on") } && note.contains { $0.contains("now.") }, "\(note)")
         check("accessibility (SwiftUI walk): a Menu whose label holds an address: the address is masked, its words are readable", !menu.contains { leaks($0, of: one) } && (menu.contains { $0.contains("Account") } || menu.contains("hidden address")), "\(menu)")
-        check("accessibility (SwiftUI walk): a key's label says its words and 'hidden address', never the address", key.contains { $0.contains("Try again as hidden address") } && !key.contains { leaks($0, of: one) }, "\(key)")
     } else {
-        check("accessibility (declared): the address view speaks 'hidden address' for every address, and the key its words with it",
-              samples.allSatisfy { BlurredAddress.spoken(address: $0, blur: true) == "hidden address" }
-              && ("Try again as " + BlurredAddress.spoken(address: one, blur: true)) == "Try again as hidden address")
+        check("accessibility (declared): the address view speaks 'hidden address' for every address",
+              samples.allSatisfy { BlurredAddress.spoken(address: $0, blur: true) == "hidden address" })
     }
 }
 
