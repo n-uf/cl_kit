@@ -444,6 +444,60 @@ do {
           "a key or token names nobody (an empty account); the other request said no: answered, its error kept")
     check(r.initialize == ClaudeAsk.Initialize(account: [:], models: []) && r.stop == .inputClosed,
           "initialize as it came: an empty account and an empty model list")
+    // two other requests, answered in reverse order, one with an error; then one that never answers the second
+    let reversed = standIn("claude-reversed", """
+        while IFS= read -r line; do
+          case "$line" in
+            *'"b_second"'*) printf '%s\\n' '\(initialize)'
+              printf '%s\\n' '{"type":"control_response","response":{"subtype":"error","request_id":"ask-3","error":"no"}}'
+              printf '%s\\n' '{"type":"control_response","response":{"subtype":"success","request_id":"ask-2","response":{"x":1}}}' ;;
+          esac
+        done
+        """)
+    let two = ClaudeAsk.ask(claude: reversed, environment: env, folder: work, also: ["a_first", "b_second"], timeout: 10)
+    check(two.end == .answered && two.replies == ["a_first": .response(Data(#"{"x":1}"#.utf8)), "b_second": .error("no")]
+          && two.account?["email"] == "wu@example.com",
+          "two other requests answered in reverse order, one an error: each reply by its own subtype, answered")
+    let half = standIn("claude-half", """
+        while IFS= read -r line; do
+          case "$line" in
+            *'"a_first"'*) printf '%s\\n' '\(initialize)'
+              printf '%s\\n' '{"type":"control_response","response":{"subtype":"success","request_id":"ask-2","response":{"x":1}}}' ;;
+          esac
+        done
+        exec sleep 30
+        """)
+    let halfAnswer = ClaudeAsk.ask(claude: half, environment: env, folder: work, also: ["a_first", "b_second"], timeout: 1, grace: 0.5)
+    check(halfAnswer.end == .timedOut && halfAnswer.replies == ["a_first": .response(Data(#"{"x":1}"#.utf8))]
+          && halfAnswer.account?["email"] == "wu@example.com",
+          "the second never answered: timed out, the first's reply and the account kept")
+    // bounded: a reply over replyMax is an error; a line over lineMax is dropped whole and the next line still read
+    let big = standIn("claude-big", """
+        while IFS= read -r line; do
+          case "$line" in
+            *'"big"'*) printf '%s\\n' '\(initialize)'
+              printf '%s' '{"type":"control_response","response":{"subtype":"success","request_id":"ask-2","response":{"pad":"'
+              head -c 300000 /dev/zero | tr '\\0' a
+              printf '%s\\n' '"}}}' ;;
+          esac
+        done
+        """)
+    check(ClaudeAsk.ask(claude: big, environment: env, folder: work, also: ["big"], timeout: 10).replies == ["big": .error("too large")]
+          && ClaudeAsk.replyMax == 256 << 10, "a reply over 256 KB: kept as an error (too large), never whole")
+    let overlong = standIn("claude-overlong", """
+        IFS= read -r line
+        printf '%s' '{"type":"control_response","response":{"subtype":"success","request_id":"ask-1","response":{"account":{"email":"x@example.com"},"pad":"'
+        head -c 1200000 /dev/zero | tr '\\0' a
+        printf '%s\\n' '"}}}'
+        printf '%s\\n' '\(initialize)'
+        while IFS= read -r line; do :; done
+        """)
+    let o = ClaudeAsk.ask(claude: overlong, environment: env, folder: work, timeout: 10)
+    check(o.end == .answered && o.account?["email"] == "wu@example.com" && ClaudeAsk.lineMax == 1 << 20,
+          "a line over 1 MB is dropped whole (never parsed), the next line read")
+    check(ClaudeAsk.event(Data((#"{"type":"control_response","response":{"subtype":"success","request_id":"ask-2","response":{"pad":""#
+                                + String(repeating: "a", count: 300_000) + #""}}}"#).utf8), ids: ["ask-2"]) == .error(id: "ask-2", text: "too large"),
+          "the parse alone: an oversize reply is the error 'too large'")
     check(ClaudeAsk.initializeAnswer(Data(#"{"type":"control_response","response":{"subtype":"success","request_id":"ask-1","response":{"models":[{"value":"haiku","displayName":"Haiku"},{"value":"opus"},7]}}}"#.utf8))
             == ClaudeAsk.Initialize(account: nil, models: ["haiku", "opus"])
           && ClaudeAsk.initializeAnswer(Data(#"{"type":"control_response","response":{"subtype":"success","request_id":"ask-1","response":{}}}"#.utf8)) == nil
