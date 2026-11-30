@@ -1,7 +1,6 @@
 // ClaudeAuth · the stored sign-in: where an app reads the folder's sign-in itself, behind one protocol. ClaudeAuth never
-// names the store here: cl_audit passes its Keychain reader (Keychain.swift), cl_quick passes none
-// and doesn't compile Keychain.swift at all (it never reads the Keychain: it knows the account from a running claude's
-// `initialize` answer and takes the record for a guess).
+// reads a store: an app that reads one passes its own reader (cl_audit), an app that doesn't passes none (cl_quick knows
+// the account from a running claude's `initialize` answer and takes the record for a guess).
 
 import Foundation
 import ProfileCore

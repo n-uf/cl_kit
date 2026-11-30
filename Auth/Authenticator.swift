@@ -1,14 +1,14 @@
 // ClaudeAuth · the authenticator: one folder's sign-in, behind one type. It answers which account the folder is signed in
-// to (verified or guessed), reads its stored sign-in through the app's reader (cl_audit's Keychain reader; none in
-// cl_quick), and starts a sign-in, a renew or a sign-out on it. Every tool it uses is in AuthTools, so an app passes its own
-// (cl_audit its FolderGuard, bounded reader and Keychain reader) and the checks pass fakes.
+// to (verified or guessed), reads its stored sign-in through the app's own reader (StoredSignInReader, when it has one),
+// and starts a sign-in, a renew or a sign-out on it. Every tool it uses is in AuthTools, so an app passes its own and the
+// checks pass fakes.
 
 import Foundation
 import ProfileCore
 import Runs
 
-/// The tools an authenticator works with. `system` is the real Mac's, without a stored sign-in reader (Keychain.swift adds
-/// `systemWithKeychain` where it is compiled in).
+/// The tools an authenticator works with. `system` is the real Mac's, without a stored sign-in reader (an app that reads
+/// one sets `stored` to its own).
 public struct AuthTools {
     /// Reads the folder's stored sign-in (StoredSignIn.swift); nil: this app never reads it (cl_quick).
     public var stored: StoredSignInReader?
@@ -67,16 +67,13 @@ public struct Authenticator {
         FolderSignIn.answer(record: record(), verified: verified)
     }
 
-    /// The one answer with a running claude's trail: its word over the record, and whose its numbers are.
-    public func signIn(trail: ProcessTrail) -> FolderSignIn { FolderSignIn.answer(record: record(), trail: trail) }
-
     /// The record's stamp, for SignInChangeWatch.look.
     public func recordStamp() -> RecordStamp { RecordStamp.of(folder.recordPath) }
 
     // MARK: the stored sign-in
 
-    /// The folder's stored sign-in, through the app's reader (cl_audit: its Keychain item, Keychain.swift; blocks up to
-    /// 30 s on a locked Keychain: off the main thread). nil when the app passes no reader (cl_quick never reads it).
+    /// The folder's stored sign-in, through the app's reader (it may block: off the main thread). nil when the app passes
+    /// no reader.
     public func readSignIn() -> Login? { tools.stored?.read(folder, user: tools.userName) }
 
     // MARK: runs
@@ -135,7 +132,9 @@ public enum RecordFile {
         return j["oauthAccount"] as? [String: Any]
     }
 
-    static func read(_ path: String, max: Int) -> Data? {
+    /// The file's bytes, at most `max`: nil for anything but a regular file (never blocking on a FIFO or a device), or one
+    /// larger than `max`.
+    public static func read(_ path: String, max: Int) -> Data? {
         // a regular file before it is opened (opening a device can do something), and the same file once it is
         var before = stat()
         guard stat(path, &before) == 0, (before.st_mode & S_IFMT) == S_IFREG else { return nil }
@@ -147,17 +146,5 @@ public enum RecordFile {
               st.st_size <= off_t(max) else { return nil }
         guard let data = try? h.read(upToCount: max + 1), data.count <= max else { return nil }
         return data
-    }
-
-    /// The first `bytes` of a regular file (a FIFO or a device returns nil at once), whatever its size.
-    static func head(_ path: String, bytes: Int) -> Data? {
-        var before = stat()
-        guard stat(path, &before) == 0, (before.st_mode & S_IFMT) == S_IFREG else { return nil }
-        let fd = open(path, O_RDONLY | O_NONBLOCK)
-        guard fd >= 0 else { return nil }
-        let h = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        var st = stat()
-        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_dev == before.st_dev, st.st_ino == before.st_ino else { return nil }
-        return try? h.read(upToCount: Swift.max(0, bytes)) ?? Data()
     }
 }
