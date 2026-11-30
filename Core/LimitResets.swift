@@ -132,8 +132,19 @@ public struct LimitResets: Equatable {
     /// The week resets left now: the sum of `resetsLeft` over the week grants usable now (one that doesn't say counts 0).
     public var weekLeft: Int { weekGrants.filter(\.usable).reduce(0) { $0 + ($1.resetsLeft ?? 0) } }
 
-    /// The week grant to claim now: the first usable one that can be claimed (it has an id), nil when none.
-    public var weekToClaim: Grant? { weekGrants.first { $0.usable && $0.id != nil } }
+    /// The week grant to claim now, of the usable ones that can be claimed (they have an id): the one that ends soonest
+    /// (one that doesn't say ends last), then the one with the most left (one that doesn't say counts 0), then the
+    /// reply's order. nil when none.
+    public var weekToClaim: Grant? {
+        let open = weekGrants.enumerated().filter { $0.element.usable && $0.element.id != nil }
+        return open.min { a, b in
+            let ea = a.element.endsAt ?? .distantFuture, eb = b.element.endsAt ?? .distantFuture
+            if ea != eb { return ea < eb }
+            let la = a.element.resetsLeft ?? 0, lb = b.element.resetsLeft ?? 0
+            if la != lb { return la > lb }
+            return a.offset < b.offset
+        }?.element
+    }
 
     /// A week grant the reply says can't be used now (`usable_now` false), with its reason and end; nil when none, or when
     /// another week grant is usable now.

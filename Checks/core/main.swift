@@ -313,6 +313,14 @@ do {
     let coolAndOk = resets(#"{"id":"g-4","type":"weekly","usable_now":false},{"id":"g-5","type":"weekly","resets_left":1,"usable_now":true}"#)
     check(coolAndOk?.cooldown == nil && coolAndOk?.weekToClaim?.id == "g-5" && coolAndOk?.weekLeft == 1,
           "...but no cooldown while another week grant can be claimed")
+    // several usable week grants: the soonest end first, then the most left, then the reply's order
+    let several = resets(#"{"id":"late","type":"weekly","resets_left":9,"usable_now":true,"ends_at":"2027-02-01T00:00:00Z"},{"id":"no-end","type":"full","resets_left":9,"usable_now":true},{"id":"soon-1","type":"weekly","resets_left":1,"usable_now":true,"ends_at":"2027-01-01T00:00:00Z"},{"id":"soon-3","type":"weekly","resets_left":3,"usable_now":true,"ends_at":"2027-01-01T00:00:00Z"},{"id":"soon-3b","type":"weekly","resets_left":3,"usable_now":true,"ends_at":"2027-01-01T00:00:00Z"},{"type":"weekly","resets_left":5,"usable_now":true,"ends_at":"2026-12-01T00:00:00Z"}"#)
+    check(several?.weekToClaim?.id == "soon-3" && several?.weekLeft == 30,
+          "several week grants: the one ending soonest, then the most left, then the reply's order (one with no id never picked)")
+    let noEnds = resets(#"{"id":"a","type":"weekly","resets_left":1,"usable_now":true},{"id":"b","type":"weekly","resets_left":2,"usable_now":true},{"id":"c","type":"weekly","usable_now":true}"#)
+    let oneEnd = resets(#"{"id":"a","type":"weekly","resets_left":5,"usable_now":true},{"id":"b","type":"weekly","resets_left":1,"usable_now":true,"ends_at":"2027-03-01T00:00:00Z"}"#)
+    check(noEnds?.weekToClaim?.id == "b" && oneEnd?.weekToClaim?.id == "b",
+          "...with no ends, the most left (one that doesn't say counts 0); a grant with an end before one with none")
     // a session-only grant and a model-only grant: kept apart, no week resets
     let apart = resets(#"{"id":"s-1","type":"session","resets_left":5,"usable_now":true},{"id":"m-1","type":"model","clears":["opus_weekly"],"resets_left":1,"usable_now":true}"#)
     check(apart?.weekLeft == 0 && apart?.weekGrants.isEmpty == true && apart?.sessionGrants.map(\.id) == ["s-1"]
