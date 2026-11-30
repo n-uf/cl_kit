@@ -81,6 +81,19 @@ public struct ScopedLimit: Codable, Equatable {
     }
 }
 
+// MARK: - A refusal
+
+/// The account refused (a limit reached): until when, when it was said, and which window refused it.
+public struct Refusal: Equatable {
+    /// The window that refused: the 5-hour one, the week, or not said.
+    public enum On: Equatable { case fiveHour, week, unknown }
+    public var until: Date?
+    public var at: Date
+    public var on: On
+
+    public init(until: Date?, at: Date, on: On) { self.until = until; self.at = at; self.on = on }
+}
+
 // MARK: - The week-only rule
 
 extension Usage {
