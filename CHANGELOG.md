@@ -12,12 +12,13 @@ ProfileCore to ClaudeAuth (a file that names it imports ClaudeAuth).
 - **WeekReset (Auth/WeekReset.swift).** Claude's week reset through Claude Code itself; the kit reads, counts and
   claims nothing.
   - The gate, as cl_quick's `QCResetGate` and cl_audit's `WeekReset.on`: the folder record's cached features
-    (`cachedGrowthBookFeatures ?? cachedFeatureFlags`, the whole object; named keys only; the kit's bounded read, never
-    blocking on a FIFO, a link at its end followed). It is offered when `tengu_cedar_ember.enabled` is the boolean true
+    (`cachedGrowthBookFeatures ?? cachedFeatureFlags`, the whole object; named keys only; read as cl_quick's gate read it:
+    links on the way resolved, then O_NONBLOCK | O_NOFOLLOW, fstat a regular file within `RecordFile.max`). It is offered when `tengu_cedar_ember.enabled` is the boolean true
     and `tengu_nifty_lemur` isn't on, and the chosen object's own stamp (`…At`, ms) is under 24 h old, at most 5 min
     ahead and newer than the last sign-in the app passes (`notBefore`). `flags(inJSON:)`, `flags(record:)`,
     `on(_:now:notBefore:)` and `offered(_:now:notBefore:)` are pure and take the clock. `Gate` is the same, with the
-    record read again only when it changes: one per app.
+    record read again only when the opened file's mtime, size or inode (fstat) changes: one per app. The last sign-in is
+    the app's own state, passed in as `notBefore` on each look; the kit keeps none, and judges the age at each look.
   - The threshold, one for both apps: `wanted(week:heldBack:)` and `wanted(_ display:)`. A reset is wanted when the
     week is at 95% or more (`threshold`), or the week (or a window not said) holds the account back. Never for a full
     5-hour limit with room in the week.
