@@ -62,19 +62,37 @@ public struct LimitResets: Equatable {
         public var claimable: Bool { usable && id != nil }
     }
 
-    /// A week grant that can't be used now: why (as given), and when the grant itself ends (`grantEnds`, its `ends_at`).
-    /// That is the grant's end, not when it can be used again: the reply doesn't say that. Either may be missing.
+    /// A cooldown, as the reply names it (`cooldown_until`): until when, and why (the reason a week grant that can't be
+    /// used now gives, the soonest; nil when none does).
     public struct Cooldown: Equatable {
-        public var grant: Grant
+        public var until: Date
         public var reason: String?
-        public var grantEnds: Date?
-        public init(grant: Grant, reason: String?, grantEnds: Date?) { self.grant = grant; self.reason = reason; self.grantEnds = grantEnds }
+        public init(until: Date, reason: String? = nil) { self.until = until; self.reason = reason }
     }
 
     /// The grants, in the reply's order (at most `grantsMax`).
     public var grants: [Grant]
+    /// The account may have resets at all (`eligible`); nil: not said. False: nothing is shown (`shows`).
+    public var eligible: Bool?
+    /// Why not (`ineligible_reason`), as given.
+    public var ineligibleReason: String?
+    /// The account is at a limit now (`at_limit`); nil: not said.
+    public var atLimit: Bool?
+    /// Until when resets wait (`cooldown_until`); nil: no cooldown.
+    public var cooldownUntil: Date?
+    /// How many grants are used up (`exhausted`, the list's length); nil: not said.
+    public var exhaustedCount: Int?
+    /// The grant that comes next (`next_grant_id`).
+    public var nextGrantID: String?
+    /// When the week's resets renew (`weekly_resets_at`).
+    public var weeklyResetsAt: Date?
 
-    public init(grants: [Grant] = []) { self.grants = grants }
+    public init(grants: [Grant] = [], eligible: Bool? = nil, ineligibleReason: String? = nil, atLimit: Bool? = nil,
+                cooldownUntil: Date? = nil, exhaustedCount: Int? = nil, nextGrantID: String? = nil, weeklyResetsAt: Date? = nil) {
+        self.grants = grants; self.eligible = eligible; self.ineligibleReason = ineligibleReason; self.atLimit = atLimit
+        self.cooldownUntil = cooldownUntil; self.exhaustedCount = exhaustedCount; self.nextGrantID = nextGrantID
+        self.weeklyResetsAt = weeklyResetsAt
+    }
 
     /// The largest reply read (bytes): a larger one is no answer. And the most grants, the longest id, label and reason
     /// (a longer id is none, never cut: it is sent back), and the clears kept per grant.
@@ -91,12 +109,19 @@ public struct LimitResets: Equatable {
     }
 
     /// The same from a reply already parsed (the usage reply's object).
-    /// The same from a reply already parsed (the usage reply's object). Entries that aren't objects are dropped before
-    /// the cap, so they can't hide grants.
+    /// The same from a reply already parsed (the usage reply's object): its `cedar_ember` object, or the reply itself
+    /// when it has none. Entries that aren't objects are dropped before the cap, so they can't hide grants.
     public static func of(_ j: [String: Any]) -> LimitResets {
-        let list = ((j["cedar_ember"] as? [String: Any])?["grants"] ?? j["grants"]) as? [Any] ?? []
-        return LimitResets(grants: Array(list.lazy.compactMap { $0 as? [String: Any] }.prefix(grantsMax)).map(grant))
+        let p = (j["cedar_ember"] as? [String: Any]) ?? j
+        let list = p["grants"] as? [Any] ?? []
+        return LimitResets(grants: Array(list.lazy.compactMap { $0 as? [String: Any] }.prefix(grantsMax)).map(grant),
+                           eligible: flag(p["eligible"]), ineligibleReason: clean(p["ineligible_reason"]), atLimit: flag(p["at_limit"]),
+                           cooldownUntil: date(p["cooldown_until"]), exhaustedCount: (p["exhausted"] as? [Any])?.count,
+                           nextGrantID: grantID(p["next_grant_id"]), weeklyResetsAt: date(p["weekly_resets_at"]))
     }
+
+    /// A date as the usage reply writes one (UsageParser's), never from a JSON true or false (that would be 1970).
+    static func date(_ v: Any?) -> Date? { flag(v) == nil ? UsageParser.date(v) : nil }
 
     /// What is trimmed from every text's ends, the same set everywhere: white space, line ends and control characters.
     static let edges = CharacterSet.whitespacesAndNewlines.union(.controlCharacters)
@@ -141,7 +166,7 @@ public struct LimitResets: Equatable {
             let d = n.doubleValue
             return d.isFinite && d >= 0 && d < 1e6 ? Int(d) : nil
         }
-        let ends = flag(g["ends_at"]) == nil ? UsageParser.date(g["ends_at"]) : nil
+        let ends = date(g["ends_at"])
         let clears = ((g["clears"] as? [Any]) ?? []).lazy.compactMap { $0 as? String }.prefix(clearsMax)
             .compactMap { clean($0)?.lowercased() }
         return Grant(id: grantID(g["id"]) ?? grantID(g["grant_id"]), label: clean(g["label"]), resetsLeft: int("resets_left"),
@@ -158,20 +183,25 @@ public struct LimitResets: Equatable {
     /// The others (a model's own limit, a kind not known), kept apart.
     public var otherGrants: [Grant] { grants.filter(\.isOther) }
 
+    /// Resets are shown at all: unless the reply says the account isn't eligible (`eligible` false). When it says so,
+    /// nothing is left, to claim or waiting.
+    public var shows: Bool { eligible != false }
+
     /// The week resets that can be claimed now: the sum of `resetsLeft` over the claimable week grants (`claimable`:
-    /// usable, with an id), so it never counts a reset no claim can name.
-    public var weekLeft: Int { weekGrants.filter(\.claimable).reduce(0) { $0 + ($1.resetsLeft ?? 0) } }
+    /// usable, with an id), so it never counts a reset no claim can name. 0 when not eligible.
+    public var weekLeft: Int { shows ? weekGrants.filter(\.claimable).reduce(0) { $0 + ($1.resetsLeft ?? 0) } : 0 }
 
-    /// The week grant to claim now, of the claimable ones, in `soonest` order. nil when none.
-    public var weekToClaim: Grant? { LimitResets.soonest(weekGrants.filter(\.claimable)) }
+    /// The week grant to claim now, of the claimable ones, in `soonest` order. nil when none, or not eligible.
+    public var weekToClaim: Grant? { shows ? LimitResets.soonest(weekGrants.filter(\.claimable)) : nil }
 
-    /// A week grant waiting: the reply says it can't be used now (`usable_now` false) and it has resets left (one used up
-    /// isn't waiting), with its reason and the grant's end; of several, the first in `soonest` order. nil when none, or
-    /// when a week grant can be claimed now. A grant whose `usable_now` isn't said is neither claimable nor waiting.
+    /// The cooldown the reply names (`cooldown_until`; never a grant's own end), with the reason of the soonest week grant
+    /// that can't be used now (`usable_now` false), if one gives it. nil when none is named, or not eligible. A date, not a
+    /// verdict: the caller compares it with its clock. A grant whose `usable_now` isn't said is neither claimable nor
+    /// waiting.
     public var cooldown: Cooldown? {
-        guard weekToClaim == nil,
-              let g = LimitResets.soonest(weekGrants.filter { $0.usableNow == false && ($0.resetsLeft ?? 0) > 0 }) else { return nil }
-        return Cooldown(grant: g, reason: g.unavailableReason, grantEnds: g.endsAt)
+        guard shows, let until = cooldownUntil else { return nil }
+        let waiting = LimitResets.soonest(weekGrants.filter { $0.usableNow == false && $0.unavailableReason != nil })
+        return Cooldown(until: until, reason: waiting?.unavailableReason)
     }
 
     /// The one order of grants: the one that ends soonest (one that doesn't say ends last), then the one with the most
