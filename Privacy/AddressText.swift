@@ -9,8 +9,8 @@
 //   - `short`: the SHORT NAME for compact rows ("Switch to …"): the local part, or "hidden address" while hidden.
 //
 // Everything here takes the setting as a VALUE (`blur`: the app's own setting), so it works in any process: a WidgetKit
-// extension, a Dock plug-in, the menu bar's agent, a notification, an alert's text. The module never reads a setting by itself
-// here (AddressDefaultsStore, apart, is the optional convenience that reads one an app names).
+// extension, a Dock plug-in, the menu bar's agent, a notification, an alert's text. The module never reads a setting by itself:
+// where the setting is kept is each app's (its own AddressBlurStore).
 //
 // An account id (a UUID, or its first characters) counts as hidden too: `needsHiding` says so for a piece of text, and the
 // forms below hide whatever they are given, so an id is passed like an address and never drawn, spoken or put in a tooltip.

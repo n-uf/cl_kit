@@ -5,9 +5,8 @@ import AppKit
 import Combine
 
 /// Where an app keeps its "Blur addresses" setting, if it wants the module to write it back (optional: an app can just call
-/// `apply(blur:)` whenever its setting changes and keep the storage entirely to itself; AddressDefaultsStore is one
-/// ready-made store, for an app that keeps it in a prefs domain). The module never reads a UserDefaults key or a file of
-/// its own: two apps never share the setting.
+/// `apply(blur:)` whenever its setting changes and keep the storage entirely to itself). The module never reads a
+/// UserDefaults key or a file of its own: two apps never share the setting.
 public protocol AddressBlurStore: AnyObject {
     var blurAddresses: Bool { get set }
 }
