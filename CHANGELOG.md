@@ -3,15 +3,46 @@
 All notable changes to cl_kit are listed here, newest first. Calendar versions, `YY.M.R`, tagged `vYY.M.R` (see README ▸
 Versions and release).
 
-## Unreleased
+## 26.11.10
 
-Planned for 26.11.10 (backlog; not built yet):
+The kit slimmed down: it now holds only what both apps need, with small, necessary exceptions (the operator,
+2026-11-29). Whatever only one app used moved into that app, copied from v26.11.9; whatever neither used is gone.
+**Source breaks**: the moved and deleted API below, the short ask's `usage:`, MenuRows' `words:` and `usage:`, and the
+build's keychain word. Both apps take this release together with their copies of what moved.
 
-- **FoundAccounts: an organisation's name and type, each from its own first record.** Today both come from the first
-  record that names either, so a record with a type (team, enterprise) and no name keeps a later record's name out, and
-  an app's label for that organisation shows no name. Take the name from the first record that has a name, and the type
-  from the first that has a type, independently. Seen while cl_audit adopted the discovery sources (its stage 9); a seat is
-  keyed by the organisation's id, so only a label is affected.
+- **Moved to cl_audit:**
+  - Core: `ReaderMachine`; Reading's `ReadingRules`, `UsageAnswer`, `UsageWindow`, `FetchState` and `SignInRead`;
+    `StatusRecord`, `ResolvedAccount`, `StatusCodec`, `StatusAges` and `ProfileDisplay.of(record…)`; `ProfileLook` and
+    `StatusFace`; `UsageParser`; and from Standby `AccountBook`, `AccountNote`, `StandbyHolder` and
+    `StandbyTidy.apply`, whose tidy is now `StandbyTidy.merge([], into:…)`.
+  - Auth: `KeychainSignIn`, `KeychainSignInReader`, `AuthTools.systemWithKeychain` (Keychain.swift); finding accounts
+    (`FoundAccount`, `FoundAccounts`, `AccountSources`, Discovery.swift and DiscoveryApp.swift, with `RecordFile.head`).
+    The planned FoundAccounts fix (an organisation's name and type each from its own first record) goes with it into
+    cl_audit.
+  - Privacy: `AddressPrefs` and `AddressDefaultsStore` (AddressSetting.swift).
+- **Moved to cl_quick:**
+  - Run: `ClaudeFinder` and `ClaudeFound`; the short ask's `get_usage` reading (`ClaudeAsk.Window`, `Limits`,
+    `limits(_:)`, `isoDate(_:)`).
+  - Auth: `AccountKey`; `ProcessTrail` with `FolderSignIn.answer(record:trail:)` and `Authenticator.signIn(trail:)`.
+  - Privacy: `AddressKeyLabel`.
+- **Deleted (unused):** MenuRows' `MenuUsageLine`, `MenuRowWords`, `MenuAccountRow.usage`, the row view's `words:` and
+  `color(_:)` and its usage line; `RateLimitEvent`, `LimitMessage` and `ReadingRules.clQuick`; the no-keychain build mode
+  (`scripts/build.sh --no-keychain`, `kit_build OUT keychain|no-keychain`).
+- **What stays and changed:**
+  - `Refusal` stays, now in Core/Limits.swift. `Login` stays, now Core/Login.swift.
+  - `StoredSignInReader` stays (Authenticator reads through it). `AuthFolder.keychainItems` stays (names only).
+  - The short ask takes other control requests by subtype: `ask(…, also: [String])`, their answers in
+    `Answer.replies[subtype]` (`Reply.response(Data)`, the response object as JSON, or `Reply.error`), `requestID(_:)`,
+    `event(_:ids:)` with `.response(id:_:)`. `usage:`, `Answer.limits`, `usageError`, `usageID` and `Event.limits` are gone.
+  - MenuRows imports AddressPrivacy only; the tick and VoiceOver's words are `MenuAccountRowView.tick`,
+    `.selectedWord` and `.waitingWord`.
+  - `kit_build OUT [flags]`: the old keychain word fails loudly. `kit_build_menurows` needs only AddressPrivacy in OUT.
+  - Public for the moved code: `RecordFile.read(_:max:)` and `SignedInAccount.filled(from:)`.
+- **Checks:** each suite keeps what the kit still holds; the moved suites' code goes with the code (cl_audit: the
+  reader, status record and face, UsageParser, AccountBook and the tidy's apply, discovery, the Keychain read,
+  AddressDefaultsStore; cl_quick: the finder, AccountKey, the trail, get_usage's parse, AddressKeyLabel). `nokeychain`
+  now checks the one build: no Keychain read and no session or chat reader in the libraries. The short ask's suite
+  covers `also:` (a reply as it came, each request once, an error reply).
 
 ## 26.11.9
 
