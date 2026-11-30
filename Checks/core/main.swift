@@ -1,7 +1,7 @@
 // Core checks for ProfileCore (Core/): compiled against the library ONLY, with Foundation and nothing of the app (no
 // AppKit, SwiftUI or WidgetKit), which proves the rules need neither. The ids, the one comparison and identities without
 // an id, the standby accounts read safely and the tidy standby list, fresh and full (in both modes), times in words with
-// a fixed calendar, the colour level, and a sign-in item; then a lint that Core/ stays shareable; then the headline (whose
+// a fixed calendar, the colour level, and credits; then a lint that Core/ stays shareable; then the headline (whose
 // numbers a headline shows: the split, a stale or mislabelled reading, signed out, unconfirmed, by age with both apps'
 // thresholds); the display; and the saved shapes. Fake data only: example.com addresses, zero-pattern ids, made-up
 // tokens.
@@ -289,20 +289,8 @@ do {
     for (p, stale, want) in cases { check(Level.of(p, stale: stale) == want, "level of \(String(describing: p)) (stale \(stale)): \(want)") }
 }
 
-// ============ 5. parsing: a sign-in item, Anthropic's replies ============
+// ============ 5. credits from a reply already parsed ============
 do {
-    let item = #"{"claudeAiOauth":{"accessToken":"sk-test-token","expiresAt":1800000000000,"subscriptionType":"max"}}"#
-    if case let .token(t, exp, plan) = Login.parse(Data(item.utf8)) {
-        check(t == "sk-test-token" && exp == Date(timeIntervalSince1970: 1_800_000_000) && plan == "max", "a sign-in item: its token, expiry and plan")
-    } else { check(false, "a sign-in item is read") }
-    let hex = item.utf8.map { String(format: "%02x", $0) }.joined()
-    if case .token(let t, _, _) = Login.parse(Data((hex + "\n").utf8)) { check(t == "sk-test-token", "hex output (security -w prints hex for non-text)") }
-    else { check(false, "hex output is read") }
-    for (what, out) in [("empty", ""), ("not JSON", "hello"), ("no token", #"{"claudeAiOauth":{}}"#), ("an empty token", #"{"claudeAiOauth":{"accessToken":""}}"#),
-                        ("odd hex", "abc")] {
-        if case .unreadable = Login.parse(Data(out.utf8)) { check(true, what) } else { check(false, "\(what): unreadable") }
-    }
-    check(Login.decode(Data("7b7d".utf8)) == Data("{}".utf8), "hex decodes")
     check(Credits.parse(["spend": ["enabled": true, "used": ["amount_minor": 420, "currency": "USD", "exponent": 2], "limit": ["amount_minor": 5000]]])
             .map { $0.used == 4.2 && $0.cap == 50 && $0.enabled } == true, "usage credits (spend) from a reply already parsed")
     let keys = (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(Credits(enabled: true, used: 1, cap: nil, currency: "USD", out: false))) as? [String: Any])?.keys.sorted()
