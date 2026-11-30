@@ -1,13 +1,10 @@
 // Core checks for ProfileCore (Core/): compiled against the library ONLY, with Foundation and nothing of the app (no
 // AppKit, SwiftUI or WidgetKit), which proves the rules need neither. The ids, the one comparison and identities without
-// an id, the standby accounts and the picks, the tidy standby list, fresh and full (in both modes), times in words with a
-// fixed calendar, the colour level, and parsing a sign-in item and Anthropic's replies (the signin suite's parsing
-// checks, re-added here); then a lint that Core/ stays shareable; then the headline (whose numbers a headline shows: the
-// split, a stale or mislabelled reading, signed out, unconfirmed, by age with both apps' thresholds); the display; and the
-// reader as a state machine (events in, actions out: the sign-in read, expired, rejected, busy, a held reading, the
-// account lookup, the folder signed in to another account mid-read, the one other-account rule, renewals, cl_quick's
-// reading rules). Fake data only: example.com addresses, zero-pattern
-// ids, made-up tokens.
+// an id, the standby accounts read safely and the tidy standby list, fresh and full (in both modes), times in words with
+// a fixed calendar, the colour level, and a sign-in item; then a lint that Core/ stays shareable; then the headline (whose
+// numbers a headline shows: the split, a stale or mislabelled reading, signed out, unconfirmed, by age with both apps'
+// thresholds); the display; and the saved shapes. Fake data only: example.com addresses, zero-pattern ids, made-up
+// tokens.
 //
 // Runs with HOME at Checks/.work/core/home (Checks/run.sh sets and guards it); it reads only Core/'s own sources.
 
@@ -101,7 +98,7 @@ do {
     check(idKeys == ["account", "organization"], "SeatID's JSON keys: \(idKeys ?? [])")
 }
 
-// ============ 2. standby accounts: the order, the one best rule, tidy lists ============
+// ============ 2. standby accounts: known full, read safely, tidy lists ============
 do {
     let now = t0
     func sb(_ n: Int, seat: Bool = true, week: Double? = nil, resets: Date? = nil, used: TimeInterval? = nil) -> StandbyAccount {
@@ -111,21 +108,9 @@ do {
     let full = sb(1, week: 100, resets: now.addingTimeInterval(3600))
     let light = sb(2, week: 10)
     let heavy = sb(3, week: 70)
-    let unread = sb(4)
-    let addressOnly = sb(5, seat: false)
-    let order = AccountBook.offerOrder([full, addressOnly, unread, heavy, light], now: now).map(\.id)
-    check(order == ["k2", "k3", "k4", "k1", "k5"], "the offer order: least used, then unread, full last, address-only at the end: \(order)")
-    check(AccountBook.best([full, addressOnly, unread, heavy, light], now: now)?.id == "k2", "the best: the least used with a seat and room")
-    check(AccountBook.best([addressOnly], now: now) == nil, "an account remembered by its address only is never the one offered")
-    check(AccountBook.best([full, addressOnly], now: now) == nil, "full and address-only: nothing to offer")
     let reset = sb(6, week: 100, resets: now.addingTimeInterval(-60))
-    check(!reset.knownFull(now: now) && AccountBook.best([full, reset], now: now)?.id == "k6", "a full week that started again isn't full")
-    // another pick beside best: the one seen in use most recently (with a seat), whatever its numbers
-    let recentFull = sb(8, week: 100, resets: now.addingTimeInterval(3600), used: 60)
-    check(AccountBook.mostRecent([light, recentFull, sb(9, seat: false, used: 10), sb(10, used: 600)])?.id == "k8"
-          && AccountBook.mostRecent([unread, addressOnly]) == nil, "mostRecent: seen in use most recently, full or not; never address-only")
-    check(AccountBook.ago(now.addingTimeInterval(-90), now: now) == "1 min ago" && AccountBook.ago(now.addingTimeInterval(-3 * 86400), now: now) == "3 days ago"
-          && AccountBook.ago(.distantPast, now: now).hasSuffix("weeks ago"), "how long ago, never a trap")
+    check(full.knownFull(now: now) && !reset.knownFull(now: now) && !light.knownFull(now: now) && !sb(4).knownFull(now: now),
+          "known full: a full week not started again; one that started again, a light one or one never read isn't")
     // read with the decoder's clock: dates from the future or before 2000 are dropped, the week kept sane
     let json = #"{"id":"k9","email":"s9@example.com","addedAt":\#(now.addingTimeInterval(5 * 86400).timeIntervalSinceReferenceDate),"lastInUse":-1e12,"lastWeek":5000}"#
     let dec = JSONDecoder(); dec.userInfo[StandbyAccount.now] = now
@@ -133,23 +118,19 @@ do {
     check(read?.id == "k9" && read?.addedAt == nil && read?.lastInUse == nil && read?.lastWeek == nil, "a crafted standby entry: its dates and week dropped")
     let keys = (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(light)) as? [String: Any])?.keys.sorted()
     check(keys == ["addedAt", "email", "id", "lastWeek", "seat"], "StandbyAccount's JSON keys stay its own: \(keys ?? [])")
-    // the tidy list: within one profile, one entry per seat, never the profile's own account in use
-    struct P: StandbyHolder { var seat: Seat?; var name: String; var standby: [StandbyAccount]; var accountNote: AccountNote? }
+    // the tidy list (merging nothing into a list): within one profile, one entry per seat, never the profile's own
+    // account in use
     var dup = light; dup.id = "kd"; dup.seat?.account = uuid(12).uppercased(); dup.lastInUse = now
     let inUseElsewhere = sb(7)
     var ownInUse = sb(11); ownInUse.seat = Seat(account: uuid(1).uppercased(), organization: uuid(51))
-    let profiles = [P(seat: Seat(account: uuid(1), organization: uuid(51)), name: "Main", standby: [light, dup, inUseElsewhere, ownInUse],
-                      accountNote: nil),
-                    P(seat: Seat(account: uuid(17), organization: uuid(67)), name: "Work", standby: [], accountNote: nil)]
-    let tidy = StandbyTidy.apply(profiles, now: now)
-    check(tidy.changed && tidy.accounts[0].standby.map(\.id) == ["k2", "k7"] && tidy.accounts[0].accountNote?.kind == .tidied
-          && tidy.accounts[0].standby[0].lastInUse == now && tidy.accounts[1].accountNote == nil,
+    let tidy = StandbyTidy.merge([], into: [light, dup, inUseElsewhere, ownInUse], inUse: Seat(account: uuid(1), organization: uuid(51)))
+    check(tidy.map(\.id) == ["k2", "k7"] && tidy[0].lastInUse == now,
           "tidied: one seat twice (any case) is one entry with the newest last use, the profile's own account in use goes")
-    check(tidy.accounts[0].standby.contains { $0.id == "k7" },
-          "a seat in use in Work stands by in Main: a seat may belong to several profiles, only twice in one is tidied")
-    check(!StandbyTidy.apply([P(seat: nil, name: "x", standby: [light, heavy], accountNote: nil)], now: now).changed, "a tidy list stays as it is")
+    check(tidy.contains { $0.id == "k7" },
+          "a seat in use in another profile stands by here: a seat may belong to several profiles, only twice in one is tidied")
+    check(StandbyTidy.merge([], into: [light, heavy], inUse: nil) == [light, heavy], "a tidy list stays as it is")
     func merged(_ a: StandbyAccount, _ b: StandbyAccount, own: Seat? = nil, orgs: [String: String] = [:]) -> [StandbyAccount] {
-        StandbyTidy.apply([P(seat: own, name: "x", standby: [a, b], accountNote: nil)], recordOrgs: { orgs }, now: now).accounts[0].standby
+        StandbyTidy.merge([], into: [a, b], inUse: own, recordOrgs: { orgs })
     }
     func entry(_ id: String, org: String?, used: TimeInterval) -> StandbyAccount {
         StandbyAccount(email: "m@example.com", seat: Seat(account: uuid(40), organization: org, email: "m@example.com"), id: id,
@@ -165,10 +146,10 @@ do {
     check(merged(withOrgOld, noOrgNew).map(\.seat?.organization) == [uuid(41)] && merged(withOrgOld, emptyOrgNew).map(\.seat?.organization) == [uuid(41)]
           && merged(noOrgNew, withOrgOld).map(\.seat?.organization) == [uuid(41)] && merged(noOrgNew, withOrgOld).first?.lastInUse == noOrgNew.lastInUse,
           "a seat not known joins the one known seat (nil or \"\"), keeping the known organisation and the newest last use")
-    let three = StandbyTidy.apply([P(seat: nil, name: "x", standby: [withOrgOld, otherOrg, noOrgNew], accountNote: nil)], now: now).accounts[0].standby
+    let three = StandbyTidy.merge([], into: [withOrgOld, otherOrg, noOrgNew], inUse: nil)
     check(three.map(\.id) == ["a", "d", "b"], "with two seats and no record to say which, a seat not known stays apart")
-    let hinted = StandbyTidy.apply([P(seat: nil, name: "x", standby: [withOrgOld, otherOrg, noOrgNew], accountNote: nil)],
-                                   recordOrgs: { [uuid(40): uuid(42).uppercased()] }, now: now).accounts[0].standby
+    let hinted = StandbyTidy.merge([], into: [withOrgOld, otherOrg, noOrgNew], inUse: nil,
+                                   recordOrgs: { [uuid(40): uuid(42).uppercased()] })
     check(hinted.map(\.id) == ["a", "d"] && hinted[1].lastInUse == noOrgNew.lastInUse, "...and joins the seat its record names")
     check(merged(noOrgNew, emptyOrgNew).count == 1 && merged(noOrgNew, otherOrg, own: Seat(account: uuid(40))).map(\.id) == ["d"],
           "two not known are one; the account in use with no organisation drops only its id's entries not known either, never a known seat")
@@ -188,8 +169,7 @@ do {
                                  inUse: Seat(account: uuid(40), organization: uuid(42)))
     check(into.map(\.id) == ["a", "b", "k5"],
           "merge: the list's entries first, each seat once, never the account in use; a seat not known with two seats here stays apart (\(into.map(\.id)))")
-    struct Q: StandbyHolder { var seat: Seat?; var name: String; var standby: [StandbyAccount]; var accountNote: AccountNote? }
-    check(!StandbyTidy.apply([Q(seat: Seat(account: uuid(40), organization: uuid(42)), name: "x", standby: into, accountNote: nil)], now: now).changed,
+    check(StandbyTidy.merge([], into: into, inUse: Seat(account: uuid(40), organization: uuid(42))) == into,
           "...so the next tidy changes nothing")
     check(StandbyTidy.key(withOrgOld) == uuid(40) + "|" + uuid(41) && StandbyTidy.key(noOrgNew) == uuid(40) + "|"
           && StandbyTidy.key(emptyOrgNew) == StandbyTidy.key(noOrgNew) && StandbyTidy.key(sb(5, seat: false)) == "@s5@example.com",
@@ -277,11 +257,6 @@ do {
     var noWindow = idle; noWindow.noFiveHour = true
     check(!noWindow.hasFiveHour(now: now) && !noWindow.hasFiveHour(refusal: Refusal(until: later, at: past, on: .fiveHour), now: now),
           "a plan without the 5-hour window (noFiveHour) never shows it")
-    // the reader's merge (cl_quick's keepLast): an answer naming only the week keeps the idle 5-hour number, so the row stays
-    let weekOnly = UsageAnswer(source: .usageEndpoint, usage: Usage(weekly: 45, weeklyResets: later, fetchedAt: now, source: "test"), given: [.week])
-    let merged = ReadingRules.clQuick.take(weekOnly, last: idle)
-    check(merged?.fiveHour == 12 && merged?.weekly == 45 && merged?.hasFiveHour(now: now) == true,
-          "the merge keeps the idle 5-hour number: the 5-hour row stays")
 }
 
 // ============ 4. times in words (a fixed calendar), and the level ============
@@ -328,32 +303,8 @@ do {
         if case .unreadable = Login.parse(Data(out.utf8)) { check(true, what) } else { check(false, "\(what): unreadable") }
     }
     check(Login.decode(Data("7b7d".utf8)) == Data("{}".utf8), "hex decodes")
-
-    let reply = #"{"five_hour":{"utilization":7,"resets_at":"2099-01-01T00:00:00.000Z"},"seven_day":{"utilization":64,"resets_at":1800000000},"#
-        + #""limits":[{"kind":"weekly_scoped","percent":40,"resets_at":"2099-01-02T00:00:00Z","scope":{"model":{"display_name":"Fable"}}},{"kind":"session"}],"#
-        + #""spend":{"enabled":true,"used":{"amount_minor":420,"currency":"USD","exponent":2},"limit":{"amount_minor":5000}}}"#
-    let u = UsageParser.fromAPI(Data(reply.utf8), now: t0, source: "test source")
-    check(u?.fiveHour == 7 && u?.weekly == 64 && u?.weeklyResets == Date(timeIntervalSince1970: 1_800_000_000) && u?.fetchedAt == t0
-          && u?.source == "test source" && u?.noFiveHour == false, "the usage reply: both limits, a numeric reset, the caller's source name")
-    check(u?.scoped == [ScopedLimit(name: "Fable", percent: 40, resets: UsageParser.date("2099-01-02T00:00:00Z"))], "a model's own weekly limit")
-    check(u?.credits?.used == 4.2 && u?.credits?.cap == 50 && u?.credits?.enabled == true, "usage credits (spend)")
-    let ultra = #"{"limits":[{"type":"seven_day","percent":12,"resets_at":"2099-01-01T00:00:00Z","kind":"weekly"}]}"#
-    let v = UsageParser.fromAPI(Data(ultra.utf8), source: "test source")
-    check(v?.weekly == 12 && v?.fiveHour == nil && v?.noFiveHour == true, "the limits[] variant, a plan with no 5-hour limit (Ultra)")
-    check(UsageParser.fromAPI(Data("{}".utf8), source: "t") == nil && UsageParser.fromAPI(Data("nope".utf8), source: "t") == nil, "no limit or not JSON: nothing")
-    check(UsageParser.date(1_800_000_000_000 as NSNumber) == Date(timeIntervalSince1970: 1_800_000_000) && UsageParser.date("2099-01-01T00:00:00.5Z") != nil,
-          "dates: milliseconds, seconds, ISO with a fraction")
-    check(UsageParser.percent(["used_percentage": 33]) == 33 && UsageParser.percent([:]) == nil, "the percent under its several names")
-    let profile = #"{"account":{"uuid":"x","email_address":"ann@example.com"},"organization":{"name":"o"}}"#
-    check(UsageParser.email(Data(profile.utf8)) == "ann@example.com" && UsageParser.email(Data(#"{"a":[{"email":"no-at"}]}"#.utf8)) == nil,
-          "the profile reply's address, wherever it sits")
-    check(UsageParser.accountID(Data(profile.utf8)) == "x" && UsageParser.accountID(Data(#"{"account":{"uuid":""}}"#.utf8)) == nil
-          && UsageParser.accountID(Data(#"{"organization":{"uuid":"o"}}"#.utf8)) == nil,
-          "the profile reply's account id: account.uuid only (never the organisation's), none when empty")
-    check(UsageParser.organizationID(Data(#"{"account":{"uuid":"x"},"organization":{"uuid":"o-1","name":"o"}}"#.utf8)) == "o-1"
-          && UsageParser.organizationID(Data(profile.utf8)) == nil && UsageParser.organizationID(Data(#"{"organization":{"uuid":""}}"#.utf8)) == nil
-          && UsageParser.organizationID(Data(#"{"account":{"uuid":"a"}}"#.utf8)) == nil,
-          "the profile reply's organisation id: organization.uuid only (never the account's), none when empty or missing")
+    check(Credits.parse(["spend": ["enabled": true, "used": ["amount_minor": 420, "currency": "USD", "exponent": 2], "limit": ["amount_minor": 5000]]])
+            .map { $0.used == 4.2 && $0.cap == 50 && $0.enabled } == true, "usage credits (spend) from a reply already parsed")
     let keys = (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(Credits(enabled: true, used: 1, cap: nil, currency: "USD", out: false))) as? [String: Any])?.keys.sorted()
     check(keys == ["currency", "enabled", "out", "used"], "Credits' JSON keys: \(keys ?? [])")
 }
@@ -600,15 +551,6 @@ do {
     check(display(mixed, ages: quick, refusal: nil).hasFiveHour && display(Usage(fiveHour: 100, fiveHourResets: nil, weekly: 40, weeklyResets: tomorrow,
           fetchedAt: now.addingTimeInterval(-2 * 3600), source: "test"), ages: quick, refusal: nil).heldBack == nil,
           "...and a dateless full alone past the hour holds nothing back there")
-    // a status record shown past the hour (dated fulls kept): only its dated full week, nothing else
-    var rec = StatusRecord(state: "ok")
-    rec.fiveHour = 30; rec.fiveHourResets = ahead; rec.weekly = 100; rec.weeklyResets = now.addingTimeInterval(86400)
-    rec.updatedAt = now.addingTimeInterval(-2 * 3600); rec.credits = Credits(enabled: true, used: 1, cap: nil, currency: "USD", out: false)
-    let shownQuick = rec.shown(Headline.of(Headline.Owner(), signedIn: true, readAt: rec.updatedAt, now: now, ages: quick), now: now)
-    let shownAudit = rec.shown(Headline.of(Headline.Owner(), signedIn: true, readAt: rec.updatedAt, now: now,
-                                           ages: Headline.Ages(freshFor: 360, hiddenAfter: 3600)), now: now)
-    check(shownQuick.weekly == 100 && shownQuick.fiveHour == nil && shownQuick.credits == nil && shownAudit.weekly == nil,
-          "StatusRecord.shown follows datedFullOnly: only the dated full week past the hour; nothing for a caller without dated fulls")
 
     // the split: no numbers, the account in use's lamp, the key to it (not while a switch waits, not without its address)
     let splitOwner = Headline.Owner(inUse: pat, signIn: mo, differs: true)
@@ -650,548 +592,21 @@ do {
     check(stale.usage == nil && stale.none == .otherReading && stale.readAt == nil, "another reading: no numbers, no read time")
 }
 
-// ============ 9. the reader as a state machine: events in, actions out (no Keychain, no network, no clock) ============
-do {
-    let mo = Seat(account: uuid(61), organization: uuid(71), email: "mo@example.com")
-    let pat = Seat(account: uuid(62), organization: uuid(71), email: "pat@example.com")
-    func machine(_ linked: Seat? = mo, rules: ReadingRules = .clAudit) -> ReaderMachine {
-        ReaderMachine(rules: rules, timing: ReaderMachine.Timing(poll: 300, endpointSource: "endpoint"), linked: linked, firstFetch: t0)
-    }
-    func use(five: Double? = nil, week: Double? = nil, at: Date, resets: Date? = nil, source: String = "endpoint") -> Usage {
-        Usage(fiveHour: five, fiveHourResets: five == nil ? nil : resets ?? at.addingTimeInterval(3600), weekly: week,
-              weeklyResets: week == nil ? nil : resets ?? at.addingTimeInterval(86400), fetchedAt: at, source: source)
-    }
-    func endpoint(_ u: Usage) -> UsageAnswer { UsageAnswer(source: .usageEndpoint, usage: u) }
-    func tick(_ m: inout ReaderMachine, _ now: Date, line: Usage? = nil) -> [ReaderMachine.Action] {
-        m.handle(.tick(now: now, statusLine: line, folderThere: true))
-    }
-    func req(_ key: String, _ gen: Int = 0, _ at: Date = t0) -> ReaderMachine.Request { .init(key: key, generation: gen, asked: at) }
-    let token = SignInRead.token(key: "k1", expiresAt: t0.addingTimeInterval(8 * 3600), plan: "max")
 
-    // the record keeps the state's description: its words are data
-    check("\(FetchState.failed("HTTP 500"))" == #"failed("HTTP 500")"# && "\(FetchState.rateLimited)" == "rateLimited"
-          && "\(FetchState.noLogin)" == "noLogin" && "\(FetchState.ok)" == "ok", "FetchState's descriptions are the record's words, unchanged")
-
-    // a first read: the sign-in read (the token stays with the app), then its account looked up and the usage asked
-    var m = machine()
-    check(tick(&m, t0) == [.readSignIn(generation: 0), .save] && m.inFlight && m.nextFetch == t0.addingTimeInterval(300),
-          "the first tick reads the sign-in; the next read in one interval")
-    check(m.handle(.signInRead(token, generation: 0, now: t0)) == [.keepSignIn, .lookUp(req("k1")), .fetchUsage(req("k1"))]
-          && m.plan == "max" && m.kept == token, "a token: kept (by its key), its account looked up, the usage asked")
-    check(tick(&m, t0.addingTimeInterval(10)) == [.save], "while a read is under way, a tick only saves")
-    // its answer comes back before its account: held, nothing shown
-    check(m.handle(.usageAnswer(endpoint(use(week: 30, at: t0)), key: "k1", asked: t0, generation: 0, now: t0)) == [.save]
-          && m.held?.key == "k1" && m.usage == nil && m.state == .ok && m.rewriteDue, "a reading whose account isn't known yet is held, saved as a read")
-    var out = m.handle(.lookupAnswer(email: "mo@example.com", key: "k1", asked: t0, generation: 0, expected: "mo@example.com", now: t0))
-    check(m.held == nil && m.usage?.weekly == 30 && m.numbersOwner == "mo@example.com" && out.first.map {
-        if case .numbersTaken = $0 { return true }; return false } == true && out.last == .save,
-          "its account back: the held reading taken (the app's alerts), then saved")
-    // the next read: the token is kept, no Keychain read, no second lookup
-    out = tick(&m, t0.addingTimeInterval(301))
-    check(out == [.fetchUsage(req("k1", 0, t0.addingTimeInterval(301))), .save], "the next read asks with the kept sign-in, no lookup again: \(out)")
-    _ = m.handle(.written)
-    check(!m.rewriteDue, "written: no rewrite due")
-
-    // no sign-in: noLogin, looked for again in a minute; the folder's record watched (at most every 30 s)
-    var none = machine()
-    _ = tick(&none, t0)
-    check(none.handle(.signInRead(.notFound, generation: 0, now: t0)) == [.keepSignIn, .save] && none.state == .noLogin
-          && none.nextFetch == t0.addingTimeInterval(60) && none.watchesSignIn, "no sign-in: noLogin, again in a minute, the record watched")
-    check(none.handle(.signInRecordChanged(now: t0.addingTimeInterval(10), floor: 30)) == []
-          && none.handle(.signInRecordChanged(now: t0.addingTimeInterval(31), floor: 30)) == [.recordChanged, .tick]
-          && none.forceLoginRead && none.needsSignInRead(now: t0.addingTimeInterval(31)), "the record changed: read now, not more often than the floor")
-    var denied = machine()
-    _ = tick(&denied, t0)
-    _ = denied.handle(.signInRead(.denied, generation: 0, now: t0))
-    check(denied.state == .denied && denied.nextFetch == t0.addingTimeInterval(300) && !denied.watchesSignIn
-          && !denied.needsSignInRead(now: t0.addingTimeInterval(9 * 60)) && denied.needsSignInRead(now: t0.addingTimeInterval(10 * 60)),
-          "a refused read: denied, read again only every 10 minutes")
-
-    // an expired sign-in: expired, a renewal considered; the kept one read again only after 10 minutes
-    var exp = machine()
-    _ = tick(&exp, t0)
-    check(exp.handle(.signInRead(.token(key: "k9", expiresAt: t0.addingTimeInterval(-1), plan: nil), generation: 0, now: t0))
-          == [.keepSignIn, .save, .considerRenew] && exp.state == .expired && !exp.inFlight, "an expired token: expired, saved, a renewal considered")
-    check(tick(&exp, t0.addingTimeInterval(301)) == [.save, .considerRenew, .save] && exp.state == .expired,
-          "within 10 minutes: no Keychain read, still expired")
-    check(tick(&exp, t0.addingTimeInterval(601))  == [.readSignIn(generation: 0), .save], "10 minutes on: the sign-in read again")
-    // Claude Code renews its own sign-in: its status line written after the expired one was read says it works, so the
-    // sign-in is read again at once (at most once a minute), not after 10 minutes
-    var renewed = machine()
-    _ = tick(&renewed, t0)
-    _ = renewed.handle(.signInRead(.token(key: "k9", expiresAt: t0.addingTimeInterval(-1), plan: nil), generation: 0, now: t0))
-    let early = tick(&renewed, t0.addingTimeInterval(30), line: use(week: 20, at: t0.addingTimeInterval(20), source: "line"))
-    check(!early.contains(.readSignIn(generation: 0)) && renewed.state == .expired, "a status line within a minute of the read: not read again yet")
-    let later = tick(&renewed, t0.addingTimeInterval(90), line: use(week: 21, at: t0.addingTimeInterval(80), source: "line"))
-    check(later.contains(.readSignIn(generation: 0)), "a newer status line a minute on, the sign-in expired: read again now (\(later))")
-    _ = renewed.handle(.signInRead(.token(key: "k10", expiresAt: t0.addingTimeInterval(8 * 3600), plan: nil), generation: 0, now: t0.addingTimeInterval(90)))
-    check(renewed.handle(.usageAnswer(endpoint(use(week: 22, at: t0.addingTimeInterval(91))), key: "k10", asked: t0.addingTimeInterval(90), generation: 0,
-                                      now: t0.addingTimeInterval(91))).contains(.save) && renewed.state == .ok,
-          "…the renewed sign-in reads: ok again")
-    // a line taken within that minute and no newer one after it: still read again once the minute is up, not at 10 minutes
-    var lone = machine()
-    _ = tick(&lone, t0)
-    _ = lone.handle(.signInRead(.token(key: "k9", expiresAt: t0.addingTimeInterval(-1), plan: nil), generation: 0, now: t0))
-    let loneLine = use(week: 20, at: t0.addingTimeInterval(20), source: "line")
-    let loneEarly = tick(&lone, t0.addingTimeInterval(30), line: loneLine)
-    let loneOn = tick(&lone, t0.addingTimeInterval(61), line: loneLine)
-    check(!loneEarly.contains(.readSignIn(generation: 0)) && loneOn.contains(.readSignIn(generation: 0)),
-          "a status line within a minute of the read, none newer: read again once the minute is up (\(loneOn))")
-    _ = lone.handle(.signInRead(.token(key: "k9", expiresAt: t0.addingTimeInterval(-1), plan: nil), generation: 0, now: t0.addingTimeInterval(61)))
-    check(!tick(&lone, t0.addingTimeInterval(200), line: loneLine).contains(.readSignIn(generation: 0)),
-          "…read once: still expired with no newer line, not read again before 10 minutes")
-    var okLine = machine()
-    _ = tick(&okLine, t0); _ = okLine.handle(.signInRead(token, generation: 0, now: t0))
-    let okTaken = use(week: 20, at: t0.addingTimeInterval(20), source: "line")
-    _ = tick(&okLine, t0.addingTimeInterval(30), line: okTaken)
-    _ = okLine.handle(.usageFailed(.signInRejected, asked: t0, generation: 0, now: t0.addingTimeInterval(40)))
-    check(okLine.state == .expired && !tick(&okLine, t0.addingTimeInterval(120), line: okTaken).contains(.readSignIn(generation: 0)),
-          "a status line taken before the sign-in was rejected: no renewal to read")
-    var oldLine = machine()
-    _ = tick(&oldLine, t0)
-    _ = oldLine.handle(.signInRead(.token(key: "k9", expiresAt: t0.addingTimeInterval(-1), plan: nil), generation: 0, now: t0.addingTimeInterval(100)))
-    check(!tick(&oldLine, t0.addingTimeInterval(200), line: use(week: 20, at: t0.addingTimeInterval(50), source: "line")).contains(.readSignIn(generation: 0)),
-          "a status line written before the expired sign-in was read: no read again")
-    // rejected by the endpoint (401/403): expired too, the same 10 minutes
-    var rej = machine()
-    _ = tick(&rej, t0); _ = rej.handle(.signInRead(token, generation: 0, now: t0))
-    check(rej.handle(.usageFailed(.signInRejected, asked: t0, generation: 0, now: t0)) == [.considerRenew, .save]
-          && rej.state == .expired && rej.loginRejected && !rej.needsSignInRead(now: t0.addingTimeInterval(599))
-          && rej.needsSignInRead(now: t0.addingTimeInterval(600)), "a rejected sign-in: expired, renewal considered, read again after 10 minutes")
-
-    // busy (429): a backoff from 2 minutes, doubled, at most 30; a good answer clears it
-    var busy = machine()
-    _ = tick(&busy, t0); _ = busy.handle(.signInRead(token, generation: 0, now: t0))
-    _ = busy.handle(.lookupAnswer(email: "mo@example.com", key: "k1", asked: t0, generation: 0, expected: nil, now: t0))
-    var backoffs: [TimeInterval] = []
-    for _ in 0..<6 { _ = busy.handle(.usageFailed(.rateLimited, asked: t0, generation: 0, now: t0)); backoffs.append(busy.backoff) }
-    check(backoffs == [120, 240, 480, 960, 1800, 1800] && busy.state == .rateLimited && busy.failing
-          && busy.nextFetch == t0.addingTimeInterval(300 + 1800), "429: backoff 2, 4, 8, 16, then 30 minutes, added to the interval: \(backoffs)")
-    _ = busy.handle(.usageAnswer(endpoint(use(week: 10, at: t0)), key: "k1", asked: t0, generation: 0, now: t0))
-    check(busy.backoff == 0 && busy.state == .ok && !busy.failing, "a good answer: no backoff, ok")
-    for (f, s) in [(ReaderMachine.Failure.http(500), FetchState.failed("HTTP 500")), (.network("offline"), .failed("offline")),
-                   (.unexpectedReply, .failed("unexpected reply"))] {
-        _ = busy.handle(.usageFailed(f, asked: t0, generation: 0, now: t0))
-        check(busy.state == s && busy.failing && busy.usage?.weekly == 10, "\(f): \(s), the numbers kept")
-    }
-
-    // an account lookup outage: 1, 2, 4… minutes, at most 30; a second reading without an account: "account not confirmed"
-    var look = machine()
-    var waits: [TimeInterval] = []
-    for _ in 0..<7 { _ = look.handle(.lookupFailed(now: t0)); waits.append(look.nextLookup.timeIntervalSince(t0)) }
-    check(waits == [60, 120, 240, 480, 960, 1800, 1800], "the lookup's retries: \(waits)")
-    _ = look.handle(.usageAnswer(endpoint(use(week: 50, at: t0)), key: "k2", asked: t0, generation: 0, now: t0))
-    _ = look.handle(.usageAnswer(endpoint(use(week: 60, at: t0)), key: "k2", asked: t0, generation: 0, now: t0))
-    check(look.unconfirmed && look.usage?.weekly == 60 && look.numbersOwner == nil && look.held == nil,
-          "the second reading still without an account: shown, not confirmed")
-    _ = look.handle(.accountFound(email: "mo@example.com", key: "k2", expected: nil, now: t0))
-    check(!look.unconfirmed && look.numbersOwner == "mo@example.com", "its account back: confirmed")
-
-    // the folder signed in to another account mid-read: everything of the old one goes, its answer is dropped
-    var sw = machine()
-    _ = tick(&sw, t0); _ = sw.handle(.signInRead(token, generation: 0, now: t0))
-    _ = sw.handle(.lookupAnswer(email: "mo@example.com", key: "k1", asked: t0, generation: 0, expected: nil, now: t0))
-    _ = sw.handle(.usageAnswer(endpoint(use(week: 70, at: t0)), key: "k1", asked: t0, generation: 0, now: t0))
-    _ = tick(&sw, t0.addingTimeInterval(301))                             // a read under way, generation 0
-    let t1 = t0.addingTimeInterval(302)
-    check(sw.handle(.folderLooked(changed: true, seen: pat, now: t1)) == [.forgetSignIn, .startedOver]
-          && sw.usage == nil && sw.kept == nil && sw.state == .idle && sw.generation == 1 && sw.forceLoginRead && sw.plan == nil
-          && sw.loginEmail == nil && sw.signInChangedAt == t1 && sw.onOtherAccount, "another account signed in: the old one's numbers, sign-in and plan go")
-    check(sw.handle(.usageAnswer(endpoint(use(week: 99, at: t1)), key: "k1", asked: t0.addingTimeInterval(301), generation: 0, now: t1)) == [.tick]
-          && sw.usage == nil && !sw.inFlight, "the old account's answer under way: dropped, read again now")
-    check(sw.handle(.usageAnswer(endpoint(use(week: 99, at: t1)), key: "k1", asked: t0, generation: 1, now: t1)) == []
-          && sw.usage == nil, "an answer asked before the change: the old account's, dropped")
-    check(sw.handle(.lookupAnswer(email: "mo@example.com", key: "k1", asked: t0, generation: 1, expected: "pat@example.com", now: t1)) == [],
-          "a lookup asked before the change: dropped")
-    check(tick(&sw, t1.addingTimeInterval(1), line: use(week: 5, at: t0.addingTimeInterval(200), source: "line")) == [.readSignIn(generation: 1), .save]
-          && sw.usage == nil, "the new sign-in read at once; a status line written before the change isn't taken")
-    // the Keychain still holds the old sign-in: read again 15, 30… seconds on, at most four times, within 5 minutes
-    _ = sw.handle(.signInRead(.token(key: "old", expiresAt: nil, plan: nil), generation: 1, now: t1))
-    var retries: [ReaderMachine.Action] = []
-    for i in 1...5 {
-        retries += sw.handle(.accountFound(email: "MO@example.com", key: "old", expected: "pat@example.com", now: t1.addingTimeInterval(Double(i))))
-    }
-    check(retries.filter { $0 == .signInNotThereYet }.count == 4 && sw.signInRetries == 4 && sw.forceLoginRead,
-          "the sign-in still the old account's: read again, four times at most")
-    var same = machine()
-    _ = same.handle(.folderLooked(changed: true, seen: mo, now: t0))
-    check(same.handle(.accountFound(email: "MO@example.com", key: "k1", expected: "mo@example.com", now: t0)) == [] && same.signInRetries == 0,
-          "the sign-in's address the folder's (any case): no read again")
-    var late = machine()
-    _ = late.handle(.folderLooked(changed: true, seen: pat, now: t0))
-    check(late.handle(.accountFound(email: "mo@example.com", key: "k1", expected: "pat@example.com", now: t0.addingTimeInterval(301))) == [],
-          "more than 5 minutes after the change: no read again")
-    // one login's other seat (personal vs Team: the same address and account id): told by the reply's organisation against
-    // the one the folder's record named; one not known on either side is never another seat
-    func seatRetry(_ org: String?, seen: Seat) -> [ReaderMachine.Action] {
-        var x = machine()
-        _ = x.handle(.folderLooked(changed: true, seen: seen, now: t0))
-        return x.handle(.accountFound(email: "mo@example.com", key: "k1", expected: "mo@example.com", now: t0, account: mo.account, organization: org))
-    }
-    let moNoOrg = Seat(account: mo.account, organization: nil, email: mo.email), moEmptyOrg = Seat(account: mo.account, organization: "", email: mo.email)
-    check(seatRetry(uuid(72), seen: mo) == [.signInNotThereYet] && seatRetry(uuid(71).uppercased(), seen: mo) == []
-          && seatRetry(nil, seen: mo) == [] && seatRetry(uuid(72), seen: moNoOrg) == [] && seatRetry(uuid(72), seen: moEmptyOrg) == [],
-          "the folder on the login's other seat, the sign-in's organisation another: read again; the same (any case) or one not known: not")
-
-    // the one "is it another account" rule
-    let r = machine(mo)
-    check(r.belongs(.seat(nil)) == .unknown && r.belongs(.seat(mo)) == .same && r.belongs(.seat(pat)) == .other
-          && machine(nil).belongs(.seat(pat)) == .notLinked, "a seat against the linked one: unknown, same, other, not linked")
-    let hexSeat = Seat(account: "00000000-0000-4000-8000-0000000000ab", organization: uuid(71))
-    check(r.belongs(.seat(Seat(account: uuid(61), organization: uuid(71), email: "x@example.com"))) == .same
-          && machine(hexSeat).belongs(.seat(Seat(account: hexSeat.account.uppercased(), organization: uuid(71)))) == .same
-          && machine(hexSeat).belongs(.seat(Seat(account: hexSeat.account, organization: uuid(72)))) == .other
-          && r.belongs(.seat(Seat(account: uuid(62), organization: uuid(71), email: mo.email))) == .other,
-          "seats by the one owner rule: the ids in any case, another organisation another account, never the address")
-    check(r.belongs(.address("MO@example.com"), expected: "mo@example.com") == .same && r.belongs(.address("pat@example.com"), expected: "mo@example.com") == .other
-          && r.belongs(.address("pat@example.com")) == .notLinked && r.belongs(.address(nil), expected: "mo@example.com") == .unknown,
-          "addresses in any case; none expected: not linked")
-    var other = machine(mo)
-    _ = other.handle(.folderLooked(changed: false, seen: pat, now: t0))
-    check(other.onOtherAccount && !other.mayRenewByItself(autoRenew: true, folderNow: mo, lastAttempt: nil, now: t0),
-          "the folder last seen on another account: on another account, never renewed in this profile's name")
-    _ = other.handle(.folderLooked(changed: false, seen: mo, now: t0))
-    check(!other.onOtherAccount && other.mayRenewByItself(autoRenew: true, folderNow: mo, lastAttempt: nil, now: t0)
-          && !other.mayRenewByItself(autoRenew: true, folderNow: pat, lastAttempt: nil, now: t0)
-          && !other.mayRenewByItself(autoRenew: true, folderNow: nil, lastAttempt: nil, now: t0)
-          && machine(nil).renewsIn(folderNow: nil), "the folder as it is now: renewed only when it's the profile's own (or none is linked)")
-
-    // renewing: at most every 30 minutes, one at a time; its end reads the sign-in again, unless the account changed since
-    var rn = machine(mo)
-    check(!rn.mayRenewByItself(autoRenew: false, folderNow: mo, lastAttempt: nil, now: t0)
-          && !rn.mayRenewByItself(autoRenew: true, folderNow: mo, lastAttempt: t0.addingTimeInterval(-29 * 60), now: t0)
-          && rn.mayRenewByItself(autoRenew: true, folderNow: mo, lastAttempt: t0.addingTimeInterval(-30 * 60), now: t0),
-          "off, or tried in the last 30 minutes: no renewal")
-    check(rn.handle(.renewStarted(note: "renewing")) == [.save] && rn.renewing && rn.renewNote == "renewing"
-          && !rn.mayRenewByItself(autoRenew: true, folderNow: mo, lastAttempt: nil, now: t0), "under way: no second one")
-    check(rn.handle(.renewEnded(note: "renewed", generation: 0)) == [.tick] && !rn.renewing && rn.renewNote == "renewed"
-          && rn.forceLoginRead && rn.nextFetch == .distantPast, "renewed: the sign-in read again now")
-    _ = rn.handle(.renewStarted(note: "renewing"))
-    _ = rn.handle(.folderLooked(changed: true, seen: pat, now: t0))
-    check(rn.handle(.renewEnded(note: "renewed", generation: 0)) == [] && !rn.renewing && rn.renewNote == nil,
-          "renewed for an account it no longer reads: its words dropped")
-    check(rn.handle(.renewRefused(note: "folder gone")) == [.save] && rn.renewNote == "folder gone", "a renewal refused: its note saved")
-
-    // linked to another account: read afresh, unless the folder is signed in to it already
-    var link = machine(mo)
-    _ = link.handle(.folderLooked(changed: false, seen: pat, now: t0))
-    _ = link.handle(.profile(linked: pat, poll: 600))
-    check(link.handle(.relinked(folderMoved: false, now: t0)) == [.tick] && link.generation == 0 && link.timing.poll == 600,
-          "linked to the account the folder is on already: its numbers stay, a tick")
-    _ = link.handle(.profile(linked: mo, poll: 600))
-    check(link.handle(.relinked(folderMoved: false, now: t0)) == [.forgetSignIn, .startedOver, .lookAfresh, .tick] && link.generation == 1,
-          "linked to another account than the folder's: start over, look afresh")
-    _ = link.handle(.profile(linked: pat, poll: 600))
-    check(link.handle(.relinked(folderMoved: true, now: t0)) == [.forgetSignIn, .startedOver, .lookAfresh, .tick] && link.generation == 3,
-          "with another folder: answers under way for the old folder dropped too")
-    check(link.handle(.folderMoved(now: t0)) == [.forgetSignIn] && link.generation == 4 && link.kept == nil, "the folder moved: its own sign-in")
-
-    // a full limit: read again 2 s after its reset; past it, read again at once (at most once a minute)
-    var full = machine()
-    _ = full.handle(.numbers(use(week: 100, at: t0, resets: t0.addingTimeInterval(600)), now: t0))
-    check(full.resetReadAt(now: t0) == t0.addingTimeInterval(602) && ReaderMachine.resetPassed(full.usage!, now: t0.addingTimeInterval(601)),
-          "full: a read planned 2 s after the reset")
-    var p2 = machine()
-    _ = tick(&p2, t0)                                                     // the first read: lastAsked t0
-    _ = p2.handle(.signInRead(token, generation: 0, now: t0))
-    _ = p2.handle(.usageAnswer(endpoint(use(week: 100, at: t0, resets: t0.addingTimeInterval(10))), key: nil, asked: t0, generation: 0, now: t0))
-    check(!tick(&p2, t0.addingTimeInterval(30)).contains { if case .fetchUsage = $0 { return true }; return false }
-          && tick(&p2, t0.addingTimeInterval(61)).contains(.fetchUsage(req("k1", 0, t0.addingTimeInterval(61)))),
-          "a full limit past its reset: read again, once a minute at most")
-
-    // the status line file: taken when newer (the model limits and credits kept), no account named
-    var line = machine()
-    var withScoped = use(week: 20, at: t0); withScoped.scoped = [ScopedLimit(name: "Fable", percent: 10, resets: nil)]
-    _ = line.handle(.accountFound(email: "mo@example.com", key: "k1", expected: nil, now: t0, account: "acct-mo"))
-    _ = line.handle(.usageAnswer(endpoint(withScoped), key: "k1", asked: t0, generation: 0, now: t0))
-    check(line.numbersOwner == "mo@example.com" && line.numbersAccount == "acct-mo",
-          "(read with a key whose account is known: its account's, with its id when the reply gave one)")
-    _ = tick(&line, t0.addingTimeInterval(5), line: use(five: 3, week: 25, at: t0.addingTimeInterval(4), source: "line"))
-    check(line.usage?.weekly == 25 && line.usage?.scoped.first?.percent == 10 && line.numbersOwner == nil && line.numbersAccount == nil,
-          "a newer status line: its two limits, the model limit kept, no account (nor its id)")
-    var noID = machine()
-    _ = noID.handle(.accountFound(email: "mo@example.com", key: "k1", expected: nil, now: t0))
-    _ = noID.handle(.usageAnswer(endpoint(withScoped), key: "k1", asked: t0, generation: 0, now: t0))
-    var adopted = machine()
-    _ = adopted.handle(.adopt(usage: withScoped, loginEmail: "mo@example.com", owner: "mo@example.com", plan: nil, renewNote: nil, ownerAccount: "acct-mo"))
-    var adoptedNoOwner = machine()
-    _ = adoptedNoOwner.handle(.adopt(usage: withScoped, loginEmail: "mo@example.com", owner: nil, plan: nil, renewNote: nil, ownerAccount: "acct-mo"))
-    check(noID.numbersOwner == "mo@example.com" && noID.numbersAccount == nil && adopted.numbersAccount == "acct-mo"
-          && adoptedNoOwner.numbersAccount == nil,
-          "a reply without an id: the address only, as before; a saved record's id adopted only with its owner")
-    // the reply's organisation: kept with the account's id only, adopted with it, gone with a status line
-    var withOrg = machine()
-    _ = withOrg.handle(.accountFound(email: "mo@example.com", key: "k1", expected: nil, now: t0, account: "acct-mo", organization: "org-team"))
-    _ = withOrg.handle(.usageAnswer(endpoint(withScoped), key: "k1", asked: t0, generation: 0, now: t0))
-    var orgNoID = machine()
-    _ = orgNoID.handle(.accountFound(email: "mo@example.com", key: "k1", expected: nil, now: t0, organization: "org-team"))
-    _ = orgNoID.handle(.usageAnswer(endpoint(withScoped), key: "k1", asked: t0, generation: 0, now: t0))
-    var orgEmpty = machine()
-    _ = orgEmpty.handle(.accountFound(email: "mo@example.com", key: "k1", expected: nil, now: t0, account: "acct-mo", organization: ""))
-    _ = orgEmpty.handle(.usageAnswer(endpoint(withScoped), key: "k1", asked: t0, generation: 0, now: t0))
-    var orgAdopted = machine(), orgAdoptedNoID = machine()
-    _ = orgAdopted.handle(.adopt(usage: withScoped, loginEmail: "mo@example.com", owner: "mo@example.com", plan: nil, renewNote: nil,
-                                 ownerAccount: "acct-mo", ownerOrganization: "org-team"))
-    _ = orgAdoptedNoID.handle(.adopt(usage: withScoped, loginEmail: "mo@example.com", owner: "mo@example.com", plan: nil, renewNote: nil,
-                                     ownerAccount: nil, ownerOrganization: "org-team"))
-    check(withOrg.numbersOrganization == "org-team" && withOrg.loginOrganization == "org-team" && orgNoID.numbersOrganization == nil
-          && orgEmpty.numbersOrganization == nil && orgAdopted.numbersOrganization == "org-team" && orgAdoptedNoID.numbersOrganization == nil,
-          "the reply's organisation: kept with the account's id (never alone, never empty), adopted only with the id")
-    _ = tick(&withOrg, t0.addingTimeInterval(5), line: use(week: 26, at: t0.addingTimeInterval(4), source: "line"))
-    check(withOrg.numbersOrganization == nil && withOrg.numbersAccount == nil, "a newer status line: no organisation either")
-    _ = tick(&line, t0.addingTimeInterval(6), line: use(week: 90, at: t0.addingTimeInterval(1), source: "line"))
-    check(line.usage?.weekly == 25, "an older status line: not taken")
-
-    // Refresh now, and a stopped reader
-    var rf = machine()
-    _ = rf.handle(.refreshRequested)
-    check(rf.rewriteDue && rf.forceLoginRead && rf.nextFetch == .distantPast, "Refresh now: read now, the sign-in again, the record rewritten")
-    check(rf.handle(.stop) == [.planResetRead(nil)] && tick(&rf, t0) == [] && rf.resetReadAt(now: t0) == nil, "stopped: nothing more")
-    check(rf.handle(.renewStarted(note: "renewing")) == [] && rf.handle(.renewRefused(note: "gone")) == [] && !rf.renewing && rf.renewNote == nil,
-          "stopped: a renewal's start or refusal changes nothing")
-
-    // a request the app couldn't send (no kept sign-in for its key) is answered as a failure: the read ends, the next comes
-    var lost = machine()
-    _ = tick(&lost, t0); _ = lost.handle(.signInRead(token, generation: 0, now: t0))
-    check(lost.inFlight, "(a read under way)")
-    _ = lost.handle(.usageFailed(.network("the sign-in to ask with is gone"), asked: t0, generation: 0, now: t0))
-    check(!lost.inFlight && lost.failing && tick(&lost, t0.addingTimeInterval(300)).contains { if case .fetchUsage = $0 { return true }; return false },
-          "the usage request not sent: the read ends as failed, the next one comes on time")
-    _ = lost.handle(.lookupAnswer(email: nil, key: "k1", asked: t0, generation: 0, expected: nil, now: t0))
-    check(lost.lookupFails == 1 && lost.nextLookup == t0.addingTimeInterval(60), "the lookup not sent: a failed lookup, tried again in a minute")
-
-    // cl_quick's rules: the scales, partial and empty answers, the week, refusals and how they lift, message text
-    var q = machine(rules: .clQuick)
-    _ = q.handle(.numbers(use(five: 20, week: 40, at: t0), now: t0))
-    _ = q.handle(.rateLimit(RateLimitEvent(window: .fiveHour, utilization: 0.42, resetsAt: t0.addingTimeInterval(7200), status: .allowed), now: t0.addingTimeInterval(60)))
-    check(q.usage?.fiveHour == 42 && q.usage?.weekly == 40 && q.usage?.fetchedAt == t0 && q.usage?.fiveHourResets == t0.addingTimeInterval(7200),
-          "a rate-limit event's fraction (0.42) is 42 %; a partial answer keeps the week and its read time; the window given whole, its reset too")
-    check(ReadingRules.clQuick.take(UsageAnswer(source: .usageEndpoint, usage: nil, given: []), last: q.usage) == nil
-          && ReadingRules.clQuick.take(endpoint(use(five: 1, week: 2, at: t0.addingTimeInterval(9))), last: q.usage)?.fetchedAt == t0.addingTimeInterval(9),
-          "an empty answer changes nothing; a whole one moves the read time")
-    let audit = ReadingRules.clAudit.take(UsageAnswer(source: .usageEndpoint, usage: use(week: 50, at: t0.addingTimeInterval(9)), given: [.week]), last: q.usage)
-    check(audit?.fiveHour == nil && audit?.weekly == 50 && audit?.fetchedAt == t0.addingTimeInterval(9), "cl_audit's: an answer replaces the numbers")
-    check(ReadingRules.clAudit.percents(UsageAnswer(source: .rateLimitEvent, usage: use(week: 0.5, at: t0), given: [.week]))?.weekly == 50
-          && ReadingRules.clAudit.percents(endpoint(use(week: 50, at: t0)))?.weekly == 50, "the endpoint gives 0–100, a rate-limit event 0–1")
-    let opus = #"{"limits":[{"type":"seven_day_opus","percent":80},{"type":"weekly","percent":70},{"type":"five_hour","percent":5}]}"#
-    check(UsageParser.fromAPI(Data(opus.utf8), source: "t", week: .sevenDayOnly)?.weekly == nil
-          && UsageParser.fromAPI(Data(opus.utf8), source: "t")?.weekly != nil, "the week is seven_day only for cl_quick; cl_audit's parser as it was")
-    let rejectedAt = t0.addingTimeInterval(100)
-    _ = q.handle(.rateLimit(RateLimitEvent(window: .named("seven_day"), utilization: 1, resetsAt: t0.addingTimeInterval(86400), status: .rejected), now: rejectedAt))
-    check(q.refusal == Refusal(until: t0.addingTimeInterval(86400), at: rejectedAt, on: .week), "a rejection: refusedUntil, refusedAt, refusedOn wk")
-    _ = q.handle(.rateLimit(RateLimitEvent(window: .named("seven_day_opus"), utilization: 0.1, resetsAt: nil, status: .allowed), now: rejectedAt))
-    check(q.refusal != nil && RateLimitEvent.Window.named("seven_day_opus") == .scoped("seven_day_opus"), "a model's window \"allowed\": the refusal stays")
-    func ask(_ m: inout ReaderMachine, _ u: Usage, at: Date) {
-        _ = m.handle(.usageAnswer(endpoint(u), key: nil, asked: at, generation: m.generation, now: at))
-    }
-    var withFable = use(five: 10, at: rejectedAt.addingTimeInterval(400)); withFable.scoped = [ScopedLimit(name: "Fable", percent: 5, resets: nil)]
-    ask(&q, withFable, at: rejectedAt.addingTimeInterval(400))
-    check(q.refusal != nil, "an answer without the week (a model's window only beside the 5-hour one): the refusal stays")
-    ask(&q, use(week: 40, at: rejectedAt.addingTimeInterval(299)), at: rejectedAt.addingTimeInterval(299))
-    check(q.refusal != nil, "the week with room, said under 5 minutes after the refusal: it stays")
-    ask(&q, use(week: 100, at: rejectedAt.addingTimeInterval(301)), at: rejectedAt.addingTimeInterval(301))
-    check(q.refusal != nil, "the week full, 5 minutes on: it stays")
-    ask(&q, use(week: 40, at: rejectedAt.addingTimeInterval(301)), at: rejectedAt.addingTimeInterval(301))
-    check(q.refusal == nil, "the week with room, 5 minutes on: lifted")
-    _ = q.handle(.rateLimit(RateLimitEvent(window: .fiveHour, utilization: 1, resetsAt: nil, status: .rejected), now: rejectedAt))
-    _ = q.handle(.rateLimit(RateLimitEvent(window: .fiveHour, utilization: 0.2, resetsAt: nil, status: .allowed), now: rejectedAt.addingTimeInterval(1)))
-    check(q.refusal == nil, "\"allowed\" lifts it at once")
-    _ = q.handle(.rateLimit(RateLimitEvent(window: .named("overage"), utilization: nil, resetsAt: nil, status: .rejected), now: rejectedAt))
-    check(q.refusal == nil, "a spend window's rejection sets none")
-    check(q.handle(.limitMessage(LimitMessage(isError: false, model: "claude-x", on: .unknown, until: nil), now: rejectedAt)) == [] && q.refusal == nil,
-          "limit words in a plain message: not read")
-    _ = q.handle(.limitMessage(LimitMessage(isError: false, model: "<synthetic>", on: .unknown, until: t0), now: rejectedAt))
-    check(q.refusal == Refusal(until: t0, at: rejectedAt, on: .unknown), "in a \"<synthetic>\" message: refusedOn unknown")
-    ask(&q, use(five: 10, week: 100, at: rejectedAt.addingTimeInterval(400)), at: rejectedAt.addingTimeInterval(400))
-    check(q.refusal != nil, "not said which window: a full one keeps it")
-    ask(&q, use(five: 10, week: 20, at: rejectedAt.addingTimeInterval(400)), at: rejectedAt.addingTimeInterval(400))
-    check(q.refusal == nil && ReadingRules.clQuick.readsMessage(isError: true, model: nil), "every window with room: lifted; an error message is read")
-    var a = machine()
-    _ = a.handle(.rateLimit(RateLimitEvent(window: .week, utilization: 1, resetsAt: nil, status: .rejected), now: t0))
-    _ = a.handle(.limitMessage(LimitMessage(isError: true, model: "<synthetic>", on: .week, until: nil), now: t0))
-    check(a.refusal == nil && !ReadingRules.clAudit.readsMessage(isError: true, model: "<synthetic>"), "cl_audit's rules: no refusal kept, no message text read")
-}
-
-// ============ 10. the status record, its codec, and a profile's small picture (StatusFace) ============
+// ============ 10. the saved shapes, and the split for a caller that names the numbers' own account ============
 do {
     let ann = "ann@example.com", bob = "bob@example.com"
-    func record(state: String = "ok", five: Double? = 12, week: Double? = 40, age: TimeInterval = 60, fiveIn: TimeInterval = 3600,
-                weekIn: TimeInterval = 2 * 86400, login: String? = ann, expected: String? = ann, resolved: ResolvedAccount? = nil) -> StatusRecord {
-        var s = StatusRecord(state: state); s.loginEmail = login; s.expectedEmail = expected; s.fiveHour = five; s.weekly = week
-        s.fiveHourResets = t0.addingTimeInterval(fiveIn); s.weeklyResets = t0.addingTimeInterval(weekIn)
-        s.updatedAt = t0.addingTimeInterval(-age); s.numbersOwner = login; s.numbersAccount = uuid(1); s.resolved = resolved
-        return s
-    }
-    let own = ResolvedAccount(account: uuid(1), email: ann, fromApp: true, numbersFor: ann, differs: false, line: nil, lit: true,
-                              clash: nil, at: t0, codeAccount: uuid(1), codeName: ann)
-    let split = ResolvedAccount(account: uuid(1), email: ann, fromApp: true, numbersFor: bob, differs: true, line: "split", lit: true,
-                                clash: nil, at: t0, codeAccount: uuid(2), codeName: bob)
-
-    // the codec: sorted keys, seconds since 1970, empty fields left out; an older record (fewer keys) decodes; unknown keys skipped
-    let fresh = record(resolved: own)
-    let bytes = StatusCodec.encode(fresh)
-    let text = bytes.map { String(decoding: $0, as: UTF8.self) } ?? ""
-    check(StatusCodec.decode(bytes ?? Data()) == fresh && !text.contains("credits") && text.contains("\"fiveHour\":12")
-          && text.range(of: "\"expectedEmail\".*\"fiveHour\"", options: .regularExpression) != nil,
-          "the codec: a round trip, empty fields left out, sorted keys")
-    let older = StatusCodec.decode(Data(#"{"state":"ok","weekly":40,"updatedAt":1800000000,"someday":1}"#.utf8))
-    check(older?.weekly == 40 && older?.resolved == nil && older?.updatedAt == t0, "an older record decodes; a key it doesn't know is skipped")
-    check(StatusCodec.decode(Data("{ not json".utf8)) == nil, "not a record: nil")
-    var wild = record(); wild.fiveHour = 1e300; wild.weekly = -5; wild.fiveHourResets = t0.addingTimeInterval(1e300); wild.updatedAt = t0
-    let tame = StatusCodec.drawable(wild, now: t0)
-    check(tame.fiveHour == nil && tame.weekly == nil && tame.fiveHourResets == nil && tame.weeklyResets != nil && tame.updatedAt == t0
-          && StatusCodec.drawable(record(five: 1000), now: t0).fiveHour == 1000,
-          "drawable: a percent outside 0–1,000 or a time over 100 years away is left out; 1,000 % kept")
-
-    // the line as a fact: the record keeps `codeUsageLine` and `splitLine`, never the sentence; they round-trip, and a record
-    // from before them decodes with them empty
-    let wu = "wu@example.com", zed = "zedekiah@example.com"
-    var facts = ResolvedAccount(account: uuid(1), email: zed, fromApp: true, numbersFor: wu, differs: true, line: nil, lit: true,
-                                clash: nil, at: t0, codeAccount: uuid(2), codeName: wu)
-    facts.codeUsageLine = true; facts.splitLine = true
-    let factRecord = record(login: wu, expected: wu, resolved: facts)
-    let factBack = StatusCodec.decode(StatusCodec.encode(factRecord) ?? Data())
-    check(factBack == factRecord && factBack?.resolved?.codeUsageLine == true && factBack?.resolved?.splitLine == true
-          && factBack?.resolved?.line == nil, "the new fields round-trip (codeUsageLine, splitLine), the sentence kept nowhere")
-    let beforeFacts = StatusCodec.decode(Data(#"{"state":"ok","resolved":{"fromApp":true,"differs":false,"lit":true,"at":1800000000}}"#.utf8))
-    check(beforeFacts?.resolved?.codeUsageLine == nil && beforeFacts?.resolved?.splitLine == nil && beforeFacts?.resolved?.lit == true,
-          "a record from before the new fields decodes with them empty")
-
-    // an old record carries the sentence "Usage: Claude Code on <address>" in `line`: once read, no address reaches the display
-    // value or its note, only the fact is kept
-    let ages5 = StatusAges.of(pollMinutes: 5)
-    let sentence = ResolvedAccount.usageOnPrefix + wu
-    let oldLine = ResolvedAccount(account: uuid(1), email: nil, fromApp: true, numbersFor: nil, differs: false, line: sentence, lit: true,
-                                  clash: nil, at: t0, codeAccount: uuid(2), codeName: wu)
-    let oldRecord = record(login: zed, expected: zed, resolved: oldLine)
-    check(oldRecord.resolved?.line?.contains(wu) == true
-          && !String(describing: ProfileDisplay.of(oldRecord, ages: ages5, source: "reader", now: t0)).contains(wu),
-          "an old record that never went through the codec (its sentence holds the address): ProfileDisplay.of migrates it too, no address")
-    let migrated = StatusCodec.decode(StatusCodec.encode(oldRecord) ?? Data())
-    let migratedText = migrated.map { String(describing: ProfileDisplay.of($0, ages: ages5, source: "reader", now: t0)) } ?? wu
-    check(migrated?.resolved?.line == nil && migrated?.resolved?.codeUsageLine == true && migrated?.resolved?.codeName == wu
-          && !migratedText.contains(wu) && !migratedText.contains(ResolvedAccount.usageOnPrefix)
-          && StatusCodec.drawable(oldRecord, now: t0).resolved?.line == nil,
-          "an old record's sentence: after decode and drawable, no address in the display value or its note; the fact kept")
-    // no name to build the sentence from: the line is dropped and no fact is claimed; any other line stays as it is
-    var nameless = oldLine; nameless.codeName = nil
-    var other = oldLine; other.line = "Another line"
-    check(StatusCodec.drawable(record(resolved: nameless), now: t0).resolved.map { $0.line == nil && $0.codeUsageLine == nil } == true
-          && StatusCodec.drawable(record(resolved: other), now: t0).resolved?.line == "Another line"
-          && StatusCodec.drawable(record(resolved: other), now: t0).resolved?.codeUsageLine == nil,
-          "an old sentence with no account name is dropped (no fact claimed); another line is left alone")
-    // the app's builder says the fact in its words (the kit stays wordless)
-    let built = ProfileDisplay.of(StatusCodec.drawable(oldRecord, now: t0), ages: ages5, source: "reader", now: t0,
-                                  lineText: { $0.codeUsageLine == true ? "built for \($0.codeName ?? "-")" : $0.line })
-    check(String(describing: built).contains("built for \(wu)"), "ProfileDisplay.of: the app's builder says the fact as the note")
-
     // the JSON keys are the shape every reader and writer shares: the exact list, so a renamed or dropped key is seen at once
     func keyList<T: Encodable>(_ v: T) -> [String] {
         let enc = JSONEncoder(); enc.dateEncodingStrategy = .secondsSince1970
         return ((try? JSONSerialization.jsonObject(with: enc.encode(v)) as? [String: Any])?.keys.sorted()) ?? []
     }
-    var all = StatusRecord(state: "ok")
-    all.loginEmail = wu; all.expectedEmail = wu; all.fiveHour = 1; all.weekly = 2; all.updatedAt = t0; all.renewNote = "n"
-    all.fiveHourResets = t0; all.weeklyResets = t0; all.plan = "p"; all.source = "s"; all.problem = "q"; all.renewing = false
-    all.scoped = [ScopedLimit(name: "m", percent: 1, resets: t0)]; all.credits = Credits(enabled: true, used: 1, cap: 2, currency: "USD", out: false)
-    all.noFiveHour = false; all.resolved = facts; all.numbersOwner = wu; all.numbersAccount = uuid(1); all.numbersOrganization = "o"
-    all.ownerUnconfirmed = false
-    var allResolved = facts
-    allResolved.line = "l"; allResolved.clash = "c"; allResolved.recordTooLarge = false; allResolved.readStale = false
-    allResolved.switchWaits = false; allResolved.clashID = "i"; allResolved.codeOrganization = "o"
-    check(keyList(all) == ["credits", "expectedEmail", "fiveHour", "fiveHourResets", "loginEmail", "noFiveHour", "numbersAccount",
-                           "numbersOrganization", "numbersOwner", "ownerUnconfirmed", "plan", "problem", "renewNote", "renewing", "resolved",
-                           "scoped", "source", "state", "updatedAt", "weekly", "weeklyResets"],
-          "StatusRecord's JSON keys: \(keyList(all))")
-    check(keyList(allResolved) == ["account", "at", "clash", "clashID", "codeAccount", "codeName", "codeOrganization", "codeUsageLine",
-                                   "differs", "email", "fromApp", "line", "lit", "numbersFor", "readStale", "recordTooLarge", "splitLine",
-                                   "switchWaits"],
-          "ResolvedAccount's JSON keys: \(keyList(allResolved))")
     check(keyList(ScopedLimit(name: "m", percent: 1, resets: t0)) == ["name", "percent", "resets"],
           "ScopedLimit's JSON keys: \(keyList(ScopedLimit(name: "m", percent: 1, resets: t0)))")
     let fullCredits = Credits(enabled: true, used: 1, cap: 2, currency: "USD", out: false, spentAt: t0)
     check(keyList(fullCredits) == ["cap", "currency", "enabled", "out", "spentAt", "used"], "Credits' JSON keys, every one: \(keyList(fullCredits))")
-
-    // the ages: the read interval (1 minute to a day), 5 minutes at least, plus a minute; grey after three reads, 30 min at least
-    check(StatusAges.freshFor(pollMinutes: 5) == 360 && StatusAges.greyAfter(pollMinutes: 5) == 1800
-          && StatusAges.freshFor(pollMinutes: 20) == 1260 && StatusAges.greyAfter(pollMinutes: 20) == 3600
-          && StatusAges.freshFor(pollMinutes: .max) == TimeInterval(1440 * 60 + 60) && StatusAges.greyAfter(pollMinutes: .min) == 1800,
-          "StatusAges: the formula, and an absurd interval clamped (no overflow)")
-
-    // the look: its own defaults for keys it lacks or can't read; unknown keys skipped
-    let dec = JSONDecoder()
-    let bare = try? dec.decode(ProfileLook.self, from: Data("{}".utf8))
-    let some = try? dec.decode(ProfileLook.self, from: Data(#"{"name":"Main","pollMinutes":20,"windowDot":"yes","colour":"red"}"#.utf8))
-    check(bare == ProfileLook() && bare?.pollMinutes == 5 && bare?.windowDot == true && some?.name == "Main" && some?.pollMinutes == 20
-          && some?.windowDot == true && some?.shownLabel == "MAIN" && ProfileLook(name: "Workplace", label: "").shownLabel == "WORKPL"
-          && ProfileLook(name: "Main", label: "M1").shownLabel == "M1",
-          "ProfileLook: defaults for missing or unreadable keys, unknown ones skipped; the label from the name when it has none")
-
-    // the picture, from the one display value
-    let look = ProfileLook(name: "Main", label: "MAIN")
-    func face(_ r: StatusRecord?, window: Bool = false, look l: ProfileLook = look) -> StatusFace {
-        StatusFace.of(record: r, look: l, windowOpen: window, source: "reader", now: t0)
-    }
-    let f = face(fresh)
-    check(f.label == "MAIN" && f.fiveHour == 12 && f.weekly == 40 && !f.grey && !f.otherAccount && f.full == nil && !f.windowOpen,
-          "fresh, the profile's own: the numbers, not grey, nothing full")
-    check(f.fiveHourElapsed.map { abs($0 - 80) < 0.001 } == true && f.weeklyElapsed.map { abs($0 - (5.0 / 7 * 100)) < 0.001 } == true,
-          "the elapsed shares: an hour left of five is 80 %, two days left of seven")
-    let old = face(record(age: 40 * 60, resolved: own))
-    check(old.grey && old.weekly == 40, "40 minutes old: grey, the numbers still drawn")
-    let full = face(record(five: 100, fiveIn: 3 * 3600, resolved: own))
-    check(full.full?.kind == .fiveHour && full.full?.resets == t0.addingTimeInterval(3 * 3600), "a fresh full 5-hour limit: the full limit, with its reset")
-    check(face(record(five: 100, age: 10 * 60, fiveIn: 3 * 3600, resolved: own)).full == nil, "the same read 10 minutes ago: nothing full")
-    let splitFace = face(record(login: bob, resolved: split))
-    check(splitFace.fiveHour == nil && splitFace.weekly == nil && splitFace.grey, "a split (the numbers another account's): no numbers on the picture")
-    // an older build's record with a clash (one profile per account, before shared seats): decoded only, the split still shows
-    var clashed = split; clashed.clash = "Home"; clashed.clashID = "home"
-    let clashedRecord = record(login: bob, resolved: clashed)
-    let clashedShown = ProfileDisplay.of(StatusCodec.decode(StatusCodec.encode(clashedRecord) ?? Data()), ages: StatusAges.of(pollMinutes: 5),
-                                         source: "reader", now: t0)
-    check(clashedRecord.resolved?.owner(reading: nil, unconfirmed: false).elsewhere == false
-          && clashedShown.split != nil && clashedShown.clash == nil && clashedShown.usage == nil
-          && StatusCodec.decode(StatusCodec.encode(clashedRecord) ?? Data())?.resolved?.clashID == "home",
-          "an older record's clash: decoded, never used: the split still shows (no clash, no numbers)")
-    check(face(record(login: bob, resolved: clashed)) == splitFace, "...and the picture is the split's, as without the clash")
-    // the split for a caller that names the numbers' own account (splitShowsNumbersOwner): its numbers, level, grey and full
-    let named = StatusAges.of(pollMinutes: 5, splitShowsNumbersOwner: true)
-    let namedSplit = ProfileDisplay.of(record(login: bob, resolved: split), ages: named, source: "reader", now: t0)
-    check(namedSplit.split != nil && namedSplit.none == nil && namedSplit.usage?.fiveHour == 12 && namedSplit.usage?.weekly == 40
-          && namedSplit.level(40) == .green && !namedSplit.grey && namedSplit.full == nil,
-          "splitShowsNumbersOwner: the split still said, its numbers shown (no 'none'), coloured, not grey")
-    let namedFull = ProfileDisplay.of(record(five: 100, fiveIn: 3 * 3600, login: bob, resolved: split), ages: named, source: "reader", now: t0)
-    check(namedFull.full?.kind == .fiveHour && namedFull.heldBack?.window == .fiveHour,
-          "...a fresh full limit there acts as the numbers' own account's (full, held back)")
-    let namedOld = ProfileDisplay.of(record(age: 40 * 60, login: bob, resolved: split), ages: named, source: "reader", now: t0)
-    check(namedOld.grey && namedOld.usage?.weekly == 40, "...old numbers there grey, as anywhere")
-    check(ProfileDisplay.of(record(login: bob, resolved: clashed), ages: named, source: "reader", now: t0).usage?.weekly == 40,
-          "...an older record's clash changes nothing there either")
-    check(ProfileDisplay.of(record(login: bob, resolved: split), ages: StatusAges.of(pollMinutes: 5), source: "reader", now: t0).usage == nil,
-          "off (the default): the split shows no numbers, as before")
-    // with the opt-in and no numbers in the split, the real reason shows (never .split)
-    let namedNone = ProfileDisplay.of(record(five: nil, week: nil, login: bob, resolved: split), ages: named, source: "reader", now: t0)
-    check(namedNone.usage == nil && namedNone.none == .notRead && namedNone.split != nil,
-          "the opt-in on, the split with nothing read: none says not read, not the split")
-    let namedHiddenAges = Headline.Ages(freshFor: 360, hiddenAfter: 3600, splitShowsNumbersOwner: true)
-    let namedHidden = ProfileDisplay.of(record(age: 2 * 3600, login: bob, resolved: split), ages: namedHiddenAges, source: "reader", now: t0)
-    check(namedHidden.usage == nil && namedHidden.none == .hidden, "...and with numbers hidden by age: none says hidden")
-    let namedOldFull = ProfileDisplay.of(record(five: 100, age: 20 * 60, fiveIn: 3 * 3600, login: bob, resolved: split), ages: named, source: "reader", now: t0)
-    check(namedOldFull.usage?.fiveHour == nil && namedOldFull.usage?.weekly == 40 && namedOldFull.full == nil,
-          "...an old full limit left out there, as for the numbers' own account (it can't act)")
-    // dated fulls kept (cl_quick's kind of ages) with the opt-in: past hiddenAfter the dated full and what holds it back show
-    let namedDated = Headline.Ages(freshFor: 300, hiddenAfter: 3600, datedFullStays: true, splitShowsNumbersOwner: true)
-    let namedDatedShown = ProfileDisplay.of(record(five: 100, age: 2 * 3600, fiveIn: 3 * 3600, login: bob, resolved: split), ages: namedDated,
-                                            source: "reader", now: t0)
-    check(namedDatedShown.usage?.fiveHour == 100 && namedDatedShown.usage?.weekly == nil && namedDatedShown.heldBack?.window == .fiveHour
-          && namedDatedShown.full == nil && namedDatedShown.split != nil,
-          "the opt-in with dated fulls: past the hour the dated full still shows in the split, holding it back, never acting")
-    let shownRec = record(five: 100, age: 2 * 3600, fiveIn: 3 * 3600, login: bob, resolved: split)
-    let shownAnswer = shownRec.headline(now: t0, ages: namedDated)
-    check(shownRec.shown(shownAnswer, now: t0).fiveHour == 100 && shownRec.shown(shownAnswer, now: t0).weekly == nil
-          && record(login: bob, resolved: split).shown(record(login: bob, resolved: split).headline(now: t0, ages: StatusAges.of(pollMinutes: 5)), now: t0).weekly == nil,
-          "StatusRecord.shown follows the opt-in (the dated full kept); off, the split drops the numbers")
-    // the opt-in never overrides another reading, an unconfirmed owner, or a sign-in gone; split false stays the sign-in's own
+    // the split for a caller that names the numbers' own account (splitShowsNumbersOwner): the opt-in never overrides another reading, an unconfirmed owner, or a sign-in gone; split false stays the sign-in's own
+    let named = Headline.Ages(freshFor: 360, hiddenAfter: 3600, splitShowsNumbersOwner: true)
     let ownerSplit = Headline.Owner(inUse: AccountIdentity(account: uuid(1), email: ann, organization: nil, source: .verified),
                                     signIn: AccountIdentity(account: uuid(2), email: bob, organization: nil, source: .verified), differs: true)
     let namedAnswer = Headline.of(ownerSplit, signedIn: true, readAt: t0.addingTimeInterval(-60), now: t0, ages: named)
@@ -1204,19 +619,6 @@ do {
     check(!otherAnswer.numbers() && !otherAnswer.plan() && unsureAnswer.split == nil && !unsureAnswer.acts
           && !Headline.of(ownerSplit, signedIn: false, readAt: t0, now: t0, ages: named).numbers(),
           "another reading, an unconfirmed owner (no split, never acting) and a sign-in gone still win over the opt-in")
-    let out = face(record(state: "noLogin", resolved: own))
-    check(out.fiveHour == nil && out.weekly == nil && out.grey, "signed out: no numbers, grey")
-    check(face(record(login: bob, expected: ann)).otherAccount, "signed in to another account than the folder names: the warning")
-    let none = face(nil)
-    check(none.fiveHour == nil && none.weekly == nil && none.grey && none.full == nil && none.label == "MAIN", "no record yet: blank and grey")
-    check(face(fresh, window: true).windowOpen && !face(fresh, window: true, look: ProfileLook(name: "Main", windowDot: false)).windowOpen
-          && !face(fresh, window: false).windowOpen, "the window mark: only while the window runs and the look shows it")
-    // the one display value: the record's own rules (an expired sign-in's numbers dropped, a passed reset has no percent)
-    let display = ProfileDisplay.of(record(weekIn: -60, resolved: own), ages: look.ages, source: "reader", now: t0)
-    check(display.usage?.weekly == nil && display.usage?.fiveHour == 12 && display.usage?.source == "reader",
-          "ProfileDisplay.of: a passed reset has no percent; the caller's source words when the record names none")
-    check(StatusFace.of(display, look: look, windowOpen: false, now: t0) == face(record(weekIn: -60, resolved: own)),
-          "the picture from a display value is the picture from its record")
 }
 
 print("core checks: \(passed) passed, \(failed) failed")
