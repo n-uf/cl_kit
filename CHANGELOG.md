@@ -11,29 +11,47 @@ one behaviour change in `FoundAccounts` (below).
 - **LimitResets (Core/LimitResets.swift).** The limit-reset grants a usage reply can carry (`cedar_ember.grants[]`, asked
   with `LimitResetClaim.usageQuery`, `cedar_ember=1&skip_spend=1`): `LimitResets.decode(_:)` (nil past 1 MB or for a
   reply that isn't a JSON object) and `of(_:)` for a reply already parsed. Tolerant of any shape: a field missing or of
-  another type is nil, a grant that isn't an object is skipped; at most 64 grants, texts cut at 200, 16 clears per
-  grant. Each `Grant` keeps `id` (`id` or `grant_id`), `label`, `resetsLeft`, `kind` (`session`, `weekly`, `full`,
-  `other`, `unknown`), `clears`, `endsAt`, `usableNow` and `unavailableReason`. Derived: `isWeek` (weekly, full, or it
-  clears seven_day), `isSession`, `isOther` (a model's own limit), `usable`; and over the reply `weekGrants`,
-  `sessionGrants`, `otherGrants` kept apart, `weekLeft` (the resets left over the usable week grants), `weekToClaim` (of
-  the usable week grants with an id, the one ending soonest, then the one with the most left, then the reply's order)
-  and `cooldown` (a week grant not usable now, with its reason and end, while none can be claimed).
+  another type is nil (a true `ends_at` is no date), and entries that aren't objects are dropped. The caps apply before
+  the work, so junk can't hide grants: at most 64 grants and 16 clears per grant. Texts keep at most 200 characters,
+  with runs of white space and control characters made one space, trimmed the same way everywhere. An id is a text of
+  at most 200 (a longer one is none, never cut, since it is sent back) or a whole number from 0. Each `Grant` keeps
+  `id` (`id` or `grant_id`), `label`, `resetsLeft`, `kind` (`session`, `weekly`, `full`, `other`, `unknown`),
+  `clears` (in lower case), `endsAt`, `usableNow` and `unavailableReason`.
+  - Derived for a grant: `isWeek` (weekly, full, or it clears seven_day, in any case), `isSession`, `isOther` (a model's
+    own limit), `usable` (`usable_now` true and resets left above 0) and `claimable` (usable, with an id). One count rule
+    everywhere: a count not said, or a negative one, is 0.
+  - Over the reply: `weekGrants`, `sessionGrants` and `otherGrants`, kept apart; `weekLeft`, the resets left over the
+    claimable week grants only.
+  - `weekToClaim`: of the claimable week grants, the one ending soonest, then the one with the most left, then the
+    reply's order.
+  - `cooldown`: a week grant waiting (`usable_now` false, with resets left: one used up isn't waiting), the soonest in
+    the same order, while none can be claimed, with its reason and `grantEnds`. That is the grant's own end, not when it
+    can be used again, which the reply doesn't say. A grant whose `usable_now` isn't said is neither claimable nor waiting.
 - **LimitResetClaim.** `request(organization:grant:requestID:)` builds the claim: POST
   `/api/organizations/<org>/reset_rate_limits` on the API's host, Content-Type and Accept JSON and the usage reply's
   beta header, body `{"grant_id","program":"cedar_ember","request_id"}` with a fresh lower-case UUID per call; nil for
   an empty organisation, one that isn't a plain id (it goes in the path) or a grant with no id. It never sets
-  Authorization or a User-Agent: the app adds its own and sends it. `answer(status:body:)` reads the answer: `ok` (2xx,
-  unless the body says it failed), `refused(reason)` (the body's `error.message`, `error`, `message`, `detail` or
-  `reason`, else "HTTP <status>"), `unknown` (no answer, or a status that says neither). The kit sends nothing, reads
-  no token and no Keychain.
+  Authorization or a User-Agent: the app adds its own and sends it. The kit sends nothing, reads no token and no
+  Keychain. `answer(status:body:)` reads the answer, erring towards `unknown` wherever the reset may have been spent:
+  - `ok`: a 2xx with no body, a 204, or a 2xx whose body is a JSON object that doesn't say it failed. A null, empty or
+    false `error` says nothing.
+  - `refused(reason)`: nothing spent. Either a 2xx that says it failed and gives a reason, or a 4xx other than 408, with
+    the body's `error.message`, `error`, `message`, `detail` or `reason` (white space made one space, at most 200), else
+    "HTTP <status>". A 2xx is never refused as "HTTP 200".
+  - `unknown`: no answer, a 408 or a 5xx, a 2xx whose body isn't a JSON object (a page in between) or is over the cap,
+    or one that says it failed without a reason. The caller may send the same `Request` again (same `requestID`), never
+    a new one: a new request_id can spend a second reset.
 - **FoundAccounts: an organisation's name and type, each from its own first record** (#20's backlog). Before, both came
   from the first record that named either, so a record with a type and no name kept a later record's name out. Now the
   name comes from the first record that has a name and the type from the first that has a type, so an app's label for
   that organisation gains its name. Seats are keyed by the organisation's id: only a label changes.
 - **Checks.** core: limit resets (none; a weekly grant with 2 left; a full grant; clears seven_day; a cooldown with a
-  reason; a session-only and a model-only grant; the grant to claim among several, in its order; garbage and missing
-  fields; the caps; the claim's URL, headers and body,
-  a fresh request_id per call, and its answer). auth: the name after a type-only record, neither changed once known.
+  reason; a session-only and a model-only grant; the grant to claim among several, in its order; the count rule (no
+  count, 0, negative, no id); the cooldown's pick, a used-up grant and usable_now not said; ids never cut and whole
+  numbers only; garbage and missing fields; the caps (grants and clears past junk, the 1 MB edge); cleaned texts and
+  clears in any case; the claim's URL, headers and body, a fresh request_id per call; and its answer: a null error, a
+  2xx page, 408 and 5xx unknown, the reason cleaned and capped). auth: the name after a type-only record and the
+  other way round, neither changed once known.
 
 ## 26.11.9
 
