@@ -153,6 +153,9 @@ ul{margin:4px 0;padding-left:20px}li{margin:3px 0}
  <div class="c kitcol"><span class="k">cl_kit</span><span class="tag sh">AddressPrivacy</span> one fixed stand-in or "hidden address".</div>
  <div class="c"><span class="k">cl_quick</span><span class="tag sh">shared</span></div>
 
+ <div class="job"><b>Note, 2026-11-29</b><span class="t">this table is the plan as it stood before 26.11.10</span></div>
+ <div class="c" style="grid-column: span 3">Since cl_kit 26.11.10 the kit holds only what both apps need: the status record, the Dock face, the reader, discovery and the Keychain read are cl_audit's own again, and the finder, the saved keys and the process trail cl_quick's (see the CHANGELOG).</div>
+
  <div class="job"><b>Status record and Dock face</b><span class="t">a profile's small picture as data</span></div>
  <div class="c"><span class="k">cl_audit</span><span class="tag own">own</span> <code>StatusRecord.swift</code> and its own face code.</div>
  <div class="c kitcol"><span class="k">cl_kit</span><span class="tag pr">open PR #2</span> StatusRecord and StatusFace into ProfileCore, additive.</div>

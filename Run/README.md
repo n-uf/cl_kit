@@ -26,7 +26,9 @@ Who runs through it:
 | `ClaudeAsk.swift` | `ClaudeAsk.ask`: the short ask (`claude` with nothing kept or loaded, the `initialize` control request and any others the app names by subtype in `also`, no model message, a timeout, then stopped step by step): `Answer` (the account as `initialize` says it; `replies`, each other request's answer by subtype, `Reply.response` with its response object as JSON or `Reply.error`, read by the app; how it ended: `answered` when every answer asked for came, a late one read as `claude` ended after a timeout too; else `timedOut`, or `exited` when it ended with none; `initialize`, the answer as it came: `Initialize`'s account and models, each nil when absent; `stop`, the step that ended `claude`: by itself, input closed, SIGTERM or SIGKILL, with `exitStatus` and `signaled`); `event` and `initializeAnswer`, the parse; `requestID`, the other requests' ids |
 
 Since 26.11.10 the finder (`ClaudeFinder`) is cl_quick's own, and so is reading `get_usage`'s answer (`Window`, `Limits`,
-`limits(_:)`, `isoDate(_:)`): cl_quick asks it with `also: ["get_usage"]`.
+`limits(_:)`, `isoDate(_:)`): cl_quick asks it with `also: ["get_usage"]`. `also` is for requests that only read: the ask
+never sends one that changes anything (`interrupt`, `set_model`, a permission answer). It is bounded: an output line over
+`lineMax` (1 MB) is dropped whole, and a reply over `replyMax` (256 KB) is `.error("too large")`.
 
 ## Rules
 

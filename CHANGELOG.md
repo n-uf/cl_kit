@@ -14,12 +14,14 @@ build's keychain word. Both apps take this release together with their copies of
   - Core: `ReaderMachine`; Reading's `ReadingRules`, `UsageAnswer`, `UsageWindow`, `FetchState` and `SignInRead`;
     `StatusRecord`, `ResolvedAccount`, `StatusCodec`, `StatusAges` and `ProfileDisplay.of(record…)`; `ProfileLook` and
     `StatusFace`; `UsageParser`; and from Standby `AccountBook`, `AccountNote`, `StandbyHolder` and
-    `StandbyTidy.apply`, whose tidy is now `StandbyTidy.merge([], into:…)`.
+    `StandbyTidy.apply`, whose tidy is now `StandbyTidy.merge([], into:…)` per profile. `apply` asked `recordOrgs` once
+    for all the profiles: the copy keeps that by memoizing it across the profiles (the replacement handed over does).
+    `AccountBook.sane` leaves with AccountBook; the kit keeps its own copy, internal, for `StandbyAccount`'s decoder.
   - Auth: `KeychainSignIn`, `KeychainSignInReader`, `AuthTools.systemWithKeychain` (Keychain.swift); finding accounts
     (`FoundAccount`, `FoundAccounts`, `AccountSources`, Discovery.swift and DiscoveryApp.swift, with `RecordFile.head`).
     The planned FoundAccounts fix (an organisation's name and type each from its own first record) goes with it into
     cl_audit.
-  - Privacy: `AddressPrefs` and `AddressDefaultsStore` (AddressSetting.swift).
+  - Privacy: `AddressPrefs`, `UserDefaults`' conformance to it, and `AddressDefaultsStore` (AddressSetting.swift).
 - **Moved to cl_quick:**
   - Run: `ClaudeFinder` and `ClaudeFound`; the short ask's `get_usage` reading (`ClaudeAsk.Window`, `Limits`,
     `limits(_:)`, `isoDate(_:)`).
@@ -33,16 +35,22 @@ build's keychain word. Both apps take this release together with their copies of
   - `StoredSignInReader` stays (Authenticator reads through it). `AuthFolder.keychainItems` stays (names only).
   - The short ask takes other control requests by subtype: `ask(…, also: [String])`, their answers in
     `Answer.replies[subtype]` (`Reply.response(Data)`, the response object as JSON, or `Reply.error`), `requestID(_:)`,
-    `event(_:ids:)` with `.response(id:_:)`. `usage:`, `Answer.limits`, `usageError`, `usageID` and `Event.limits` are gone.
-  - MenuRows imports AddressPrivacy only; the tick and VoiceOver's words are `MenuAccountRowView.tick`,
-    `.selectedWord` and `.waitingWord`.
+    `event(_:ids:)` with `.response(id:_:)`. `usage:`, `Answer.limits`, `usageError`, `usageID` and `Event.limits` are gone;
+    `Answer.init` takes `replies:` in place of `limits:` and `usageError:`. `also` is for requests that only read. It is
+    bounded: an output line over `lineMax` (1 MB) is dropped whole, a reply over `replyMax` (256 KB) is
+    `.error("too large")`.
+  - MenuRows imports AddressPrivacy only. `MenuAccountRowView.words` is gone: the tick and VoiceOver's words are the
+    view's own `static` `tick`, `selectedWord` and `waitingWord`, which an app can no longer override.
+  - `SignedInAccount.filled(from:)` takes nothing unless the two are the same seat. `RecordFile.read` clamps its cap (a
+    negative one reads nothing; `Int.max` no longer traps).
   - `kit_build OUT [flags]`: the old keychain word fails loudly. `kit_build_menurows` needs only AddressPrivacy in OUT.
   - Public for the moved code: `RecordFile.read(_:max:)` and `SignedInAccount.filled(from:)`.
 - **Checks:** each suite keeps what the kit still holds; the moved suites' code goes with the code (cl_audit: the
   reader, status record and face, UsageParser, AccountBook and the tidy's apply, discovery, the Keychain read,
   AddressDefaultsStore; cl_quick: the finder, AccountKey, the trail, get_usage's parse, AddressKeyLabel). `nokeychain`
   now checks the one build: no Keychain read and no session or chat reader in the libraries. The short ask's suite
-  covers `also:` (a reply as it came, each request once, an error reply).
+  covers `also:` (a reply as it came, each request once, an error reply, two answered in reverse order, one never
+  answered, a reply too large, a line too long). auth adds `filled(from:)`'s other seat and `RecordFile.read`'s caps.
 
 ## 26.11.9
 
