@@ -98,6 +98,8 @@ run_simple() {   # core, runs, auth
 
 run_claudesignin() {
   local main="$HERE/claudesignin/main.swift" lint=0 made handed f
+  # kept as a guard: names the kit no longer has (KeychainSignIn, systemWithKeychain, KeychainSignInReader) must never
+  # come back into ClaudeSignIn or its suite
   local keys='KeychainSignIn|/usr/bin/security|find-generic-password|SecItem|SecKeychain|kSecClass|import Security|StoredSignInReader|systemWithKeychain|KeychainSignInReader|stored:'
   for f in "$kit_root/Auth/ClaudeSignIn.swift" "$main"; do
     if grep -n -E "$keys" "$f" | grep -v -E '^[0-9]+: *//' | grep -q .; then
