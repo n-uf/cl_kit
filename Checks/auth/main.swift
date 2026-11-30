@@ -540,6 +540,173 @@ do {
     check(!p.isRunning && Date().timeIntervalSince(t) < 3, "a process that ignores SIGTERM is killed after the grace")
 }
 
+// ============ 8c. the week reset: the gate, the threshold, the command and its script (sample data only) ============
+do {
+    // the gate on a record's bytes, at a fixed clock: every case of cl_quick's suite and cl_audit's
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let ms = 1_800_000_000_000, hour = 3600 * 1000
+    func gb(_ features: String, at: Int? = ms) -> String {
+        #"{"cachedGrowthBookFeatures":\#(features)"# + (at.map { #","cachedGrowthBookFeaturesAt":\#($0)"# } ?? "") + "}"
+    }
+    func flags(_ features: String, at: Int? = ms) -> String {
+        #"{"cachedFeatureFlags":\#(features)"# + (at.map { #","cachedFeatureFlagsAt":\#($0)"# } ?? "") + "}"
+    }
+    let cedarOn = #"{"tengu_cedar_ember":{"enabled":true,"version":1}}"#
+    let cases: [(String, String, Bool)] = [
+        ("enabled in cachedGrowthBookFeatures", gb(cedarOn), true),
+        ("enabled in cachedFeatureFlags, no cachedGrowthBookFeatures (the fallback)", flags(#"{"tengu_cedar_ember":{"enabled":true}}"#), true),
+        ("cachedGrowthBookFeatures null: the fallback",
+         #"{"cachedGrowthBookFeatures":null,"cachedFeatureFlags":{"tengu_cedar_ember":{"enabled":true}},"cachedFeatureFlagsAt":\#(ms)}"#, true),
+        ("other keys beside it", #"{"oauthAccount":{"emailAddress":"x@example.com"},"cachedGrowthBookFeatures":{"a":1,"tengu_cedar_ember":{"enabled":true,"autoContinue":false}},"cachedGrowthBookFeaturesAt":\#(ms)}"#, true),
+        ("on in cachedFeatureFlags but cachedGrowthBookFeatures there without it (one object read whole)",
+         #"{"cachedGrowthBookFeatures":{"a":1},"cachedGrowthBookFeaturesAt":\#(ms),"cachedFeatureFlags":{"tengu_cedar_ember":{"enabled":true}},"cachedFeatureFlagsAt":\#(ms)}"#, false),
+        ("feature absent", gb(#"{"tengu_cedar_halo":false}"#), false),
+        ("no feature object at all", #"{"oauthAccount":{}}"#, false),
+        ("feature false", gb(#"{"tengu_cedar_ember":false}"#), false),
+        ("feature an empty object", gb(#"{"tengu_cedar_ember":{}}"#), false),
+        ("enabled false", gb(#"{"tengu_cedar_ember":{"enabled":false}}"#), false),
+        ("enabled 1 (not the boolean true)", gb(#"{"tengu_cedar_ember":{"enabled":1}}"#), false),
+        ("enabled \"true\" (a string)", gb(#"{"tengu_cedar_ember":{"enabled":"true"}}"#), false),
+        ("the feature's value bare true (not an object)", gb(#"{"tengu_cedar_ember":true}"#), false),
+        ("features not an object", gb(#""tengu_cedar_ember""#), false),
+        ("nifty_lemur on, cedar_ember absent", gb(#"{"tengu_nifty_lemur":{"enabled":true,"version":1}}"#), false),
+        ("nifty_lemur on, cedar_ember off", gb(#"{"tengu_nifty_lemur":{"enabled":true},"tengu_cedar_ember":{"enabled":false}}"#), false),
+        ("nifty_lemur on in cachedFeatureFlags only", flags(#"{"tengu_nifty_lemur":{"enabled":true}}"#), false),
+        ("nifty_lemur on beside cedar_ember on: hidden (a flipped cache would claim the 5-hour reset unasked)",
+         gb(#"{"tengu_cedar_ember":{"enabled":true},"tengu_nifty_lemur":{"enabled":true}}"#), false),
+        ("nifty_lemur there and off beside cedar_ember on", gb(#"{"tengu_cedar_ember":{"enabled":true},"tengu_nifty_lemur":{"enabled":false,"version":0}}"#), true),
+        ("fetched 23 hours ago", gb(cedarOn, at: ms - 23 * hour), true),
+        ("fetched 25 hours ago (stale)", gb(cedarOn, at: ms - 25 * hour), false),
+        ("4 minutes ahead of the clock", gb(cedarOn, at: ms + 4 * 60 * 1000), true),
+        ("6 minutes ahead (from the future)", gb(cedarOn, at: ms + 6 * 60 * 1000), false),
+        ("3 hours ahead", gb(cedarOn, at: ms + 3 * hour), false),
+        ("no stamp beside the features", gb(cedarOn, at: nil), false),
+        ("the other object's stamp (cachedFeatureFlagsAt beside cachedGrowthBookFeatures)",
+         #"{"cachedGrowthBookFeatures":\#(cedarOn),"cachedFeatureFlagsAt":\#(ms)}"#, false),
+        ("a stamp that is not a number", #"{"cachedGrowthBookFeatures":\#(cedarOn),"cachedGrowthBookFeaturesAt":"now"}"#, false),
+        ("a stamp that is a boolean", #"{"cachedGrowthBookFeatures":\#(cedarOn),"cachedGrowthBookFeaturesAt":true}"#, false),
+        ("malformed JSON", #"{"cachedGrowthBookFeatures":{"tengu_cedar_ember":{"enabled":true"#, false),
+        ("not an object", "[true]", false),
+        ("an empty file", "", false),
+    ]
+    for (name, json, want) in cases {
+        let got = WeekReset.flags(inJSON: Data(json.utf8)).map { WeekReset.on($0, now: now) } ?? false
+        check(got == want, "week reset gate: \(name): \(want ? "offered" : "not offered")")
+    }
+    // the last sign-in the app saw land on the folder: the cache from before it is the earlier account's
+    let twoHoursOld = WeekReset.flags(inJSON: Data(gb(cedarOn, at: ms - 2 * hour).utf8))!
+    check(WeekReset.on(twoHoursOld, now: now) && !WeekReset.on(twoHoursOld, now: now, notBefore: now.addingTimeInterval(-3600))
+          && WeekReset.on(twoHoursOld, now: now, notBefore: now.addingTimeInterval(-3 * 3600))
+          && !WeekReset.on(twoHoursOld, now: now, notBefore: now.addingTimeInterval(-2 * 3600)),
+          "week reset gate: a sign-in after the stamp (or at it): not offered; one before it: offered")
+    check(WeekReset.flags(inJSON: Data(gb(cedarOn).utf8)) == WeekReset.Flags(cedar: true, lemur: false, stampMs: Double(ms)),
+          "week reset gate: the named keys only (the two features and the chosen object's stamp)")
+
+    // from the folder's record: the kit's bounded read; the default folder's record sits in the home folder
+    let h = home + "/reset"
+    mkdir(h + "/.claude"); mkdir(h + "/.claude-work"); mkdir(h + "/.claude-dir/.claude.json")
+    let fresh = Int(Date().timeIntervalSince1970 * 1000)
+    write(h + "/.claude.json", gb(cedarOn, at: fresh))
+    write(h + "/.claude-work/.claude.json", gb(#"{"tengu_cedar_ember":{"enabled":false}}"#, at: fresh))
+    let def = AuthFolder(path: "~/.claude", home: h), work = AuthFolder(path: "~/.claude-work", home: h)
+    check(WeekReset.offered(def) && !WeekReset.offered(work) && !WeekReset.offered(AuthFolder(path: "~/.claude-none", home: h))
+          && !WeekReset.offered(AuthFolder(path: "~/.claude-dir", home: h)),
+          "week reset gate from a record: the default folder's in the home folder; off, missing or a folder where the file should be: not offered")
+    mkdir(h + "/.claude-fifo")
+    check(mkfifo(h + "/.claude-fifo/.claude.json", 0o600) == 0, "a FIFO made")
+    var t = Date()
+    check(!WeekReset.offered(AuthFolder(path: "~/.claude-fifo", home: h)) && Date().timeIntervalSince(t) < 2, "week reset gate: a FIFO, at once: not offered")
+    mkdir(h + "/.claude-link"); write(h + "/real.json", gb(cedarOn, at: fresh))
+    try? fm.createSymbolicLink(atPath: h + "/.claude-link/.claude.json", withDestinationPath: h + "/real.json")
+    check(WeekReset.offered(AuthFolder(path: "~/.claude-link", home: h)), "week reset gate: a link to a plain file (a dotfiles set-up) is followed")
+    // the shared gate: read again when the record changes
+    let gate = WeekReset.Gate()
+    mkdir(h + "/.claude-live")
+    let live = AuthFolder(path: "~/.claude-live", home: h)
+    write(h + "/.claude-live/.claude.json", gb(cedarOn, at: fresh))
+    check(gate.offered(live) && gate.offered(live), "the gate: on, and on again from what it kept")
+    write(h + "/.claude-live/.claude.json", gb(#"{"tengu_cedar_ember":{"enabled":false,"version":2}}"#, at: fresh))
+    check(!gate.offered(live), "the gate: a record that turns it off is seen")
+    write(h + "/.claude-live/.claude.json", gb(#"{"tengu_cedar_ember":{"enabled":true,"version":3}}"#, at: fresh))
+    check(gate.offered(live), "...and on again")
+    try? fm.removeItem(atPath: h + "/.claude-live/.claude.json")
+    check(!gate.offered(live) && gate.flags(live) == nil, "...and the record gone")
+    write(h + "/real.json", gb(#"{"tengu_cedar_ember":{"enabled":false,"version":4}}"#, at: fresh))
+    check(!gate.offered(AuthFolder(path: "~/.claude-link", home: h)), "the gate: a change behind a link is seen")
+
+    // the threshold: 95 % of the week, or what holds the account back by the week (or a window not said)
+    check(!WeekReset.wanted(week: 94, heldBack: nil) && !WeekReset.wanted(week: 94.9, heldBack: nil) && WeekReset.wanted(week: 95, heldBack: nil)
+          && WeekReset.wanted(week: 100, heldBack: nil) && WeekReset.threshold == 95,
+          "the threshold: 94 no, 95 and 100 yes")
+    check(!WeekReset.wanted(week: nil, heldBack: nil) && !WeekReset.wanted(week: .nan, heldBack: nil),
+          "no week number (or not a number): no")
+    let fiveFull = HeldBack(window: .fiveHour, resets: now, refused: false)
+    check(!WeekReset.wanted(week: 40, heldBack: fiveFull) && !WeekReset.wanted(week: nil, heldBack: fiveFull),
+          "a 5-hour-only full, the week with room: never")
+    check(WeekReset.wanted(week: 40, heldBack: HeldBack(window: .week, resets: now, refused: true))
+          && WeekReset.wanted(week: nil, heldBack: HeldBack(window: .any, resets: nil, refused: true))
+          && WeekReset.wanted(week: 100, heldBack: HeldBack(window: .fiveHour, resets: now, alsoFull: .week, refused: false))
+          && WeekReset.wanted(week: nil, heldBack: HeldBack(window: .fiveHour, resets: now, alsoFull: .week, refused: false)),
+          "held back by the week, by a window not said, or with the week full beside the 5-hour: yes")
+    func display(week: Double?, heldBack: HeldBack?) -> ProfileDisplay {
+        ProfileDisplay(usage: Usage(fiveHour: 10, weekly: week, fetchedAt: now, source: "sample"), none: nil, readAt: now, tier: .fresh,
+                       full: nil, lamp: true, key: nil, line: nil, clash: nil, split: nil, sign: .ok, otherAccount: false, heldBack: heldBack)
+    }
+    check(WeekReset.wanted(display(week: 96, heldBack: nil)) && !WeekReset.wanted(display(week: 90, heldBack: fiveFull))
+          && WeekReset.wanted(display(week: 50, heldBack: HeldBack(window: .week, resets: now, refused: false))),
+          "the threshold from a display value: the same rule")
+
+    // the command and the script
+    check(WeekReset.command == "/limit-reset weekly" && WeekReset.arguments == ["/limit-reset weekly"], "the command: the weekly reset's own, never a bare /limit-reset")
+    let other = AuthFolder(path: h + "/.claude-work", home: h)
+    let mark = URL(fileURLWithPath: h + "/reset.done")
+    let lines = WeekReset.scriptLines(claude: "/opt/sample/bin/claude", folder: other, endMark: mark)
+    check(lines == ["#!/bin/zsh -l", "cd ~", "unset " + AuthFolder.providerVariables.joined(separator: " "),
+                    "export CLAUDE_CONFIG_DIR='\(other.path)'",
+                    "[ -d \"$CLAUDE_CONFIG_DIR\" ] && [ ! -L \"$CLAUDE_CONFIG_DIR\" ] || { print -r -- '\(other.path) isn't there any more; nothing started.'; exit 1; }"
+                        .replacingOccurrences(of: "isn't", with: "isn'\\''t"),
+                    "'/opt/sample/bin/claude' '/limit-reset weekly'", ": > '\(mark.path)'"],
+          "the script for another folder: home, the provider variables unset, its folder set and checked again, the command, the end mark: \(lines)")
+    let defLines = WeekReset.scriptLines(claude: "/opt/sample/bin/claude", folder: def, removesItself: true, title: "Week reset for ~/.claude")
+    check(defLines == ["#!/bin/zsh -l", "rm -f -- \"$0\"", "cd ~", "unset " + AuthFolder.providerVariables.joined(separator: " "),
+                       "unset CLAUDE_CONFIG_DIR", "print -r -- 'Week reset for ~/.claude'", "'/opt/sample/bin/claude' '/limit-reset weekly'"],
+          "the script for the default folder: CLAUDE_CONFIG_DIR unset, no end mark asked; removes itself and prints the app's title")
+    // the script run with zsh and a stand-in claude: what it ran with, the end mark after; a folder gone: nothing run
+    let seen = h + "/reset-seen.txt"
+    let stand = h + "/claude-stand-in"
+    write(stand, "#!/bin/sh\nprintf '%s\\n' \"$*\" \"${CLAUDE_CONFIG_DIR-unset}\" \"${ANTHROPIC_API_KEY-unset}\" \"$(pwd)\" > '\(seen)'\n")
+    chmod(stand, 0o755)
+    let script = URL(fileURLWithPath: h + "/reset.command")
+    check(WeekReset.writeScript(claude: stand, folder: other, to: script, endMark: mark), "the script is written")
+    var st = stat()
+    check(lstat(script.path, &st) == 0 && st.st_mode & 0o777 == 0o700, "owner only (0700)")
+    func runScript(_ url: URL) -> Int32 {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        p.arguments = [url.path]
+        p.environment = ["HOME": h, "PATH": "/usr/bin:/bin", "ANTHROPIC_API_KEY": "made-up", "CLAUDE_CONFIG_DIR": "/elsewhere"]
+        p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return -1 }
+        p.waitUntilExit()
+        return p.terminationStatus
+    }
+    t = Date()
+    let status = runScript(script)
+    let ran = ((try? String(contentsOfFile: seen, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+    check(status == 0 && ran == ["/limit-reset weekly", other.path, "unset", h] && fm.fileExists(atPath: mark.path) && Date().timeIntervalSince(t) < 10,
+          "run: claude with the weekly command, the folder set, the key unset, from home; the end mark made after: \(ran)")
+    try? fm.removeItem(atPath: seen); try? fm.removeItem(atPath: mark.path)
+    let gone = AuthFolder(path: h + "/.claude-gone", home: h)
+    check(WeekReset.writeScript(claude: stand, folder: gone, to: script, endMark: mark) && runScript(script) == 1
+          && !fm.fileExists(atPath: seen) && !fm.fileExists(atPath: mark.path) && !fm.fileExists(atPath: gone.path),
+          "run: the folder gone as it runs: nothing started, no end mark, the folder never made")
+    try? fm.createSymbolicLink(atPath: h + "/script-link.command", withDestinationPath: h + "/elsewhere.command")
+    check(!WeekReset.writeScript(claude: stand, folder: other, to: URL(fileURLWithPath: h + "/no-such-dir/x.command"))
+          && WeekReset.writeScript(claude: stand, folder: other, to: URL(fileURLWithPath: h + "/script-link.command"))
+          && !fm.fileExists(atPath: h + "/elsewhere.command"),
+          "never through a link (one there is replaced, its target untouched); a folder that isn't there: not written")
+}
+
 // ============ 9. lint: Auth/ stays shareable, never logs, never reads or writes the Keychain; Core/ never imports it ============
 do {
     let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
