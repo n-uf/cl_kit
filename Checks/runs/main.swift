@@ -295,64 +295,6 @@ do {
     check(r6 == nil && gone(p6) && groupGone(p6), "group: killGroupOnEnd false: a timeout still ends the whole group")
 }
 
-// ============ 4e. the claude finder: stand-in files in the throwaway home, every look a closure ============
-do {
-    let fm = FileManager.default
-    func make(_ path: String, _ text: String = "#!/bin/sh\n", mode: Int = 0o755) {
-        try? fm.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-        fm.createFile(atPath: path, contents: Data(text.utf8), attributes: [.posixPermissions: mode])
-    }
-    let places = ClaudeFinder.usualPlaces(home: home)
-    check(places == ["/opt/homebrew/bin/claude", "/usr/local/bin/claude", home + "/.local/bin/claude", home + "/.claude/local/claude",
-                     home + "/.npm-global/bin/claude", home + "/.bun/bin/claude"], "the usual places, in their fixed order")
-    var asked: [String] = []
-    func lookup(_ candidates: [String], shell: String? = nil, more: [String] = [], npm: String? = nil, app: String? = nil) -> ClaudeFinder.Lookup {
-        ClaudeFinder.Lookup(candidates: { asked.append("candidates"); return candidates }, shell: { asked.append("shell"); return shell },
-                            more: { asked.append("more"); return more }, npmPrefix: { asked.append("npm"); return npm },
-                            appCopy: { asked.append("app"); return app })
-    }
-    let local = home + "/.local/bin/claude", bun = home + "/.bun/bin/claude"
-    make(local); make(bun)
-    check(ClaudeFinder.find(lookup: lookup([home + "/.npm-global/bin/claude", local, bun])) == ClaudeFound(path: local) && asked == ["candidates"],
-          "the first usual place there wins; nothing else is asked")
-    asked = []
-    check(ClaudeFinder.find(quick: true, lookup: lookup([], shell: local, app: bun)) == nil && asked == ["candidates"],
-          "quick: only the usual places (no program run), never the app's copy")
-    asked = []
-    make(home + "/shell-claude")
-    check(ClaudeFinder.find(lookup: lookup([], shell: home + "/shell-claude", more: [bun])) == ClaudeFound(path: home + "/shell-claude")
-          && asked == ["candidates", "shell"], "then what the login shell finds")
-    let npmPrefix = home + "/npm-prefix"
-    make(npmPrefix + "/bin/claude")
-    check(ClaudeFinder.find(lookup: lookup([], shell: "claude: aliased", more: [home + "/nowhere"], npm: npmPrefix))
-            == ClaudeFound(path: npmPrefix + "/bin/claude"), "then Volta and nvm, then npm's prefix (an alias from the shell says nothing)")
-    check(ClaudeFinder.find(lookup: lookup([], app: bun)) == ClaudeFound(path: bun, fromApp: true), "last, the app's own copy, said so")
-    make(home + "/not-runnable", mode: 0o644)
-    try? fm.createDirectory(atPath: home + "/a-folder", withIntermediateDirectories: true)
-    check(!ClaudeFinder.isExecutable(home + "/not-runnable") && !ClaudeFinder.isExecutable(home + "/a-folder")
-          && !ClaudeFinder.isExecutable("relative/claude") && ClaudeFinder.find(lookup: lookup([home + "/not-runnable"])) == nil,
-          "never a file that can't run, a folder, or a relative path")
-    // nvm's node versions, newest first, by number
-    for v in ["v9.11.2", "v22.1.0", "v18.20.4"] { try? fm.createDirectory(atPath: home + "/.nvm/versions/node/\(v)/bin", withIntermediateDirectories: true) }
-    check(ClaudeFinder.nvmNodeBins(home: home).map { ($0 as NSString).deletingLastPathComponent.components(separatedBy: "/").last ?? "" }
-            == ["v22.1.0", "v18.20.4", "v9.11.2"]
-          && ClaudeFinder.morePlaces(home: home).first == home + "/.volta/bin/claude", "Volta first, then nvm's newest node first")
-    // the app's copy: a Mach-O only, a finished download first, then the newest
-    let support = home + "/Support"
-    func copy(_ app: String, _ v: String, _ id: String, machO: Bool = true) -> String {
-        let p = support + "/\(app)/claude-code/\(v)/\(id)/claude.app/Contents/MacOS/claude"
-        try? fm.createDirectory(atPath: (p as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-        fm.createFile(atPath: p, contents: machO ? Data([0xCF, 0xFA, 0xED, 0xFE, 0, 0]) : Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755])
-        return p
-    }
-    let script = copy("Claude", "2.1.400", "s", machO: false)
-    check(ClaudeFinder.appCopy(support: support) == nil && !ClaudeFinder.isMachO(script), "a script in the app's folder is never taken")
-    let old = copy("Claude", "2.1.300", "a"), newest = copy("Claude", "2.1.320", "b")
-    check(ClaudeFinder.appCopy(support: support) == newest, "the newest Mach-O copy")
-    fm.createFile(atPath: (old as NSString).deletingLastPathComponent + "/../../../../a.verified", contents: Data())
-    check(ClaudeFinder.appCopy(support: support) == old, "a finished download (.verified) before a newer unfinished one")
-}
-
 // ============ 4f. the one allow-list for a claude run ============
 do {
     var base = ["HOME": home, "USER": "sample", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8", "HTTPS_PROXY": "http://proxy.example.test:8080",
@@ -383,14 +325,6 @@ do {
             == "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin"
           && ClaudeEnvironment.make([:], claude: "claude", configDir: nil)["PATH"] == "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
           "PATH: absolute entries only (no relative or empty one), never \"/\" for a claude at the root, nor a relative claude's folder")
-    check(ClaudeFinder.lookupEnvironment([:], path: "/opt/sample/bin")["PATH"] == "/opt/sample/bin:/usr/bin:/bin"
-          && ClaudeFinder.lookupEnvironment(["PATH": "rel::/sbin"], path: "/opt/sample/bin")["PATH"] == "/opt/sample/bin:/usr/bin:/bin:/sbin"
-          && ClaudeFinder.lookupEnvironment(["ANTHROPIC_API_KEY": "made-up"], path: nil)["ANTHROPIC_API_KEY"] == nil,
-          "the finder's programs: no trailing \":\" without a PATH, absolute entries only, no provider variable")
-    // a finder program's output is taken only whole: one cut at the cap (1 MB) is no answer
-    check(ClaudeFinder.output("/bin/sh", ["-c", "echo /opt/sample/bin/claude"], environment: [:], timeout: 5) == "/opt/sample/bin/claude"
-          && ClaudeFinder.output("/bin/sh", ["-c", "head -c 1200000 /dev/zero | tr '\\0' a"], environment: ["PATH": "/usr/bin:/bin"], timeout: 10) == nil,
-          "the finder's output: taken when whole, never when cut at the cap")
 }
 
 // ============ 4g. the short ask, with a stand-in claude (a shell script that answers its control requests) ============
@@ -422,30 +356,41 @@ do {
         """)
     // (made without the traceless pair: the ask adds it itself)
     let env = ClaudeEnvironment.make(["HOME": home, "PATH": "/usr/bin:/bin"], claude: answering, configDir: home + "/.claude-work")
-    let a = ClaudeAsk.ask(claude: answering, environment: env, folder: work, usage: true, timeout: 10)
+    let a = ClaudeAsk.ask(claude: answering, environment: env, folder: work, also: ["get_usage"], timeout: 10)
     check(a.end == .answered && a.account == ["email": "wu@example.com", "organization": "Example Team"], "initialize's account: \(a)")
     check(a.initialize == ClaudeAsk.Initialize(account: ["email": "wu@example.com", "organization": "Example Team"], models: nil),
           "initialize as it came: an account without a model list")
     check(a.stop == .inputClosed && a.exitStatus == 0 && !a.signaled,
           "the stop: its input closed, it ended by itself with status 0 (no signal needed)")
-    check(a.limits?.available == true && a.limits?.fiveHour?.used == 100 && a.limits?.fiveHour?.locked == false
-          && a.limits?.fiveHour?.resets == ClaudeAsk.isoDate("2026-11-12T18:00:00Z")
-          && a.limits?.week == ClaudeAsk.Window(used: 68, resets: ClaudeAsk.isoDate("2026-11-14T09:00:00Z"), locked: true),
-          "get_usage: clamped to 100, any fraction of a second read, a lock seen")
+    // another request's answer: its response object, as it came (the app reads it), keys sorted
+    var reply: [String: Any]?
+    if case .response(let d)? = a.replies["get_usage"] {
+        reply = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any]
+        check(String(decoding: d, as: UTF8.self).hasPrefix(#"{"rate_limits":"#), "...its keys sorted")
+    }
+    check(reply?["rate_limits_available"] as? Bool == true
+          && ((reply?["rate_limits"] as? [String: Any])?["five_hour"] as? [String: Any])?["utilization"] as? Double == 142.5
+          && a.replies.count == 1, "the other request (get_usage): its response object as it came, nothing read into it")
     let sent = (try? String(contentsOfFile: seen, encoding: .utf8)) ?? ""
     check(sent.hasPrefix(ClaudeAsk.arguments.joined(separator: " ")) && sent.contains("--no-session-persistence")
-          && sent.contains(#""subtype":"initialize""#) && sent.contains(#""subtype":"get_usage""#) && !sent.contains(#""type":"user""#),
-          "the ask's arguments, the two control requests, and never a model message: \(sent)")
+          && sent.contains(#""subtype":"initialize""#) && sent.contains(#""subtype":"get_usage""#) && sent.contains(#""request_id":"ask-2""#)
+          && !sent.contains(#""type":"user""#),
+          "the ask's arguments, the two control requests (the other one as ask-2), and never a model message: \(sent)")
     check(sent.contains(work), "it runs in the folder given")
     check(sent.contains("traceless=1,1"), "always traceless, whatever the environment passed: no marker, no memory folder in the profile")
-    let one = ClaudeAsk.ask(claude: answering, environment: env, folder: work, usage: false, timeout: 10)
-    check(one.end == .answered && one.account?["email"] == "wu@example.com" && one.limits == nil
-          && !((try? String(contentsOfFile: seen, encoding: .utf8)) ?? "").contains("get_usage"), "initialize only: no get_usage asked")
+    let one = ClaudeAsk.ask(claude: answering, environment: env, folder: work, timeout: 10)
+    check(one.end == .answered && one.account?["email"] == "wu@example.com" && one.replies.isEmpty
+          && !((try? String(contentsOfFile: seen, encoding: .utf8)) ?? "").contains("get_usage"), "initialize only: nothing else asked")
+    let twice = ClaudeAsk.ask(claude: answering, environment: env, folder: work, also: ["get_usage", "initialize", "get_usage"], timeout: 10)
+    let sentTwice = (try? String(contentsOfFile: seen, encoding: .utf8)) ?? ""
+    check(twice.end == .answered && twice.replies.count == 1 && sentTwice.components(separatedBy: #""subtype":"get_usage""#).count == 2
+          && sentTwice.components(separatedBy: #""subtype":"initialize""#).count == 2 && ClaudeAsk.requestID(0) == "ask-2",
+          "each request once: a repeat and initialize itself in `also` are not sent again")
     // silent: the timeout ends it, and the process is gone
     let pidFile = home + "/ask-silent.pid"
     let silent = standIn("claude-silent", "echo $$ > '\(pidFile)'\nwhile IFS= read -r line; do :; done\nexec sleep 30\n")
     var t = Date()
-    let s = ClaudeAsk.ask(claude: silent, environment: env, folder: work, usage: true, timeout: 1, grace: 0.5)
+    let s = ClaudeAsk.ask(claude: silent, environment: env, folder: work, also: ["get_usage"], timeout: 1, grace: 0.5)
     check(s.end == .timedOut && s.account == nil && Date().timeIntervalSince(t) < 4, "nothing said: timed out at its limit")
     check(s.stop == .terminated && s.signaled && s.exitStatus == SIGTERM && s.initialize == nil,
           "...its input closed didn't end it (it sleeps on): SIGTERM did, said so")
@@ -454,15 +399,15 @@ do {
     let until = Date().addingTimeInterval(3)
     while spid > 0 && !spidGone && Date() < until { spidGone = kill(spid, 0) != 0; if !spidGone { usleep(50_000) } }
     check(spid > 0 && spidGone, "...and the stand-in was stopped (\(spid))")
-    // ends before answering; an error to get_usage; an initialize answer naming nobody
+    // ends before answering; an error to the other request; an initialize answer naming nobody
     t = Date()
-    let quits = ClaudeAsk.ask(claude: standIn("claude-quits", "exit 3\n"), environment: env, folder: work, usage: true, timeout: 10)
+    let quits = ClaudeAsk.ask(claude: standIn("claude-quits", "exit 3\n"), environment: env, folder: work, also: ["get_usage"], timeout: 10)
     check(quits.end == .exited && quits.stop == .byItself && quits.exitStatus == 3 && !quits.signaled
           && Date().timeIntervalSince(t) < 5, "it ends before answering: exited by itself, at once, its status 3")
     // one that ignores SIGTERM (an ignored signal stays ignored across exec): killed after the second grace
     t = Date()
     let stubborn = ClaudeAsk.ask(claude: standIn("claude-stubborn", "trap '' TERM\nwhile IFS= read -r line; do :; done\nexec sleep 30\n"),
-                                 environment: env, folder: work, usage: true, timeout: 1, grace: 0.5)
+                                 environment: env, folder: work, also: ["get_usage"], timeout: 1, grace: 0.5)
     check(stubborn.end == .timedOut && stubborn.stop == .killed && stubborn.signaled && stubborn.exitStatus == SIGKILL
           && Date().timeIntervalSince(t) < 6, "one that ignores SIGTERM: killed (SIGKILL), said so")
     // one that answers only as it ends (once its input closes): the ask timed out, but what it wrote then is read; every
@@ -472,19 +417,19 @@ do {
         printf '%s\\n' '\(initialize)'
         """)
     t = Date()
-    let lateAnswer = ClaudeAsk.ask(claude: late, environment: env, folder: work, usage: false, timeout: 1, grace: 2)
+    let lateAnswer = ClaudeAsk.ask(claude: late, environment: env, folder: work, timeout: 1, grace: 2)
     check(lateAnswer.end == .answered && [.inputClosed, .terminated].contains(lateAnswer.stop)
           && lateAnswer.account?["email"] == "wu@example.com" && Date().timeIntervalSince(t) < 8,
           "after a timeout the last output is read: a complete late answer is answered")
-    let lateUsage = ClaudeAsk.ask(claude: late, environment: env, folder: work, usage: true, timeout: 1, grace: 2)
-    check(lateUsage.end == .timedOut && lateUsage.account?["email"] == "wu@example.com" && lateUsage.limits == nil,
-          "...but with get_usage still unanswered: timed out, the late account kept")
+    let lateUsage = ClaudeAsk.ask(claude: late, environment: env, folder: work, also: ["get_usage"], timeout: 1, grace: 2)
+    check(lateUsage.end == .timedOut && lateUsage.account?["email"] == "wu@example.com" && lateUsage.replies.isEmpty,
+          "...but with the other request still unanswered: timed out, the late account kept")
     // a last line with no newline after it, as the output ends: read too
     let unended = standIn("claude-unended", """
         IFS= read -r line
         printf '%s' '\(initialize)'
         """)
-    let u = ClaudeAsk.ask(claude: unended, environment: env, folder: work, usage: false, timeout: 10, grace: 2)
+    let u = ClaudeAsk.ask(claude: unended, environment: env, folder: work, timeout: 10, grace: 2)
     check(u.end == .answered && u.account?["email"] == "wu@example.com", "a last line with no newline, read as the output ends")
     let refusing = standIn("claude-refuses", """
         while IFS= read -r line; do
@@ -494,9 +439,9 @@ do {
           esac
         done
         """)
-    let r = ClaudeAsk.ask(claude: refusing, environment: env, folder: work, usage: true, timeout: 10)
-    check(r.end == .answered && r.account == [:] && r.limits == nil && r.usageError == "not allowed",
-          "a key or token names nobody (an empty account); get_usage said no: answered, its error kept")
+    let r = ClaudeAsk.ask(claude: refusing, environment: env, folder: work, also: ["get_usage"], timeout: 10)
+    check(r.end == .answered && r.account == [:] && r.replies == ["get_usage": .error("not allowed")],
+          "a key or token names nobody (an empty account); the other request said no: answered, its error kept")
     check(r.initialize == ClaudeAsk.Initialize(account: [:], models: []) && r.stop == .inputClosed,
           "initialize as it came: an empty account and an empty model list")
     check(ClaudeAsk.initializeAnswer(Data(#"{"type":"control_response","response":{"subtype":"success","request_id":"ask-1","response":{"models":[{"value":"haiku","displayName":"Haiku"},{"value":"opus"},7]}}}"#.utf8))
@@ -505,26 +450,29 @@ do {
           && ClaudeAsk.initializeAnswer(Data(#"{"type":"control_response","response":{"subtype":"error","request_id":"ask-1","error":"x"}}"#.utf8)) == nil
           && ClaudeAsk.initializeAnswer(Data(#"{"type":"control_response","response":{"subtype":"success","request_id":"ask-2","response":{"account":{}}}}"#.utf8)) == nil,
           "initializeAnswer: models without an account (their values); nothing for an empty answer, an error, or another request")
-    check(ClaudeAsk.ask(claude: home + "/no-such-claude", environment: env, folder: work, usage: true).stop == nil,
+    check(ClaudeAsk.ask(claude: home + "/no-such-claude", environment: env, folder: work, also: ["get_usage"]).stop == nil,
           "couldn't start: no stop to say")
-    check(ClaudeAsk.ask(claude: home + "/no-such-claude", environment: env, folder: work, usage: true).end == .couldNotStart
-          && ClaudeAsk.ask(claude: answering, environment: env, folder: home + "/no-such-folder", usage: true).end == .couldNotStart
+    check(ClaudeAsk.ask(claude: home + "/no-such-claude", environment: env, folder: work).end == .couldNotStart
+          && ClaudeAsk.ask(claude: answering, environment: env, folder: home + "/no-such-folder").end == .couldNotStart
           && !fm.fileExists(atPath: home + "/no-such-folder"), "no claude, or no folder (never made): couldn't start")
-    check(ClaudeAsk.ask(claude: answering, environment: env, folder: answering, usage: true).end == .couldNotStart,
+    check(ClaudeAsk.ask(claude: answering, environment: env, folder: answering).end == .couldNotStart,
           "a file given as the folder: couldn't start")
     // the parse alone
     check(ClaudeAsk.event(Data(#"{"type":"control_response","response":{"subtype":"success","request_id":"ask-1","response":{"account":{"email":" wu@example.com ","organization":""}}}}"#.utf8))
             == .account(["email": "wu@example.com"])
           && ClaudeAsk.event(Data(#"{"type":"control_response","response":{"subtype":"success","request_id":"qc-9","response":{}}}"#.utf8)) == .ignored
-          && ClaudeAsk.event(Data("not json".utf8)) == .ignored
-          && ClaudeAsk.limits(["rate_limits": NSNull()]).available == false,
+          && ClaudeAsk.event(Data("not json".utf8)) == .ignored,
           "the parse: an account trimmed, an empty organisation left out; another request's answer and other lines ignored")
+    let other = Data(#"{"type":"control_response","response":{"subtype":"success","request_id":"ask-2","response":{"b":1,"a":[]}}}"#.utf8)
+    check(ClaudeAsk.event(other, ids: ["ask-2"]) == .response(id: "ask-2", Data(#"{"a":[],"b":1}"#.utf8))
+          && ClaudeAsk.event(other) == .ignored
+          && ClaudeAsk.event(Data(#"{"type":"control_response","response":{"subtype":"error","request_id":"ask-2","error":"no"}}"#.utf8), ids: ["ask-2"])
+             == .error(id: "ask-2", text: "no"),
+          "another request's answer: its response object (keys sorted) when its id is asked for, ignored when not; its error")
     check(ClaudeAsk.event(Data(#"{"type":"control_response","response":{"subtype":"success","request_id":"ask-1","response":{}}}"#.utf8)) == .ignored
           && ClaudeAsk.event(Data(#"{"type":"control_response","response":{"subtype":"success","request_id":"ask-1","response":{"models":[]}}}"#.utf8)) == .account([:])
           && ClaudeAsk.event(Data(#"{"type":"control_response","response":{"subtype":"success","request_id":"ask-1","response":{"account":{"email":"wu@example.com"}}}}"#.utf8)) == .account(["email": "wu@example.com"]),
           "initialize with neither models nor an account: ignored (not \"names nobody\"); models alone: names nobody; an account alone counts")
-    check(ClaudeAsk.isoDate("2026-11-12T18:00:00+01:00") != nil && ClaudeAsk.isoDate("2026-11-12T18:00:00.5Z") == ClaudeAsk.isoDate("2026-11-12T18:00:00Z")
-          && ClaudeAsk.isoDate("soon") == nil, "ISO dates: an offset, a fraction dropped, words never")
     check(String(decoding: ClaudeAsk.controlLine(id: "ask-1", subtype: "initialize"), as: UTF8.self)
             == #"{"request":{"subtype":"initialize"},"request_id":"ask-1","type":"control_request"}"# + "\n", "one control request, one line")
 }
