@@ -1,5 +1,6 @@
 // Runs · the short ask: start `claude` on a folder, ask it who it is (its `initialize` answer's account) and, when an app
-// wants more, its other control requests (`also`: their subtypes, each answer handed back as it came), then stop it. No
+// wants more, its other read-only control requests (`also`: their subtypes, each answer handed back as it came, bounded),
+// then stop it. No
 // model message is ever sent, so nothing goes to a model; nothing is kept (no session, no tools, no MCP servers, no
 // settings files, no slash commands). A timeout ends it whatever it does. The kit's part is the process and the answers as
 // data; whose account they name is ClaudeAuth's, and what another request's answer means is the app's. A chat's own
@@ -15,14 +16,22 @@ public enum ClaudeAsk {
 
     /// `initialize`'s request id. The requests in `also` follow it: "ask-2", "ask-3", … (`requestID(_:)`).
     public static let initializeID = "ask-1"
-    /// The id of the `index`th request in `also` (from 0).
+    /// The id of the `index`th request sent after `initialize` (from 0): the index into `also` once its repeats and any
+    /// `initialize` in it are dropped (`also: ["a", "a", "b"]` sends "a" as ask-2 and "b" as ask-3). An app reads its
+    /// answers by subtype (`Answer.replies`) and needs no id.
     public static func requestID(_ index: Int) -> String { "ask-\(index + 2)" }
+
+    /// The longest output line read (bytes): a longer one is dropped whole, never parsed, and the lines after it are read.
+    public static let lineMax = 1 << 20
+    /// The largest reply kept for a request in `also` (its response object as JSON, bytes): a larger one is
+    /// `.error("too large")`.
+    public static let replyMax = 256 << 10
 
     /// The answer to one of the requests in `also`.
     public enum Reply: Equatable {
-        /// Its `response` object, as JSON with sorted keys (`{}` when it gave none): the app reads it.
+        /// Its `response` object, as JSON with sorted keys (`{}` when it gave none, at most `replyMax`): the app reads it.
         case response(Data)
-        /// An error answer, its text.
+        /// An error answer, its text ("too large" for a reply over `replyMax`).
         case error(String)
     }
 
@@ -85,7 +94,9 @@ public enum ClaudeAsk {
 
     /// Asks `claude` once. `environment`: the run's (ClaudeEnvironment.make; the traceless pair is always added here);
     /// `folder`: where it runs, a folder (made by the caller: never made here). `also`: other control requests to send after
-    /// `initialize`, by subtype (each once; `initialize` itself is always sent). Ends on every answer asked for, on `claude`'s end, or
+    /// `initialize`, by subtype (each once; `initialize` itself is always sent). Only requests that read (`get_usage` and the
+    /// like): the ask is for asking, never for one that changes anything (`interrupt`, `set_model`, a permission answer).
+    /// Ends on every answer asked for, on `claude`'s end, or
     /// after `timeout`; then `claude` is stopped step by step, each step `grace` after the last one: its input closed, then
     /// SIGTERM, then SIGKILL (`Answer.stop` says which step ended it, `exitStatus` how). SIGTERM comes only a grace after
     /// the input closed. After a timeout, once it is stopped, it waits up to one more grace for the output to end, so a line
@@ -180,13 +191,15 @@ public enum ClaudeAsk {
             return .account(who)
         }
         let data = (try? JSONSerialization.data(withJSONObject: answer, options: [.sortedKeys])) ?? Data("{}".utf8)
-        return .response(id: id, data)
+        return data.count > replyMax ? .error(id: id, text: "too large") : .response(id: id, data)
     }
 
     /// What has come so far, from the output queue.
     final class Collected {
         private let lock = NSLock()
         private var buffer = Data()
+        /// The line under way grew past `lineMax`: what is left of it, up to its newline, is dropped.
+        private var overlong = false
         private var account: [String: String]?, initializeError = false
         private var replies: [String: Reply] = [:]
         private var initialize: Initialize?
@@ -208,8 +221,12 @@ public enum ClaudeAsk {
             while let nl = buffer.firstIndex(of: 0x0A) {
                 let line = Data(buffer[buffer.startIndex..<nl])
                 buffer.removeSubrange(buffer.startIndex...nl)
+                // the end of a line that grew past the cap is dropped with it, never parsed
+                if overlong || line.count > ClaudeAsk.lineMax { overlong = false; continue }
                 read(line)
             }
+            // a line past the cap with no end yet: dropped as it comes (bounded memory), and its end with it
+            if buffer.count > ClaudeAsk.lineMax { buffer.removeAll(); overlong = true }
             return complete
         }
 
@@ -229,7 +246,8 @@ public enum ClaudeAsk {
         func exited() {
             lock.lock(); defer { lock.unlock() }
             ended = true
-            if !buffer.isEmpty { read(buffer); buffer.removeAll() }
+            if !buffer.isEmpty && !overlong { read(buffer) }
+            buffer.removeAll(); overlong = false
         }
 
         /// Its output has ended (it has ended, or is ending, by itself).
