@@ -415,9 +415,13 @@ do {
              FoundAccount(accountID: zed, organizationID: uuid(254), organizationName: "Later Name", source: .record, path: "r2")!,
              FoundAccount(accountID: uuid(205), plan: " Max ", source: .record, path: "r3")!])
     check(odd.emails["not-an-id"] == "wu@example.com" && odd.seats == [SeatID(account: zed, organization: uuid(254))]
-          && odd.organizationTypes[uuid(254)] == "claude_max" && odd.organizationNames[uuid(254)] == nil
+          && odd.organizationTypes[uuid(254)] == "claude_max" && odd.organizationNames[uuid(254)] == "Later Name"
           && odd.plans[uuid(205)] == " Max " && odd.idsAlone.isEmpty && odd.accounts == ["not-an-id", zed, uuid(205)],
-          "an organisation's name and type from one record (a type without a name keeps no later name); a plan as written; a record with no organisation is never an id alone; accounts in the order seen")
+          "an organisation's name and type each from its own first record (a type without a name lets a later name in); a plan as written; a record with no organisation is never an id alone; accounts in the order seen")
+    odd.add([FoundAccount(accountID: zed, organizationID: uuid(254), organizationName: "Third Name", organizationType: "team",
+                          source: .record, path: "r4")!])
+    check(odd.organizationNames[uuid(254)] == "Later Name" && odd.organizationTypes[uuid(254)] == "claude_max",
+          "...and once each is known, a later record changes neither")
     check(FoundAccount(accountID: "", source: .record, path: "x") == nil
           && FoundAccount(accountID: uuid(206).uppercased(), organizationID: "", source: .record, path: "x")?.organizationID == nil,
           "a sighting needs an account id; an empty organisation is none; ids in their normal form")
