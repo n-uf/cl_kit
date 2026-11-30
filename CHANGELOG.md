@@ -15,8 +15,9 @@ one behaviour change in `FoundAccounts` (below).
   grant. Each `Grant` keeps `id` (`id` or `grant_id`), `label`, `resetsLeft`, `kind` (`session`, `weekly`, `full`,
   `other`, `unknown`), `clears`, `endsAt`, `usableNow` and `unavailableReason`. Derived: `isWeek` (weekly, full, or it
   clears seven_day), `isSession`, `isOther` (a model's own limit), `usable`; and over the reply `weekGrants`,
-  `sessionGrants`, `otherGrants` kept apart, `weekLeft` (the resets left over the usable week grants), `weekToClaim` and
-  `cooldown` (a week grant not usable now, with its reason and end, while none can be claimed).
+  `sessionGrants`, `otherGrants` kept apart, `weekLeft` (the resets left over the usable week grants), `weekToClaim` (of
+  the usable week grants with an id, the one ending soonest, then the one with the most left, then the reply's order)
+  and `cooldown` (a week grant not usable now, with its reason and end, while none can be claimed).
 - **LimitResetClaim.** `request(organization:grant:requestID:)` builds the claim: POST
   `/api/organizations/<org>/reset_rate_limits` on the API's host, Content-Type and Accept JSON and the usage reply's
   beta header, body `{"grant_id","program":"cedar_ember","request_id"}` with a fresh lower-case UUID per call; nil for
@@ -30,7 +31,8 @@ one behaviour change in `FoundAccounts` (below).
   name comes from the first record that has a name and the type from the first that has a type, so an app's label for
   that organisation gains its name. Seats are keyed by the organisation's id: only a label changes.
 - **Checks.** core: limit resets (none; a weekly grant with 2 left; a full grant; clears seven_day; a cooldown with a
-  reason; a session-only and a model-only grant; garbage and missing fields; the caps; the claim's URL, headers and body,
+  reason; a session-only and a model-only grant; the grant to claim among several, in its order; garbage and missing
+  fields; the caps; the claim's URL, headers and body,
   a fresh request_id per call, and its answer). auth: the name after a type-only record, neither changed once known.
 
 ## 26.11.9
