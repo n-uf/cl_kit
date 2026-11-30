@@ -152,22 +152,12 @@ public struct FolderSignIn: Equatable {
             }
         }
     }
-
-    /// The answer with a running claude's trail (ProcessTrail): its word, with the launch record's ids and organisation id
-    /// when it named the seat the process started on, so an organisation renamed while it runs is still its own. A
-    /// process that said nothing owns its numbers only while the record still names the seat it started on.
-    public static func answer(record: SignedInAccount?, trail: ProcessTrail) -> FolderSignIn {
-        if let word = trail.verified { return answer(record: record, verified: word) }
-        var a = answer(record: record, verified: nil)
-        if let launch = trail.launchedOn, let now = a.record, launch.match(now) == .seat { a.numbersBelongTo = now }
-        return a
-    }
 }
 
 extension SignedInAccount {
     /// This account with what it doesn't say taken from `other` (the same seat): ids, address and organisation where
     /// this one has none, and `other`'s plan (a record's plan is the one Claude Code wrote).
-    func filled(from other: SignedInAccount) -> SignedInAccount {
+    public func filled(from other: SignedInAccount) -> SignedInAccount {
         var m = self
         m.accountID = accountID ?? other.accountID
         m.email = email ?? other.email
