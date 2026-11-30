@@ -15,8 +15,9 @@ Built by `scripts/modules.sh` (`kit_build_privacy`) as its own static library (`
 `AddressPrivacy`): Foundation, AppKit, CoreImage, Combine and SwiftUI only. `Checks/run.sh addressprivacy` is its own suite (in
 CI); the apps' suites check how they use it.
 
-Files: `AddressText.swift` (Foundation only: the plain forms), `AddressState.swift` (the setting as an observable value, the hover gate), `AddressInk.swift` (AppKit drawing),
-`AddressLabel.swift` (the alert's address), `AddressViews.swift` (SwiftUI).
+Files: `AddressText.swift` (Foundation only: the plain forms), `AddressState.swift` (the setting as an observable value,
+the hover gate), `AddressInk.swift` (AppKit drawing), `AddressLabel.swift` (the alert's address), `AddressViews.swift`
+(SwiftUI).
 
 ## The setting comes in as a value
 
