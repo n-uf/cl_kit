@@ -18,9 +18,9 @@ The kit holds only what both apps need (with small, necessary exceptions); what 
 
 | Folder | Module | What it holds | Imports |
 | --- | --- | --- | --- |
-| [`Core/`](Core/README.md) | ProfileCore | the account and usage rules: ids, standby accounts, limits, headlines, what to show, times, a sign-in item | Foundation |
+| [`Core/`](Core/README.md) | ProfileCore | the account and usage rules: ids, standby accounts, limits, headlines, what to show, times | Foundation |
 | [`Run/`](Run/README.md) | Runs | the one runner (timeout, SIGTERM, a grace, SIGKILL; output read while it runs), a program kept running, the cleaned environment of a `claude` run, the short ask, the process table | Foundation |
-| [`Auth/`](Auth/README.md) | ClaudeAuth | one folder's Claude Code sign-in: Claude Code's account, verified or guessed, and whose the numbers are (the one account rule both apps ask); the one `.claude.json` reader; the watch; renew and sign-out; ClaudeSignIn, the sign-in in a Terminal window followed to its outcome | Foundation, CryptoKit, ProfileCore, Runs |
+| [`Auth/`](Auth/README.md) | ClaudeAuth | one folder's Claude Code sign-in: Claude Code's account, verified or guessed, and whose the numbers are (the one account rule both apps ask); the one `.claude.json` reader; the watch; renew and sign-out; ClaudeSignIn, the sign-in in a Terminal window followed to its outcome; the week reset (whether to offer it, and its Terminal script) | Foundation, CryptoKit, ProfileCore, Runs |
 | [`Privacy/`](Privacy/README.md) | AddressPrivacy | an account address on screen: the one fixed stand-in or "hidden address" in its place, never the real address blurred or masked; views, labels and plain text; the setting as a value the app passes in | Foundation, AppKit, CoreImage, Combine, SwiftUI |
 | [`MenuRows/`](MenuRows/README.md) | MenuRows | one account row of a menu bar menu: the address through AddressPrivacy (sharp only with the pointer on the row), the app's note under it, the tick for the account in use; no rule of its own | Foundation, AppKit, AddressPrivacy |
 
