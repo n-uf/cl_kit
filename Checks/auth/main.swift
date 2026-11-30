@@ -1,9 +1,9 @@
 // Auth checks for ClaudeAuth (Auth/): compiled against ClaudeAuth and ProfileCore ONLY (no app sources, no AppKit or
-// SwiftUI). No real Keychain and no real `claude`: the Keychain tool, the runner and Terminal are fakes that record what
+// SwiftUI). No real Keychain and no real `claude`: the stored reader, the runner and Terminal are fakes that record what
 // they were asked. The folder's item names (known SHA-256 vectors), its environment, the one answer (verified, guessed,
-// differs, none) and the matching rule, the Keychain read's outcomes, the sign-in watch, the runs and their guards
-// (nothing started, nothing made, on a folder that isn't there), the bounded record read, and a lint that Auth/ stays
-// shareable and read-only on the Keychain. Fake data only: example.com addresses, zero-pattern ids, made-up tokens.
+// differs, none) and the matching rule, the stored reader's door, the sign-in watch, the runs and their guards (nothing
+// started, nothing made, on a folder that isn't there), the bounded record read, and a lint that Auth/ stays shareable
+// and never reads the Keychain. Fake data only: example.com addresses, zero-pattern ids, made-up tokens.
 //
 // Runs with HOME at Checks/.work/auth/home (Checks/run.sh sets and guards it); it makes folders only there.
 
@@ -32,9 +32,13 @@ func record(_ p: String, email: String?, account: String?, org: String?, orgName
     let j: [String: Any] = email == nil && account == nil ? ["projects": [:]] : ["oauthAccount": o, "projects": [:]]
     try? JSONSerialization.data(withJSONObject: j).write(to: URL(fileURLWithPath: p))
 }
-/// The tools every section starts from: a Keychain tool, a runner and a Terminal that stop the run if called, so nothing
+/// A stored sign-in reader that stops the run if asked (an app passes its own; the kit reads no store).
+struct NeverAsked: StoredSignInReader {
+    func read(_ folder: AuthFolder, user: String) -> Login { fatalError("the stored sign-in was asked") }
+}
+/// The tools every section starts from: a stored reader, a runner and a Terminal that stop the run if called, so nothing
 /// real is touched unless a section passes its own fake.
-var fakes = AuthTools(stored: KeychainSignInReader(tool: { _ in fatalError("the real Keychain tool was asked") }),
+var fakes = AuthTools(stored: NeverAsked(),
                       run: { _ in fatalError("a real claude run was asked") },
                       openTerminal: { _ in fatalError("Terminal was asked") },
                       mayLaunch: { _, f in f.isReady }, readRecord: { RecordFile.oauthAccount($0) },
@@ -219,21 +223,10 @@ do {
           "D1: a running claude's word alone (an address, no id) is signed in")
     check(!FolderSignIn.answer(record: SignedInAccount.record(["planDisplayName": "Max"]), verified: nil).isSignedIn,
           "D1: a record that names nobody is signed out")
-    let placeholder = AccountKey(addressOnly!)
-    check(placeholder?.account == "email:wu@example.com" && placeholder?.isPlaceholder == true && placeholder?.seatKnown == false,
-          "D1: a saved key with no id yet: the address stands in, seat not known")
-    let upgraded = placeholder?.upgraded(with: wuTeam)
-    check(upgraded == AccountKey(account: wuID) && upgraded?.isPlaceholder == false && upgraded?.seatKnown == false,
-          "D1: the placeholder is upgraded in place once the id appears; the seat stays not known (the first seen isn't the numbers')")
-    check(placeholder?.upgraded(with: zed) == nil, "D1: never upgraded with another account's id")
-    check(AccountKey(SignedInAccount(accountID: wuID.uppercased(), email: "WU@example.com", origin: .record))?.account == wuID,
-          "D1: a key's id in its normal form")
 
     // D2 · a personal plan and a Team seat on one address are two seats
     check(wuPersonal.match(wuTeam) == .different && !wuPersonal.identity.matches(wuTeam.identity),
           "D2: one address, one account id, two organisations: two seats (both comparisons are one)")
-    check(AccountKey(wuPersonal) != AccountKey(wuTeam) && AccountKey(wuTeam)?.text == wuID + "|" + team,
-          "D2: two saved keys, (account id, organisation)")
     let teamWord = FolderSignIn.answer(record: wuPersonal, verified: word("wu@example.com", "Example Team"))
     check(teamWord.verdict == .differs && teamWord.account?.organizationID == nil && teamWord.account?.plan == nil
           && teamWord.numbersBelongTo?.organizationName == "Example Team" && teamWord.numbersBelongTo?.organizationID != personal,
@@ -242,38 +235,6 @@ do {
     check(noOrg.verdict == .seatNotKnown && noOrg.account?.accountID == nil && noOrg.account?.organizationID == nil
           && noOrg.account?.plan == nil && noOrg.numbersBelongTo == noOrg.verified,
           "D2: only one side names an organisation: same address, seat not known, no plan or ids borrowed from the record")
-    check(AccountKey(account: wuID).upgraded(with: wuTeam) == AccountKey(account: wuID)
-          && AccountKey(account: wuID).upgraded(with: wuPersonal) == AccountKey(account: wuID),
-          "D2: a key with no seat isn't given the first seat seen on its account: it stays apart")
-    check(AccountKey(account: wuID).upgraded(with: wuTeam, seatOfTheNumbers: true) == AccountKey(wuTeam)
-          && AccountKey(wuPersonal)?.upgraded(with: wuTeam, seatOfTheNumbers: true) == nil,
-          "D2: ...only when the caller says the numbers' own source named that seat; a seat's key never moves to the other seat")
-    check(AccountKey(account: wuID.uppercased(), organization: team.uppercased()) == AccountKey(wuTeam)
-          && AccountKey(text: AccountKey(wuTeam)!.text.uppercased()) == AccountKey(wuTeam), "a key as written: case doesn't count")
-    let savedUpper = Data(#"{"account":"\#(wuID.uppercased())","organization":"\#(team.uppercased())"}"#.utf8)
-    check((try? JSONDecoder().decode(AccountKey.self, from: savedUpper)) == AccountKey(wuTeam)
-          && (try? JSONDecoder().decode(AccountKey.self, from: JSONEncoder().encode(placeholder!))) == placeholder,
-          "a saved key read back: in lower case, its round trip unchanged")
-    // a key with an id holds no address: the address the app saved beside it is added for the comparison
-    let teamKey = AccountKey(wuTeam)!
-    check(teamKey.identity.email == nil && teamKey.identity(email: "wu@example.com").email == "wu@example.com"
-          && teamKey.identity(email: "wu@example.com").accountID == wuID && teamKey.identity(email: " ").email == nil
-          && placeholder!.identity(email: "zedekiah@example.com").email == "wu@example.com",
-          "identity(email:): the saved address beside an id key; an empty one is none; a placeholder keeps its own")
-    check(teamKey.match(word("wu@example.com", "Example Team")) == .different
-          && teamKey.match(word("wu@example.com", "Example Team"), email: "wu@example.com") == .seatNotKnown
-          && teamKey.match(word("zedekiah@example.com", "Example Team"), email: "wu@example.com") == .different
-          && AccountKey(account: wuID, organization: AccountKey.namePrefix + "example team")
-               .match(word("WU@example.com", "EXAMPLE TEAM"), email: "wu@example.com") == .seat,
-          "match(_:email:): a running claude's word (no id) compared with an id key by its saved address; the organisation by name where the key keeps one")
-    check(AccountKey(account: AccountKey.addressPrefix + "wu@example.com", organization: AccountKey.namePrefix + "example team")
-            .upgraded(with: wuTeam) == AccountKey(wuTeam)
-          && AccountKey(account: wuID, organization: AccountKey.namePrefix + "example team").upgraded(with: wuPersonal) == nil,
-          "D2: a name placeholder becomes the organisation's id for the same seat, never for the other")
-    check(AccountKey(text: AccountKey(wuTeam)!.text) == AccountKey(wuTeam) && AccountKey(text: placeholder!.text) == placeholder
-          && AccountKey(text: AccountKey(account: "email:a|b%c@example.com", organization: "name:x|y").text)
-             == AccountKey(account: "email:a|b%c@example.com", organization: "name:x|y")
-          && AccountKey(text: "") == nil && AccountKey(text: "a|b|c") == nil, "D2: a key's text reads back, '|' and '%' escaped")
 
     // D3 · a verified word beats the record, and the numbers stay with it
     let landed = FolderSignIn.answer(record: zed, verified: word("wu@example.com", "Wu Personal"))
@@ -303,196 +264,10 @@ do {
     check(SignedInAccount(accountID: wuID, organizationID: personal, organizationName: "Example Team", origin: .server).match(wuTeam) == .different,
           "D5: the ids differ: the same name doesn't make them one")
 
-    // risk · a sign-in under a running claude: the file names the new account before the process stops
-    var chat = ProcessTrail(launchedOn: wuPersonal)
-    chat.said(word("wu@example.com", "Wu Personal"))
-    check(chat.verified?.accountID == wuID && chat.verified?.organizationID == personal && chat.verified?.origin == .process,
-          "risk: the word on the seat it started on takes the launch record's ids and organisation id")
-    let under = FolderSignIn.answer(record: zed, trail: chat)
-    check(under.verdict == .differs && under.numbersBelongTo?.accountID == wuID && under.numbersBelongTo?.organizationID == personal,
-          "risk: a sign-in to zedekiah under a running claude on wu: differs, the numbers wu's (with its ids), never zedekiah's")
-    check(FolderSignIn.answer(record: wuTeam, trail: chat).verdict == .differs
-          && FolderSignIn.answer(record: wuTeam, trail: chat).numbersBelongTo?.organizationID == personal,
-          "risk: a switch to the Team seat on the same address under it: differs, the numbers stay the personal plan's")
-
-    // risk · personal plus Team on one address, the process started just after a sign-in landed
-    var early = ProcessTrail(launchedOn: wuPersonal)
-    early.said(word("wu@example.com", "Example Team"))
-    check(early.verified?.accountID == nil && early.verified?.organizationID == nil && early.verified?.plan == nil,
-          "risk: a word on another seat than the launch record takes nothing from it")
-    check(FolderSignIn.answer(record: wuTeam, trail: early).verdict == .verified
-          && FolderSignIn.answer(record: wuTeam, trail: early).numbersBelongTo?.organizationID == team,
-          "risk: ...and once the record names the Team seat, the two agree on it")
-
-    // risk · one-sided organisation: same address, seat not known, nothing borrowed
-    var unnamed = ProcessTrail(launchedOn: wuTeam)
-    unnamed.said(word("wu@example.com", nil))
-    let oneSided = FolderSignIn.answer(record: wuTeam, trail: unnamed)
-    check(oneSided.verdict == .seatNotKnown && oneSided.numbersBelongTo?.organizationID == nil && oneSided.numbersBelongTo?.plan == nil,
-          "risk: a word with no organisation against a Team seat's record: seat not known, no plan or ids taken")
-    check(AccountKey(oneSided.numbersBelongTo!)?.seatKnown == false, "risk: ...its numbers keyed as a seat not known, never onto both seats")
-
-    // risk · an organisation renamed while the process runs keeps its numbers
-    var renamed = ProcessTrail(launchedOn: wuTeam)
-    renamed.said(word("wu@example.com", "Example Team"))
-    var wuTeamRenamed = wuTeam; wuTeamRenamed.organizationName = "Example Team Renamed"
-    check(FolderSignIn.answer(record: wuTeamRenamed, trail: renamed).verdict == .verified
-          && FolderSignIn.answer(record: wuTeamRenamed, trail: renamed).numbersBelongTo?.organizationID == team,
-          "risk: renamed while it runs: the launch organisation id says it is the same seat, the numbers stay")
-    check(FolderSignIn.answer(record: wuTeamRenamed, verified: word("wu@example.com", "Example Team")).verdict == .differs,
-          "risk: ...which the word alone, without its trail, can't tell")
-
-    // risk · a process that said nothing is trusted only while the record names the seat it started on
-    var silent = ProcessTrail(launchedOn: wuPersonal)
-    silent.said(SignedInAccount.process(["apiProvider": "firstParty"]))
-    silent.said(wuPersonal)
-    check(silent.word == nil && silent.verified == nil, "risk: a word naming nobody, or a record passed for one, isn't a word")
-    var rewritten = wuPersonal; rewritten.plan = "Max 20x"
-    let unchanged = FolderSignIn.answer(record: rewritten, trail: silent)
-    check(unchanged.verdict == .guessed && unchanged.numbersBelongTo == rewritten,
-          "risk: silent, the record rewritten for the same seat: its numbers the record's")
-    let moved = FolderSignIn.answer(record: zed, trail: silent)
-    check(moved.verdict == .guessed && moved.account == zed && moved.numbersBelongTo == nil,
-          "risk: silent, the record changed to zedekiah since its launch: its numbers are no one's")
-    check(FolderSignIn.answer(record: wuTeam, trail: silent).numbersBelongTo == nil && FolderSignIn.answer(record: nil, trail: silent).numbersBelongTo == nil
-          && FolderSignIn.answer(record: wuPersonal, trail: ProcessTrail(launchedOn: nil)).numbersBelongTo == nil,
-          "risk: ...nor after a switch to the other seat, a sign-out, or with nobody named at its launch")
-}
-
-// ============ 4b2. finding accounts on this Mac: each source on a throwaway home with sample records ============
-do {
-    let h = home + "/finding"
-    mkdir(h + "/.claude/backups"); mkdir(h + "/.claude-work/backups"); mkdir(h + "/.claude-switch/accounts/alt")
-    mkdir(h + "/.claude-notes")
-    let wu = uuid(201), zed = uuid(202), personal = uuid(251), team = uuid(252)
-    // the default folder's record is in the home folder; its backups beside it and in ~/.claude/backups
-    record(h + "/.claude.json", email: "wu@example.com", account: wu.uppercased(), org: personal, orgName: "Wu Personal", plan: "Max")
-    record(h + "/.claude.json.backup.1700000000", email: "wu@example.com", account: wu, org: team, orgName: "Example Team")
-    record(h + "/.claude/backups/.claude.json.backup.1", email: "zedekiah@example.com", account: zed, org: uuid(253))
-    record(h + "/.claude-work/.claude.json", email: "zedekiah@example.com", account: zed, org: uuid(253), plan: "Pro")
-    record(h + "/.claude-switch/accounts/alt/.claude.json", email: "wu@example.com", account: wu, org: team)
-    write(h + "/.claude-notes/.claude.json", #"{"oauthAccount":{"accountUuid":"not-an-id","emailAddress":"wu@example.com","accessToken":"never-read"}}"#)
-    try? fm.createSymbolicLink(atPath: h + "/.claude-linked", withDestinationPath: h + "/.claude-work")
-
-    let def = AuthFolder(path: "~/.claude", home: h), work = AuthFolder(path: "~/.claude-work", home: h)
-    check(AccountSources.folderRecordFiles(def) == [h + "/.claude.json", h + "/.claude/backups/.claude.json.backup.1", h + "/.claude.json.backup.1700000000"]
-          && AccountSources.folderRecordFiles(work) == [h + "/.claude-work/.claude.json"],
-          "a folder's record and its backups (the default folder's in the home folder too), names only")
-    check(AccountSources.claudeFolders(home: h) == ["~/.claude", "~/.claude-linked", "~/.claude-notes", "~/.claude-work"],
-          "the Claude Code folders in a home: ~/.claude first, then ~/.claude-*, a link to a folder too; never ~/.claude-switch")
-    // a linked default folder (a dotfiles set-up): found, and it is the default folder, its backups read through the link
-    let h2 = home + "/finding-linked"
-    mkdir(h2 + "/dotfiles/claude/backups"); mkdir(h2 + "/real-work")
-    try? fm.createSymbolicLink(atPath: h2 + "/.claude", withDestinationPath: h2 + "/dotfiles/claude")
-    try? fm.createSymbolicLink(atPath: h2 + "/.claude-work", withDestinationPath: h2 + "/real-work")
-    write(h2 + "/.claude-file", "not a folder")
-    record(h2 + "/dotfiles/claude/backups/.claude.json.backup", email: "wu@example.com", account: wu, org: personal)
-    let linkedDefault = AuthFolder(path: "~/.claude", home: h2)
-    check(AccountSources.claudeFolders(home: h2) == ["~/.claude", "~/.claude-work"] && linkedDefault.isDefault
-          && AccountSources.folderRecordFiles(linkedDefault) == [h2 + "/.claude.json", h2 + "/.claude/backups/.claude.json.backup"],
-          "a linked ~/.claude and ~/.claude-*: found (never a file); the linked default folder's backups through the link")
-    // backups by their exact names
-    check(AccountSources.isBackupName(".claude.json.backup") && AccountSources.isBackupName(".claude.json.backup.1700000000123")
-          && !AccountSources.isBackupName(".claude.json.backup.") && !AccountSources.isBackupName(".claude.json.backup.old")
-          && !AccountSources.isBackupName(".claude.json.backupX") && !AccountSources.isBackupName(".claude.json.backup.1.2")
-          && !AccountSources.isBackupName(".claude.json") && !AccountSources.isBackupName(".claude.json.backup.١٢٣"),
-          "a backup's name: .claude.json.backup, or that, a dot and ASCII digits; nothing else")
-    let homeFiles = AccountSources.homeRecordFiles(home: h)
-    check(homeFiles.contains(h + "/.claude.json") && homeFiles.contains(h + "/.claude-work/.claude.json")
-          && homeFiles.contains(h + "/.claude-switch/accounts/alt/.claude.json") && homeFiles.contains(h + "/.claude-linked/.claude.json"),
-          "every record in the home: each ~/.claude* and the switch folder's accounts")
-    let own = AccountSources.records(AccountSources.folderRecordFiles(def))
-    check(own.map(\.accountID) == [wu, zed, wu] && own[0].organizationID == personal && own[0].email == "wu@example.com"
-          && own[0].plan == "Max" && own[0].organizationName == "Wu Personal" && own[0].source == .record
-          && own[1].source == .backup && own[2].organizationID == team,
-          "the records' named fields: the id in its normal form, a backup told apart")
-    let all = AccountSources.records(homeFiles)
-    let notes = all.first { $0.path.hasSuffix(".claude-notes/.claude.json") }
-    check(notes?.accountID == "not-an-id" && notes?.email == "wu@example.com" && notes?.seat == nil,
-          "a record whose account id isn't UUID-shaped: kept with its address and plan (as cl_audit kept them), naming no seat; no token field exists")
-    var odd = FoundAccounts(all.filter { $0.accountID == "not-an-id" })
-    odd.add([FoundAccount(accountID: zed, organizationID: uuid(254), organizationType: "claude_max", source: .record, path: "r1")!,
-             FoundAccount(accountID: zed, organizationID: uuid(254), organizationName: "Later Name", source: .record, path: "r2")!,
-             FoundAccount(accountID: uuid(205), plan: " Max ", source: .record, path: "r3")!])
-    check(odd.emails["not-an-id"] == "wu@example.com" && odd.seats == [SeatID(account: zed, organization: uuid(254))]
-          && odd.organizationTypes[uuid(254)] == "claude_max" && odd.organizationNames[uuid(254)] == nil
-          && odd.plans[uuid(205)] == " Max " && odd.idsAlone.isEmpty && odd.accounts == ["not-an-id", zed, uuid(205)],
-          "an organisation's name and type from one record (a type without a name keeps no later name); a plan as written; a record with no organisation is never an id alone; accounts in the order seen")
-    check(FoundAccount(accountID: "", source: .record, path: "x") == nil
-          && FoundAccount(accountID: uuid(206).uppercased(), organizationID: "", source: .record, path: "x")?.organizationID == nil,
-          "a sighting needs an account id; an empty organisation is none; ids in their normal form")
-    var found = FoundAccounts(own)
-    found.add(AccountSources.records([work.recordPath]))
-    check(found.seats == [SeatID(account: wu, organization: personal), SeatID(account: zed, organization: uuid(253)), SeatID(account: wu, organization: team)]
-          && found.organization(of: wu.uppercased()) == personal && found.emails[zed] == "zedekiah@example.com"
-          && found.plans[wu] == "Max" && found.plans[zed] == "Pro" && found.organizationNames[team] == "Example Team",
-          "put together, first seen first: the record's organisation before a backup's; a later plan fills only what was missing")
-
-    // the desktop app's sessions (an option: cl_audit's)
-    let data = h + "/AppData"
-    let code = data + "/claude-code-sessions/\(wu)/\(team)", agent = data + "/local-agent-mode-sessions/\(zed.uppercased())/\(uuid(253))"
-    mkdir(code); mkdir(agent); mkdir(data + "/claude-code-sessions/not-an-id/\(team)")
-    write(code + "/local_\(uuid(301)).json", "{}"); write(code + "/notes.txt", "x")
-    write(agent + "/session.json", #"{"emailAddress":"zedekiah@example.com","messages":[]}"#)
-    let used = Date(timeIntervalSince1970: 1_800_000_000)
-    try? fm.setAttributes([.modificationDate: used], ofItemAtPath: code + "/local_\(uuid(301)).json")
-    let sessions = AccountSources.appSessions(dataDir: data)
-    check(sessions.count == 2 && sessions[0] == FoundAccount(accountID: wu, organizationID: team, lastUsed: used, source: .appSessions, path: code)
-          && sessions[1].accountID == zed && sessions[1].email == "zedekiah@example.com" && sessions[1].source == .appAgentSessions,
-          "the desktop app's sessions: UUID-named pairs, the last entry's date; an agent session's address")
-    check(AccountSources.isEntryName("local_\(uuid(301)).json") && !AccountSources.isEntryName("notes.txt") && AccountSources.appSessions(dataDir: h + "/none").isEmpty,
-          "entries by name; no data folder, no sessions")
-    // agent records: bounded (1 MB by default), never through a link, never opened for an address already known
-    let agent2 = data + "/local-agent-mode-sessions/\(uuid(207))/\(uuid(257))"
-    mkdir(agent2)
-    write(agent2 + "/big.json", #"{"emailAddress":"wu@example.com","pad":""# + String(repeating: "x", count: 2 << 20) + "\"}")
-    write(h + "/outside.json", #"{"emailAddress":"zedekiah@example.com"}"#)
-    try? fm.createSymbolicLink(atPath: agent2 + "/linked.json", withDestinationPath: h + "/outside.json")
-    let s2 = AccountSources.appSessions(dataDir: data).first { $0.accountID == uuid(207) }
-    check(s2 != nil && s2?.email == nil, "an agent record over 1 MB isn't opened, a linked one is never followed: no address")
-    check(AccountSources.appSessions(dataDir: data, knownAccounts: [zed.uppercased()]).first { $0.accountID == zed }?.email == nil
-          && AccountSources.appSessions(dataDir: data, records: -1).first { $0.accountID == zed }?.email == nil
-          && AccountSources.appSessions(dataDir: data, max: -5).first { $0.accountID == zed }?.email == nil
-          && AccountSources.appSessions(dataDir: data, max: 1 << 10).first { $0.accountID == zed }?.email == "zedekiah@example.com",
-          "an account whose address is known: its records never opened; a negative count or size opens none; a small one still reads a small record")
-    mkdir(h + "/AppDataRootLink")
-    try? fm.createSymbolicLink(atPath: h + "/AppDataRootLink/claude-code-sessions", withDestinationPath: data + "/claude-code-sessions")
-    check(AccountSources.appSessions(dataDir: h + "/AppDataRootLink").isEmpty,
-          "a session root that is a link is never followed")
-
-    // transcripts (an option: cl_audit's; it reads chats)
-    mkdir(h + "/.claude-work/projects/p1")
-    write(h + "/.claude-work/projects/p1/a.jsonl", #"{"type":"user","accountUuid":"\#(zed.uppercased())"}"# + "\n" + #"{"accountUuid":"\#(wu)"}"#)
-    write(h + "/.claude-work/projects/p1/late.jsonl", String(repeating: " ", count: 70_000) + #"{"accountUuid":"\#(uuid(209))"}"#)
-    check(mkfifo(h + "/.claude-work/projects/p1/pipe.jsonl", 0o600) == 0, "a FIFO made")
-    let t = Date()
-    let ids = AccountSources.transcriptAccounts(folder: work)
-    check(Set(ids.map(\.accountID)) == [zed, wu] && ids.allSatisfy { $0.organizationID == nil && $0.source == .transcript }
-          && Date().timeIntervalSince(t) < 2, "transcripts: ids alone, from each one's first 64 KB only, a FIFO skipped at once")
-    found.add(ids)
-    check(found.idsAlone.isEmpty && found.accounts == [wu, zed], "an id alone already seen by a seat adds nothing")
-    found.add([FoundAccount(accountID: uuid(210), source: .transcript, path: "x")!])
-    check(found.idsAlone == [uuid(210)] && found.accounts.last == uuid(210), "a new id alone is kept apart (no organisation known)")
-    // the cap and the head with other transcripts present; links never followed out of the folder; negative sizes
-    let p2 = h + "/.claude-work/projects/p2"
-    mkdir(p2)
-    write(p2 + "/newest.jsonl", #"{"accountUuid":"\#(uuid(211))"}"#)
-    try? fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_900_000_000)], ofItemAtPath: p2 + "/newest.jsonl")
-    check(AccountSources.transcriptAccounts(folder: work, cap: 1).map(\.accountID) == [uuid(211)],
-          "the cap: only the newest transcripts are read")
-    check(Set(AccountSources.transcriptAccounts(folder: work, head: 70).map(\.accountID)) == [uuid(211), zed]
-          && AccountSources.transcriptAccounts(folder: work, cap: -1).isEmpty && AccountSources.transcriptAccounts(folder: work, head: -1).isEmpty,
-          "the head: only the first bytes of each, whatever else is there; a negative cap or head reads nothing")
-    mkdir(h + "/elsewhere/p")
-    write(h + "/elsewhere/p/x.jsonl", #"{"accountUuid":"\#(uuid(212))"}"#)
-    write(h + "/elsewhere/y.jsonl", #"{"accountUuid":"\#(uuid(213))"}"#)
-    try? fm.createSymbolicLink(atPath: h + "/.claude-work/projects/linked", withDestinationPath: h + "/elsewhere/p")
-    try? fm.createSymbolicLink(atPath: p2 + "/linked.jsonl", withDestinationPath: h + "/elsewhere/y.jsonl")
-    let after = Set(AccountSources.transcriptAccounts(folder: work).map(\.accountID))
-    check(!after.contains(uuid(212)) && !after.contains(uuid(213)) && after.contains(uuid(211)),
-          "a linked project folder or transcript is never followed out of the folder")
-    check(RecordFile.head(h + "/.claude-work/projects/p1/late.jsonl", bytes: 10)?.count == 10 && RecordFile.head(h + "/none", bytes: 10) == nil,
-          "RecordFile.head: the first bytes whatever the size; nothing for a file that isn't there")
+    // a verified word filled from the record on its seat (what an app's own trail uses)
+    let filled = word("wu@example.com", "Wu Personal").filled(from: wuPersonal)
+    check(filled.accountID == wuID && filled.organizationID == personal && filled.plan == "Max" && filled.origin == .process,
+          "filled(from:): the word keeps its own origin and takes the record's ids, organisation id and plan")
 }
 
 // ============ 4c. the one folder reader ============
@@ -562,56 +337,28 @@ do {
           "a FIFO: nobody, at once")
 }
 
-// ============ 5. the Keychain item: read with a fake `security` ============
+// ============ 5. the stored sign-in: through the app's own reader ============
 do {
     let folder = AuthFolder(path: "/tmp/sample/.claude-work", home: home)
-    var asked: [[String]] = []
-    func fake(_ answers: [String: (Int32, String)]) -> KeychainSignIn.Tool {
-        return { args in
-            asked.append(args)
-            let service = args[args.firstIndex(of: "-s")! + 1]
-            let key = service + (args.contains("-a") ? "|user" : "|any")
-            let a = answers[key] ?? (KeychainSignIn.notFoundStatus, "")
-            return (a.0, Data(a.1.utf8))
+    final class Reader: StoredSignInReader {
+        var asked: [(String, String)] = []
+        func read(_ folder: AuthFolder, user: String) -> Login {
+            asked.append((folder.path, user))
+            return .token("sk-made-up-0000", expiresAt: Date(timeIntervalSince1970: 1_800_000_000), plan: "max")
         }
     }
-    let item = folder.keychainItems[0], slash = folder.keychainItems[1]
-
-    asked = []
-    if case .notFound = KeychainSignIn.read(folder, user: "ann", tool: fake([:])) {} else { check(false, "no item anywhere: notFound") }
-    check(asked == [["find-generic-password", "-s", item, "-w", "-a", "ann"], ["find-generic-password", "-s", item, "-w"],
-                    ["find-generic-password", "-s", slash, "-w", "-a", "ann"], ["find-generic-password", "-s", slash, "-w"]],
-          "each name, under the user's account then any; read only (find, never add or delete): \(asked)")
-
-    let json = #"{"claudeAiOauth":{"accessToken":"sk-made-up-0000","refreshToken":"made-up-refresh","expiresAt":1800000000000,"subscriptionType":"max"}}"#
-    asked = []
-    if case let .token(t, expires, plan) = KeychainSignIn.read(folder, user: "ann", tool: fake([slash + "|any": (0, json + "\n")])) {
-        check(t == "sk-made-up-0000" && expires == Date(timeIntervalSince1970: 1_800_000_000) && plan == "max", "the token's named fields")
-    } else { check(false, "the item under the second name, any account: read") }
-    check(asked.count == 4, "it stops at the first item found")
-
-    let hex = Data(json.utf8).map { String(format: "%02x", $0) }.joined()
-    if case .token = KeychainSignIn.read(folder, user: "ann", tool: fake([item + "|user": (0, hex)])) {} else { check(false, "hex output is decoded") }
-
-    asked = []
-    if case .denied = KeychainSignIn.read(folder, user: "ann", tool: fake([item + "|user": (51, "")])) {} else { check(false, "refused: denied") }
-    check(asked.count == 1, "a refused read stops there (no second prompt)")
-    if case .denied = KeychainSignIn.read(folder, user: "ann", tool: fake([item + "|user": (-1, "")])) {} else { check(false, "timed out: denied") }
-    if case .unreadable = KeychainSignIn.read(folder, user: "ann", tool: fake([item + "|user": (0, "not a sign-in")])) {} else {
-        check(false, "an item in an unknown form: unreadable")
-    }
-    if case .unreadable = KeychainSignIn.read(folder, user: "ann", tool: fake([item + "|user": (0, #"{"claudeAiOauth":{}}"#)])) {} else {
-        check(false, "a sign-in without a token: unreadable")
-    }
-    // through the authenticator: its tools and user name
+    let reader = Reader()
     var tools = fakes
-    tools.stored = KeychainSignInReader(tool: fake([item + "|user": (0, json)])); tools.userName = "ann"
-    if case .token = Authenticator(folder, tools: tools).readSignIn() {} else { check(false, "Authenticator.readSignIn uses its tools") }
-    // an app that never reads the store (cl_quick) passes no reader: nothing is read, nothing is asked
+    tools.stored = reader; tools.userName = "ann"
+    if case let .token(t, expires, plan)? = Authenticator(folder, tools: tools).readSignIn() {
+        check(t == "sk-made-up-0000" && expires == Date(timeIntervalSince1970: 1_800_000_000) && plan == "max", "the reader's answer as it gave it")
+    } else { check(false, "Authenticator.readSignIn asks the app's reader") }
+    check(reader.asked.count == 1 && reader.asked[0].0 == folder.path && reader.asked[0].1 == "ann",
+          "the reader is asked once, for the folder and the tools' user name")
+    // an app that never reads the store passes no reader: nothing is read, nothing is asked
     tools.stored = nil
     check(Authenticator(folder, tools: tools).readSignIn() == nil && AuthTools.system.stored == nil,
           "no reader: readSignIn is nil, and the plain system tools carry none")
-    check(AuthTools.systemWithKeychain.stored is KeychainSignInReader, "systemWithKeychain: the Keychain reader")
 }
 
 // ============ 6. the sign-in watch ============
@@ -750,10 +497,6 @@ do {
 // ============ 8b. the real runners' timeouts, with harmless stand-ins (sleep, true, false) ============
 do {
     var t = Date()
-    let slow = KeychainSignIn.run(["5"], timeout: 1, executable: "/bin/sleep")
-    check(slow.status == -1 && slow.output.isEmpty && Date().timeIntervalSince(t) < 4, "a Keychain read that runs out of time: stopped, refused (-1)")
-    check(KeychainSignIn.run([], timeout: 5, executable: "/usr/bin/true").status == 0, "one that ends: its status")
-    t = Date()
     check(AuthRun.system(ClaudeCommand(executable: "/bin/sleep", arguments: ["5"], environment: [:], timeout: 1)) == nil
           && Date().timeIntervalSince(t) < 4, "a claude run that runs out of time: stopped, nil")
     check(AuthRun.system(ClaudeCommand(executable: "/usr/bin/true", arguments: [], environment: [:], timeout: 5)) == 0
@@ -790,7 +533,7 @@ do {
     check(!p.isRunning && Date().timeIntervalSince(t) < 3, "a process that ignores SIGTERM is killed after the grace")
 }
 
-// ============ 9. lint: Auth/ stays shareable, never logs, never writes the Keychain; Core/ never imports it ============
+// ============ 9. lint: Auth/ stays shareable, never logs, never reads or writes the Keychain; Core/ never imports it ============
 do {
     let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     let auth = repo.appendingPathComponent("Auth")
@@ -833,11 +576,9 @@ do {
             }
             for name in names { check(!name.lowercased().contains("inuse"), "\(f): nothing declared plainly \"in use\": \(name)") }
         }
-        // the Keychain read is Keychain.swift's alone (an app that never reads it leaves that file out and still builds)
-        if f != "Keychain.swift" {
-            for bad in ["KeychainSignIn", "/usr/bin/security", "find-generic-password", "SecItem", "import Security"] {
-                check(!s.contains(bad), "\(f): no Keychain outside Keychain.swift (\(bad))")
-            }
+        // the kit never reads the Keychain: an app that does passes its own StoredSignInReader
+        for bad in ["KeychainSignIn", "/usr/bin/security", "find-generic-password", "SecItem", "SecKeychain", "import Security"] {
+            check(!s.contains(bad), "\(f): no Keychain read in the kit (\(bad))")
         }
     }
     let core = repo.appendingPathComponent("Core")
