@@ -14,8 +14,8 @@ vendored copy of cl_kit. `Sources/…` paths below are cl_audit's.
 | `Display.swift` | `ProfileDisplay`: the one "what to show" value per profile, `ProfileDisplay.make(answer, read:, sign:, otherAccount:, inUse:, clash:, note:, splitTo:, ages:, now:)` from the headline's answer and what the caller read. It carries `usage` (each limit as the answer lets it show) or `none` (why: `notRead`, `expired`, `signedOut`, `otherReading`, `split`, `hidden`), `readAt`, `tier` (`fresh`, `lastKnown`, `stale`: grey past `Ages.greyAfter`, else, or when it is below `freshFor`, as soon as last known), `full` (only numbers that act; `full(now:)` drops it once its reset passes, for drawing), `lamp`, `key` (`logIn`, `logInCode(to:)`), `line` (`unconfirmed`, `split`, the caller's `given`), `clash` (the other profile's id and name), `split`, `sign`, `otherAccount`; `grey`, `level(_:)`, `needsLogin`. No words: each app says it |
 | `TimeWords.swift` | `TimeWords` (`when`, `back`, `countdown`, with a calendar parameter; always written in the Gregorian calendar, only the time zone is the caller's) and `Level`, the one colour level |
 
-Since 26.11.11 the core holds no sign-in at all: `Login` (the type) is ClaudeAuth's, beside `StoredSignInReader`, and
-its parser (`Login.parse`, a sign-in item's text) is cl_audit's own, the only app that reads a stored item.
+Since 26.11.11 the core holds no sign-in at all: a stored sign-in is ClaudeAuth's (Auth/StoredSignIn.swift), and
+reading a stored item's text is cl_audit's own.
 
 Since 26.11.10 the core holds only what both apps use. What only one of them used moved into that app:
 - **To cl_audit:** the reader (`ReaderMachine`, and `ReadingRules`, `UsageAnswer`, `FetchState`, `SignInRead`), its status

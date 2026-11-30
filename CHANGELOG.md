@@ -17,23 +17,28 @@ ProfileCore to ClaudeAuth (a file that names it imports ClaudeAuth).
     and `tengu_nifty_lemur` isn't on, and the chosen object's own stamp (`…At`, ms) is under 24 h old, at most 5 min
     ahead and newer than the last sign-in the app passes (`notBefore`). `flags(inJSON:)`, `flags(record:)`,
     `on(_:now:notBefore:)` and `offered(_:now:notBefore:)` are pure and take the clock. `Gate` is the same, with the
-    record read again only when the opened file's mtime, size or inode (fstat) changes: one per app. The last sign-in is
+    record read again only when the opened file's mtime, size or inode (fstat) changes, a failed read never kept: one
+    per app, which keys its last sign-in by `AuthFolder.recordPath`. The last sign-in is
     the app's own state, passed in as `notBefore` on each look; the kit keeps none, and judges the age at each look.
-  - The threshold, one for both apps: `wanted(week:heldBack:)` and `wanted(_ display:)`. A reset is wanted when the
-    week is at 95% or more (`threshold`), or the week (or a window not said) holds the account back. Never for a full
-    5-hour limit with room in the week.
+  - The threshold, one for both apps: `wanted(week:heldBack:)` and `wanted(_ display:, now:)`. A reset is wanted when
+    the week reads 95% or more (`threshold`, compared rounded as the week shows: 94.5 is, 94.4 isn't), or the week (or a
+    window not said) holds the account back. Never for a full 5-hour limit with room in the week. From a display value,
+    never without numbers to show, signed out or with a sign-in to fix, and the week as it stands at `now`.
   - The command: `command` (`/limit-reset weekly`, never a bare `/limit-reset`) and `arguments`.
   - The script: `scriptLines` and `writeScript` (SignInScript.write: owner only, never through a link). It runs from
-    home, unsets the provider variables, sets CLAUDE_CONFIG_DIR and checks the folder again (or unsets it for
-    ~/.claude), runs `claude "/limit-reset weekly"`, then makes the end mark the app watches. `removesItself` and a
-    `title` line are optional; the app keeps its own way of opening Terminal, its menu item and key.
+    home, unsets the provider variables, sets CLAUDE_CONFIG_DIR as `folder.path` is (the Keychain name is made from it)
+    and checks the folder again, its trailing slashes taken off first so a link spelled `link/` is still a link (or unsets
+    it for ~/.claude), runs `claude "/limit-reset weekly"`, then makes the end mark the app watches (none with the
+    folder gone; the app clears a stale mark and stops waiting after a while). Every value is quoted. `removesItself`
+    and a `title` line are optional; the app keeps its own way of opening Terminal, its menu item and key.
 - **Login.** The type stays as the seam `StoredSignInReader` and `Authenticator.readSignIn` return, now in
   Auth/StoredSignIn.swift. Its parser (`Login.parse` and its hex decode) moves to cl_audit, the only app that reads a
   stored item: copy it from v26.11.10 Core/Login.swift as an extension. Core/Login.swift is gone.
 - **Checks.** auth: the week reset (the gate on every case of both apps' suites, from bytes and from records: a FIFO,
-  a link, a folder in the record's place, the shared gate seeing a change; the threshold at 94/95/100, a 5-hour-only
-  full, held back by the week; the script's lines, and the script run with zsh and a stand-in claude, a folder gone,
-  never through a link). core: `Login.parse`'s checks leave with it (to cl_audit).
+  a link, a folder in the record's place, the shared gate seeing a change; the threshold at 94/94.4/94.5/94.99/95/100,
+  a 5-hour-only full, held back by the week, no numbers, signed out, a passed reset; the script's lines, and the script
+  run with zsh and a stand-in claude: a folder gone, a link with and without a trailing slash, a hostile folder, title,
+  shown name and mark path arriving byte for byte with nothing run, never through a link). core: `Login.parse`'s checks leave with it (to cl_audit).
 
 ## 26.11.10
 
