@@ -24,8 +24,9 @@ public struct MenuAccountRow: Equatable {
     public var address: String
     /// The account in use: the tick in the margin, and "selected" to VoiceOver.
     public var inUse: Bool
-    /// A line of the app's own words under the address ("Signed out", "Last used yesterday"); nil: none. The app's words, never an address: one that names an address anyway is drawn and spoken as "hidden
-    /// address" while addresses are hidden (so are the prefix, the tag and the hint).
+    /// A line of the app's own words under the address ("Signed out", "Last used yesterday"); nil: none. The app's
+    /// words, never an address: one that names an address anyway is drawn and spoken as "hidden address" while addresses
+    /// are hidden (so are the prefix, the tag and the hint).
     public var note: String?
     /// The app's words right after the address, in the same line (" · standby"), or "".
     public var tag: String
