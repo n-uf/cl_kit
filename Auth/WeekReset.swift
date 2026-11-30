@@ -55,10 +55,34 @@ public enum WeekReset {
         return f
     }
 
-    /// The features in a record file: the kit's bounded read (a regular file only, never blocking on a FIFO or a device, at
-    /// most `RecordFile.max`). nil: no such file, not a plain file, too large, or not a JSON object.
+    /// The features in a record file, read as cl_quick's gate reads it: a link on the way resolved first (a dotfiles set-up
+    /// may have one), then opened without blocking and without following a link at its end, a regular file only, at most
+    /// `RecordFile.max`. nil: no such file, not a plain file, too large, or not a JSON object.
     public static func flags(record path: String) -> Flags? {
-        RecordFile.read(path, max: RecordFile.max).flatMap(flags(inJSON:))
+        guard let opened = openRecord(path), let data = readRecord(opened.handle) else { return nil }
+        return flags(inJSON: data)
+    }
+
+    /// An opened record's own stamp (from fstat on what was opened): its modification time, size and file.
+    struct FileStamp: Equatable { var sec: Int, nsec: Int, size: Int64, ino: UInt64 }
+
+    /// The record opened: O_RDONLY | O_NONBLOCK | O_NOFOLLOW on the path with its links resolved, fstat a regular file no
+    /// larger than `RecordFile.max`. nil otherwise.
+    static func openRecord(_ path: String) -> (handle: FileHandle, stamp: FileStamp)? {
+        let real = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        let fd = open(real, O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+        guard fd >= 0 else { return nil }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var st = stat()
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_size <= off_t(RecordFile.max) else { return nil }
+        return (handle, FileStamp(sec: Int(st.st_mtimespec.tv_sec), nsec: Int(st.st_mtimespec.tv_nsec), size: Int64(st.st_size),
+                                  ino: UInt64(st.st_ino)))
+    }
+
+    /// What was opened, at most `RecordFile.max` (one that grew past it as it was read: nil).
+    static func readRecord(_ handle: FileHandle) -> Data? {
+        guard let data = try? handle.read(upToCount: RecordFile.max + 1), data.count <= RecordFile.max else { return nil }
+        return data
     }
 
     /// Offered: `tengu_cedar_ember` on, `tengu_nifty_lemur` not (with it, `/limit-reset` may use a 5-hour reset without
@@ -77,23 +101,27 @@ public enum WeekReset {
         flags(record: folder.recordPath).map { on($0, now: now, notBefore: notBefore) } ?? false
     }
 
-    /// The gate with the record read again only when it changed (its modification time, size and file, a link at its end
-    /// followed): one per app, shared by its menus and keys.
+    /// The gate with the record read again only when it changed (the opened file's own modification time, size and inode,
+    /// by fstat): one per app, shared by its menus and keys. It keeps only what it read; the last sign-in is the app's
+    /// (`notBefore`, passed in on each look), and the age is judged on each look, never kept.
     public final class Gate: @unchecked Sendable {
         private let lock = NSLock()
-        private var kept: [String: (stamp: RecordStamp, flags: Flags?)] = [:]
+        private var kept: [String: (stamp: FileStamp, flags: Flags?)] = [:]
 
         public init() {}
 
         /// The folder's flags now: nil when its record says nothing (see `flags(record:)`).
         public func flags(_ folder: AuthFolder) -> Flags? {
             let path = folder.recordPath
-            let stamp = RecordStamp.of(URL(fileURLWithPath: path).resolvingSymlinksInPath().path)
+            guard let opened = WeekReset.openRecord(path) else {
+                lock.lock(); kept[path] = nil; lock.unlock()
+                return nil
+            }
             lock.lock()
-            if stamp != .none, let k = kept[path], k.stamp == stamp { lock.unlock(); return k.flags }
+            if let k = kept[path], k.stamp == opened.stamp { lock.unlock(); return k.flags }
             lock.unlock()
-            let f = WeekReset.flags(record: path)
-            lock.lock(); kept[path] = stamp == .none ? nil : (stamp, f); lock.unlock()
+            let f = WeekReset.readRecord(opened.handle).flatMap(WeekReset.flags(inJSON:))
+            lock.lock(); kept[path] = (opened.stamp, f); lock.unlock()
             return f
         }
 
