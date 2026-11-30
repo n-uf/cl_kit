@@ -422,6 +422,11 @@ do {
                           source: .record, path: "r4")!])
     check(odd.organizationNames[uuid(254)] == "Later Name" && odd.organizationTypes[uuid(254)] == "claude_max",
           "...and once each is known, a later record changes neither")
+    let nameFirst = FoundAccounts([FoundAccount(accountID: zed, organizationID: uuid(253), organizationName: "First Name", source: .record, path: "s1")!,
+                                   FoundAccount(accountID: zed, organizationID: uuid(253), organizationName: "Other Name", organizationType: "team",
+                                                source: .record, path: "s2")!])
+    check(nameFirst.organizationNames[uuid(253)] == "First Name" && nameFirst.organizationTypes[uuid(253)] == "team",
+          "the other way round: a name without a type lets a later type in, and keeps its name")
     check(FoundAccount(accountID: "", source: .record, path: "x") == nil
           && FoundAccount(accountID: uuid(206).uppercased(), organizationID: "", source: .record, path: "x")?.organizationID == nil,
           "a sighting needs an account id; an empty organisation is none; ids in their normal form")
