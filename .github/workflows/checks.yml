@@ -1,7 +1,7 @@
 name: Checks
 
-# Builds cl_kit's modules (with and without Auth/Keychain.swift) and runs every suite, on each push to main and each pull
-# request. No secrets are used; the suites read no Keychain and no real Claude Code folder.
+# Builds cl_kit's modules and runs every suite, on each push to main and each pull request. No secrets are used; the
+# suites read no Keychain and no real Claude Code folder.
 on:
   push:
     branches: [main]
@@ -33,11 +33,8 @@ jobs:
           xcodebuild -version
           swiftc --version
 
-      - name: Build (with the Keychain)
+      - name: Build
         run: scripts/build.sh
-
-      - name: Build (without the Keychain)
-        run: OUT=build/no-keychain scripts/build.sh --no-keychain
 
       # one run builds the modules once (testing on) and runs every suite; a red suite is named at the end
       - name: Checks/run.sh all
