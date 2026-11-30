@@ -3,28 +3,26 @@
 #
 #   ProfileCore  Core/*.swift   Foundation only; imports nothing of ours. Built as an app extension may use it (a widget links it)
 #   Runs         Run/*.swift    Foundation only; the one runner, the cleaned environment, the process table
-#   ClaudeAuth   Auth/*.swift   imports ProfileCore and Runs: one folder's Claude Code sign-in, ClaudeSignIn.
-#                               Auth/Keychain.swift is optional: an app that never reads the Keychain builds without it
-#                               (no-keychain), and without Auth/DiscoveryApp.swift too (the sources that read sessions
-#                               and chats: an incognito app ships no chat reader)
+#   ClaudeAuth   Auth/*.swift   imports ProfileCore and Runs: one folder's Claude Code sign-in, ClaudeSignIn. It never
+#                               reads the Keychain (an app that does passes its own StoredSignInReader)
 #
 # and on its own, apart from the layers (it imports none of them, and they never import it):
 #
 #   AddressPrivacy  Privacy/*.swift  Foundation, AppKit, CoreImage, Combine, SwiftUI: an account address hidden on screen
 #
-# and on top of ProfileCore and AddressPrivacy (it imports those two only; nothing of ours imports it):
+# and on top of AddressPrivacy (it imports that one only; nothing of ours imports it):
 #
-#   MenuRows     MenuRows/*.swift   Foundation, AppKit: one account row of a menu, its usage line from ProfileCore's display
+#   MenuRows     MenuRows/*.swift   Foundation, AppKit: one account row of a menu
 #
-#   kit_build OUT keychain|no-keychain [swiftc flags...]   builds the three into OUT (-O, -Onone, -enable-testing are the caller's)
+#   kit_build OUT [swiftc flags...]                        builds the three into OUT (-O, -Onone, -enable-testing are the caller's)
 #   kit_link OUT                                           prints the flags that link them, one per line
 #   kit_build_privacy OUT [swiftc flags...]                builds AddressPrivacy into OUT
 #   kit_privacy_link OUT                                   prints the flags that link it (with its frameworks), one per line
-#   kit_build_menurows OUT [swiftc flags...]               builds MenuRows into OUT, which must already hold ProfileCore and
-#                                                          AddressPrivacy (kit_build, kit_build_privacy into the same OUT)
+#   kit_build_menurows OUT [swiftc flags...]               builds MenuRows into OUT, which must already hold AddressPrivacy
+#                                                          (kit_build_privacy into the same OUT)
 #   kit_menurows_link OUT                                  prints the flags that link it, one per line: put them BEFORE
-#                                                          kit_privacy_link's and ProfileCore's (a static library comes
-#                                                          before the ones it needs)
+#                                                          kit_privacy_link's (a static library comes before the ones it
+#                                                          needs)
 #   kit_sources Core|Run|Auth|Privacy|MenuRows [left-out names...]  prints a module's source files, one per line
 #
 # Every module: Swift 5 language mode, macOS 13, arm64. Needs $kit_root only if this file isn't in <kit>/scripts/.
@@ -44,18 +42,13 @@ kit_sources() {
 }
 
 kit_build() {
-  local out="$1" keychain="$2"; shift 2
-  case "$keychain" in keychain|no-keychain) ;; *) echo "kit_build: say keychain or no-keychain, not '$keychain'" >&2; return 64 ;; esac
+  local out="$1"; shift
+  case "${1:-}" in keychain|no-keychain) echo "kit_build: the keychain word is gone (26.11.10): kit_build OUT [swiftc flags...]" >&2; return 64 ;; esac
   local common=(-swift-version 5 -parse-as-library -target "$kit_target" "$@")
   local core=() runs=() auth=() f
   while IFS= read -r f; do core+=("$f"); done < <(kit_sources Core)
   while IFS= read -r f; do runs+=("$f"); done < <(kit_sources Run)
-  if [ "$keychain" = keychain ]; then
-    while IFS= read -r f; do auth+=("$f"); done < <(kit_sources Auth)
-  else
-    # an app that never reads the Keychain (cl_quick, incognito) also ships no session or chat reader
-    while IFS= read -r f; do auth+=("$f"); done < <(kit_sources Auth Keychain.swift DiscoveryApp.swift)
-  fi
+  while IFS= read -r f; do auth+=("$f"); done < <(kit_sources Auth)
   mkdir -p "$out"
   rm -f "$out"/libProfileCore.a "$out"/libRuns.a "$out"/libClaudeAuth.a
   swiftc "${common[@]}" -module-name ProfileCore -application-extension \
@@ -86,7 +79,6 @@ kit_privacy_link() {
 kit_build_menurows() {
   local out="$1"; shift
   local srcs=() f
-  [ -f "$out/ProfileCore.swiftmodule" ] || [ -d "$out/ProfileCore.swiftmodule" ] || { echo "kit_build_menurows: no ProfileCore in $out (kit_build first)" >&2; return 1; }
   [ -f "$out/AddressPrivacy.swiftmodule" ] || [ -d "$out/AddressPrivacy.swiftmodule" ] || { echo "kit_build_menurows: no AddressPrivacy in $out (kit_build_privacy first)" >&2; return 1; }
   while IFS= read -r f; do srcs+=("$f"); done < <(kit_sources MenuRows)
   rm -f "$out"/libMenuRows.a
