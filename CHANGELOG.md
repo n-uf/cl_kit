@@ -3,15 +3,35 @@
 All notable changes to cl_kit are listed here, newest first. Calendar versions, `YY.M.R`, tagged `vYY.M.R` (see README ▸
 Versions and release).
 
-## Unreleased
+## 26.11.10
 
-Planned for 26.11.10 (backlog; not built yet):
+Limit resets, pure and headless in ProfileCore, and the discovery backlog item (#20). No source breaks: new API only;
+one behaviour change in `FoundAccounts` (below).
 
-- **FoundAccounts: an organisation's name and type, each from its own first record.** Today both come from the first
-  record that names either, so a record with a type (team, enterprise) and no name keeps a later record's name out, and
-  an app's label for that organisation shows no name. Take the name from the first record that has a name, and the type
-  from the first that has a type, independently. Seen while cl_audit adopted the discovery sources (its stage 9); a seat is
-  keyed by the organisation's id, so only a label is affected.
+- **LimitResets (Core/LimitResets.swift).** The limit-reset grants a usage reply can carry (`cedar_ember.grants[]`, asked
+  with `LimitResetClaim.usageQuery`, `cedar_ember=1&skip_spend=1`): `LimitResets.decode(_:)` (nil past 1 MB or for a
+  reply that isn't a JSON object) and `of(_:)` for a reply already parsed. Tolerant of any shape: a field missing or of
+  another type is nil, a grant that isn't an object is skipped; at most 64 grants, texts cut at 200, 16 clears per
+  grant. Each `Grant` keeps `id` (`id` or `grant_id`), `label`, `resetsLeft`, `kind` (`session`, `weekly`, `full`,
+  `other`, `unknown`), `clears`, `endsAt`, `usableNow` and `unavailableReason`. Derived: `isWeek` (weekly, full, or it
+  clears seven_day), `isSession`, `isOther` (a model's own limit), `usable`; and over the reply `weekGrants`,
+  `sessionGrants`, `otherGrants` kept apart, `weekLeft` (the resets left over the usable week grants), `weekToClaim` and
+  `cooldown` (a week grant not usable now, with its reason and end, while none can be claimed).
+- **LimitResetClaim.** `request(organization:grant:requestID:)` builds the claim: POST
+  `/api/organizations/<org>/reset_rate_limits` on the API's host, Content-Type and Accept JSON and the usage reply's
+  beta header, body `{"grant_id","program":"cedar_ember","request_id"}` with a fresh lower-case UUID per call; nil for
+  an empty organisation, one that isn't a plain id (it goes in the path) or a grant with no id. It never sets
+  Authorization or a User-Agent: the app adds its own and sends it. `answer(status:body:)` reads the answer: `ok` (2xx,
+  unless the body says it failed), `refused(reason)` (the body's `error.message`, `error`, `message`, `detail` or
+  `reason`, else "HTTP <status>"), `unknown` (no answer, or a status that says neither). The kit sends nothing, reads
+  no token and no Keychain.
+- **FoundAccounts: an organisation's name and type, each from its own first record** (#20's backlog). Before, both came
+  from the first record that named either, so a record with a type and no name kept a later record's name out. Now the
+  name comes from the first record that has a name and the type from the first that has a type, so an app's label for
+  that organisation gains its name. Seats are keyed by the organisation's id: only a label changes.
+- **Checks.** core: limit resets (none; a weekly grant with 2 left; a full grant; clears seven_day; a cooldown with a
+  reason; a session-only and a model-only grant; garbage and missing fields; the caps; the claim's URL, headers and body,
+  a fresh request_id per call, and its answer). auth: the name after a type-only record, neither changed once known.
 
 ## 26.11.9
 
