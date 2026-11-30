@@ -308,15 +308,15 @@ do {
     // a cooldown with its reason and end
     let cool = resets(#"{"id":"g-4","type":"weekly","resets_left":1,"usable_now":false,"unavailable_reason":"used_recently","ends_at":1798675200}"#)
     check(cool?.weekLeft == 0 && cool?.weekToClaim == nil
-          && cool?.cooldown == LimitResets.Cooldown(grant: cool!.grants[0], reason: "used_recently", until: Date(timeIntervalSince1970: 1798675200)),
+          && cool?.cooldown == LimitResets.Cooldown(grant: cool!.grants[0], reason: "used_recently", grantEnds: Date(timeIntervalSince1970: 1798675200)),
           "a week grant not usable now: no week resets left, a cooldown with its reason and end (epoch seconds read)")
     let coolAndOk = resets(#"{"id":"g-4","type":"weekly","usable_now":false},{"id":"g-5","type":"weekly","resets_left":1,"usable_now":true}"#)
     check(coolAndOk?.cooldown == nil && coolAndOk?.weekToClaim?.id == "g-5" && coolAndOk?.weekLeft == 1,
           "...but no cooldown while another week grant can be claimed")
     // several usable week grants: the soonest end first, then the most left, then the reply's order
     let several = resets(#"{"id":"late","type":"weekly","resets_left":9,"usable_now":true,"ends_at":"2027-02-01T00:00:00Z"},{"id":"no-end","type":"full","resets_left":9,"usable_now":true},{"id":"soon-1","type":"weekly","resets_left":1,"usable_now":true,"ends_at":"2027-01-01T00:00:00Z"},{"id":"soon-3","type":"weekly","resets_left":3,"usable_now":true,"ends_at":"2027-01-01T00:00:00Z"},{"id":"soon-3b","type":"weekly","resets_left":3,"usable_now":true,"ends_at":"2027-01-01T00:00:00Z"},{"type":"weekly","resets_left":5,"usable_now":true,"ends_at":"2026-12-01T00:00:00Z"}"#)
-    check(several?.weekToClaim?.id == "soon-3" && several?.weekLeft == 30,
-          "several week grants: the one ending soonest, then the most left, then the reply's order (one with no id never picked)")
+    check(several?.weekToClaim?.id == "soon-3" && several?.weekLeft == 25,
+          "several week grants: the one ending soonest, then the most left, then the reply's order (one with no id never picked nor counted)")
     let noEnds = resets(#"{"id":"a","type":"weekly","resets_left":1,"usable_now":true},{"id":"b","type":"weekly","resets_left":2,"usable_now":true},{"id":"c","type":"weekly","usable_now":true}"#)
     let oneEnd = resets(#"{"id":"a","type":"weekly","resets_left":5,"usable_now":true},{"id":"b","type":"weekly","resets_left":1,"usable_now":true,"ends_at":"2027-03-01T00:00:00Z"}"#)
     check(noEnds?.weekToClaim?.id == "b" && oneEnd?.weekToClaim?.id == "b",
@@ -336,7 +336,7 @@ do {
     check(odd?.grants.count == 3 && odd?.grants[0] == LimitResets.Grant() && odd?.grants[1] == LimitResets.Grant()
           && odd?.grants[2].id == "42" && odd?.grants[2].resetsLeft == nil && odd?.grants[2].usableNow == nil && odd?.weekLeft == 0,
           "garbage: non-objects skipped; wrong types read as missing (a true id, a number for usable_now, a negative count)")
-    check(LimitResets.decode(Data(#"{"cedar_ember":"off"}"#.utf8)) == LimitResets() && LimitResets.decode(Data(#"{"grants":[{"id":"t","type":"weekly","usable_now":true}]}"#.utf8))?.weekToClaim?.id == "t",
+    check(LimitResets.decode(Data(#"{"cedar_ember":"off"}"#.utf8)) == LimitResets() && LimitResets.decode(Data(#"{"grants":[{"id":"t","type":"weekly","resets_left":1,"usable_now":true}]}"#.utf8))?.weekToClaim?.id == "t",
           "a cedar_ember that isn't an object: no grants; grants at the top level read too")
     let many = (0..<100).map { #"{"id":"g\#($0)"}"# }.joined(separator: ",")
     check(resets(many)?.grants.count == LimitResets.grantsMax
@@ -344,6 +344,49 @@ do {
           "bounded: at most 64 grants, texts cut at 200")
     check(LimitResets.of(["cedar_ember": ["grants": [["id": "p", "type": "full", "resets_left": 1, "usable_now": true]]]]).weekLeft == 1,
           "of(_:): from a reply already parsed")
+    // one count rule: a count not said, 0, or negative is 0; a grant with no id is never counted nor claimed
+    for (fixture, what) in [(#"{"id":"n","type":"weekly","usable_now":true}"#, "no count"), (#"{"id":"n","type":"weekly","resets_left":0,"usable_now":true}"#, "0 left"),
+                            (#"{"id":"n","type":"weekly","resets_left":-2,"usable_now":true}"#, "a negative count"),
+                            (#"{"type":"weekly","resets_left":2,"usable_now":true}"#, "no id")] {
+        let x = resets(fixture)
+        check(x?.weekLeft == 0 && x?.weekToClaim == nil && x?.cooldown == nil && x?.grants.first?.claimable == false,
+              "one count rule: \(what): nothing left to claim, no cooldown")
+    }
+    check(resets(#"{"type":"weekly","resets_left":2,"usable_now":true}"#)?.grants.first?.usable == true,
+          "...a grant with no id is usable but not claimable")
+    // the cooldown: the soonest of the waiting grants; one used up isn't waiting; usable_now not said is neither
+    let cools = resets(#"{"id":"w-late","type":"weekly","resets_left":1,"usable_now":false,"unavailable_reason":"later","ends_at":"2027-02-01T00:00:00Z"},{"id":"w-soon","type":"weekly","resets_left":1,"usable_now":false,"unavailable_reason":"sooner","ends_at":"2027-01-01T00:00:00Z"}"#)
+    check(cools?.cooldown?.grant.id == "w-soon" && cools?.cooldown?.reason == "sooner"
+          && cools?.cooldown?.grantEnds == UsageParser.date("2027-01-01T00:00:00Z"),
+          "several waiting grants: the cooldown is the one ending soonest, with the grant's end")
+    check(resets(#"{"id":"used","type":"weekly","resets_left":0,"usable_now":false,"unavailable_reason":"used"}"#)?.cooldown == nil
+          && resets(#"{"id":"quiet","type":"weekly","resets_left":2}"#)?.cooldown == nil
+          && resets(#"{"id":"quiet","type":"weekly","resets_left":2}"#)?.weekToClaim == nil,
+          "a grant used up isn't a cooldown; one whose usable_now isn't said is neither claimable nor waiting")
+    // ids: never cut; whole numbers only
+    let id200 = String(repeating: "i", count: LimitResets.textMax), id201 = id200 + "i"
+    check(resets(#"{"id":"\#(id200)"}"#)?.grants.first?.id == id200 && resets(#"{"id":"\#(id201)"}"#)?.grants.first?.id == nil
+          && resets(#"{"id":"  g-7 \n"}"#)?.grants.first?.id == "g-7",
+          "an id up to 200 kept, a longer one none (never cut, it is sent back); trimmed")
+    check(resets(#"{"id":1.5},{"id":-1},{"id":42},{"grant_id":7}"#)?.grants.map(\.id) == [nil, nil, "42", "7"],
+          "a number id only a whole one from 0")
+    // the caps come first: junk can't hide grants or clears; the clears cap; the reply cap at its edge
+    let junk = Array(repeating: "0", count: 100).joined(separator: ",")
+    check(resets(junk + #",{"id":"after-junk"}"#)?.grants.map(\.id) == ["after-junk"]
+          && resets(#"{"clears":[1,2,3,null,"SEVEN_DAY"]}"#)?.grants.first?.clears == ["seven_day"],
+          "entries that aren't objects (or texts) don't count against the caps")
+    let twenty = (0..<20).map { #""c\#($0)""# }.joined(separator: ",")
+    check(resets(#"{"clears":[\#(twenty)]}"#)?.grants.first?.clears.count == LimitResets.clearsMax, "at most 16 clears per grant")
+    let head = #"{"grants":[{"id":"edge","type":"weekly","resets_left":1,"usable_now":true}],"pad":""#
+    let atCap = Data((head + String(repeating: "x", count: LimitResets.replyMax - head.utf8.count - 2) + #""}"#).utf8)
+    let overCap = Data((head + String(repeating: "x", count: LimitResets.replyMax - head.utf8.count - 1) + #""}"#).utf8)
+    check(atCap.count == LimitResets.replyMax && LimitResets.decode(atCap)?.weekToClaim?.id == "edge"
+          && overCap.count == LimitResets.replyMax + 1 && LimitResets.decode(overCap) == nil,
+          "a reply of exactly 1 MB read, one byte more no answer")
+    // texts: white space and control characters made one space; clears in any case; a true ends_at is no date
+    let cased = resets(#"{"id":"c","label":" Week\n\treset \u0007 now ","clears":["Seven_Day"],"type":"x","resets_left":1,"usable_now":true,"ends_at":true}"#)?.grants.first
+    check(cased?.label == "Week reset now" && cased?.clears == ["seven_day"] && cased?.isWeek == true && cased?.endsAt == nil,
+          "texts cleaned the same way everywhere; clears matched in any case; ends_at true is no date (not 1970)")
     // the claim: its request (URL, method, headers, body) and a fresh request_id each time
     let claimable = LimitResets.Grant(id: "g-1", kind: .weekly)
     let fixed = UUID(uuidString: "00000000-0000-4000-8000-000000000001")!
@@ -364,16 +407,30 @@ do {
           "no claim without an organisation, with one that isn't a plain id, or for a grant with no id")
     check(LimitResetClaim.usageQuery == "cedar_ember=1&skip_spend=1", "the usage reply's query for the grants")
     // its answer, whatever its shape
-    check(LimitResetClaim.answer(status: 200, body: Data("{}".utf8)) == .ok && LimitResetClaim.answer(status: 204, body: nil) == .ok
-          && LimitResetClaim.answer(status: 200, body: Data("garbage".utf8)) == .ok,
-          "2xx: taken (any body that doesn't say otherwise)")
-    check(LimitResetClaim.answer(status: 200, body: Data(#"{"success":false,"reason":"cooldown"}"#.utf8)) == .refused("cooldown")
-          && LimitResetClaim.answer(status: 429, body: Data(#"{"error":{"type":"rate_limit","message":"Try again later"}}"#.utf8)) == .refused("Try again later")
-          && LimitResetClaim.answer(status: 400, body: Data(#"{"detail":"no grant"}"#.utf8)) == .refused("no grant")
-          && LimitResetClaim.answer(status: 500, body: nil) == .refused("HTTP 500"),
-          "refused: the reason as the answer gives it, else the status")
-    check(LimitResetClaim.answer(status: nil, body: nil) == .unknown && LimitResetClaim.answer(status: 302, body: nil) == .unknown,
+    func answer(_ status: Int?, _ body: String?) -> LimitResetClaim.Outcome { LimitResetClaim.answer(status: status, body: body.map { Data($0.utf8) }) }
+    check(answer(200, "{}") == .ok && answer(204, nil) == .ok && answer(204, "<html>") == .ok && answer(200, nil) == .ok
+          && answer(200, "") == .ok && answer(200, " \n") == .ok && answer(201, #"{"success":true}"#) == .ok,
+          "2xx: taken with no body, 204, or a JSON object that doesn't say it failed")
+    check(answer(200, #"{"success":true,"error":null}"#) == .ok && answer(200, #"{"error":"  "}"#) == .ok && answer(200, #"{"error":false}"#) == .ok
+          && answer(200, #"{"error":{}}"#) == .ok,
+          "...a null, empty or false error says nothing (never refused after a reset was spent)")
+    check(answer(200, "<html><body>Sign in</body></html>") == .unknown && answer(200, "[1]") == .unknown && answer(200, "garbage") == .unknown
+          && answer(200, #"{"pad":""# + String(repeating: "x", count: LimitResets.replyMax) + #""}"#) == .unknown,
+          "a 2xx whose body isn't a JSON object, or is over the cap: not known (a page in between isn't a success)")
+    check(answer(200, #"{"success":false,"reason":"cooldown"}"#) == .refused("cooldown") && answer(200, #"{"error":"not eligible"}"#) == .refused("not eligible")
+          && answer(200, #"{"error":{"type":"invalid"}}"#) == .unknown && answer(200, #"{"ok":false}"#) == .unknown,
+          "a 2xx that says it failed: refused with its reason, not known without one (never \"HTTP 200\")")
+    check(answer(429, #"{"error":{"type":"rate_limit","message":"Try again later"}}"#) == .refused("Try again later")
+          && answer(400, #"{"detail":"no grant"}"#) == .refused("no grant") && answer(404, nil) == .refused("HTTP 404")
+          && answer(403, "<html>") == .refused("HTTP 403"),
+          "a 4xx: refused, the reason as the answer gives it, else the status")
+    check(answer(408, nil) == .unknown && answer(500, nil) == .unknown && answer(503, #"{"error":{"message":"overloaded"}}"#) == .unknown,
+          "408 and 5xx: not known (the server may have taken it; send the same request again)")
+    check(answer(nil, nil) == .unknown && answer(302, nil) == .unknown && answer(101, nil) == .unknown,
           "no answer, or a status that says neither: not known")
+    check(answer(400, #"{"error":{"message":"Try\n\tagain \u0007  later "}}"#) == .refused("Try again later")
+          && answer(400, #"{"message":""# + String(repeating: "m", count: 500) + #""}"#) == .refused(String(repeating: "m", count: LimitResets.textMax)),
+          "the reason: white space and control characters made one space, at most 200")
 }
 
 // ============ 4. times in words (a fixed calendar), and the level ============
