@@ -74,7 +74,7 @@ public struct FoundAccount: Equatable {
 
 /// The sightings put together, first seen first (the order the caller read its sources in), as cl_audit's account list
 /// put its records together: each account's address and plan (as written, a record whose account id isn't UUID-shaped
-/// included), each organisation's name and type (both from the first record that names either), every seat in order (both
+/// included), each organisation's name and type (each from the first record that has it), every seat in order (both
 /// ids UUID-shaped), when each seat was last used, and the ids a transcript names alone.
 public struct FoundAccounts: Equatable {
     public var emails: [String: String] = [:]                 // account id → address
@@ -99,11 +99,11 @@ public struct FoundAccounts: Equatable {
             if !accounts.contains(a) { accounts.append(a) }
             if emails[a] == nil, let e = f.email, !e.isEmpty { emails[a] = e }
             if plans[a] == nil, let p = f.plan, !p.isEmpty { plans[a] = p }
-            // the organisation's name and type, both from one record: the first that names either
-            if let g = f.organizationID, organizationNames[g] == nil, organizationTypes[g] == nil,
-               f.organizationName?.isEmpty == false || f.organizationType?.isEmpty == false {
-                if let n = f.organizationName, !n.isEmpty { organizationNames[g] = n }
-                if let t = f.organizationType, !t.isEmpty { organizationTypes[g] = t }
+            // the organisation's name and type, each from its own first record: a record with a type and no name leaves the
+            // name to the next record that has one (an app's label needs it)
+            if let g = f.organizationID {
+                if organizationNames[g] == nil, let n = f.organizationName, !n.isEmpty { organizationNames[g] = n }
+                if organizationTypes[g] == nil, let t = f.organizationType, !t.isEmpty { organizationTypes[g] = t }
             }
             if let s = f.seat {
                 if !seats.contains(s) { seats.append(s) }
