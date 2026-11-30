@@ -305,14 +305,29 @@ do {
     let full = resets(#"{"grant_id":"g-2","type":"full","resets_left":1,"usable_now":true},{"id":"g-3","type":"bonus","clears":["seven_day","five_hour"],"resets_left":3,"usable_now":true}"#)
     check(full?.grants.map(\.kind) == [.full, .other("bonus")] && full?.grants.allSatisfy(\.isWeek) == true && full?.weekLeft == 4
           && full?.grants.first?.id == "g-2", "a full grant, and one that clears seven_day: week grants (4 left); grant_id read as the id")
-    // a cooldown with its reason and end
-    let cool = resets(#"{"id":"g-4","type":"weekly","resets_left":1,"usable_now":false,"unavailable_reason":"used_recently","ends_at":1798675200}"#)
-    check(cool?.weekLeft == 0 && cool?.weekToClaim == nil
-          && cool?.cooldown == LimitResets.Cooldown(grant: cool!.grants[0], reason: "used_recently", grantEnds: Date(timeIntervalSince1970: 1798675200)),
-          "a week grant not usable now: no week resets left, a cooldown with its reason and end (epoch seconds read)")
-    let coolAndOk = resets(#"{"id":"g-4","type":"weekly","usable_now":false},{"id":"g-5","type":"weekly","resets_left":1,"usable_now":true}"#)
-    check(coolAndOk?.cooldown == nil && coolAndOk?.weekToClaim?.id == "g-5" && coolAndOk?.weekLeft == 1,
-          "...but no cooldown while another week grant can be claimed")
+    // the program's own fields (the shape the probe saw, sample values), and the cooldown from cooldown_until
+    func program(_ fields: String, _ grants: String = "") -> LimitResets? {
+        LimitResets.decode(Data((#"{"cedar_ember":{"# + fields + #","grants":["# + grants + #"]}}"#).utf8))
+    }
+    let quiet = program(#""at_limit":false,"eligible":true,"ineligible_reason":null,"cooldown_until":null,"exhausted":[],"next_grant_id":null,"weekly_resets_at":null,"event_props":null"#)
+    check(quiet == LimitResets(eligible: true, atLimit: false, exhaustedCount: 0) && quiet?.shows == true && quiet?.cooldown == nil
+          && quiet?.weekLeft == 0, "the probe's shape with no grants: eligible, not at a limit, nothing used up, no cooldown")
+    let full2 = program(#""at_limit":true,"eligible":true,"cooldown_until":1798675200,"exhausted":[{"id":"x"},{"id":"y"}],"next_grant_id":"g-9","weekly_resets_at":"2027-01-04T00:00:00Z""#,
+                        #"{"id":"g-4","type":"weekly","resets_left":1,"usable_now":false,"unavailable_reason":"used_recently","ends_at":"2027-06-01T00:00:00Z"}"#)
+    check(full2?.atLimit == true && full2?.exhaustedCount == 2 && full2?.nextGrantID == "g-9"
+          && full2?.weeklyResetsAt == UsageParser.date("2027-01-04T00:00:00Z") && full2?.weekLeft == 0 && full2?.weekToClaim == nil
+          && full2?.cooldown == LimitResets.Cooldown(until: Date(timeIntervalSince1970: 1798675200), reason: "used_recently"),
+          "a cooldown: until cooldown_until (epoch seconds read; never the grant's own end), with the waiting grant's reason")
+    check(resets(#"{"id":"g-4","type":"weekly","resets_left":1,"usable_now":false,"unavailable_reason":"used_recently","ends_at":1798675200}"#)?.cooldown == nil
+          && program(#""cooldown_until":"2027-01-01T00:00:00Z""#)?.cooldown == LimitResets.Cooldown(until: UsageParser.date("2027-01-01T00:00:00Z")!),
+          "...no cooldown_until, no cooldown (a grant not usable now isn't one); one without a waiting grant has no reason")
+    let closed = program(#""eligible":false,"ineligible_reason":"plan_not_eligible","cooldown_until":1798675200"#,
+                         #"{"id":"g-1","type":"weekly","resets_left":2,"usable_now":true}"#)
+    check(closed?.shows == false && closed?.ineligibleReason == "plan_not_eligible" && closed?.weekLeft == 0 && closed?.weekToClaim == nil
+          && closed?.cooldown == nil && closed?.grants.count == 1,
+          "not eligible: nothing shown (no resets left, none to claim, no cooldown), the grants kept as read")
+    check(program(#""eligible":"yes","at_limit":1,"cooldown_until":true,"exhausted":"none","next_grant_id":2.5,"weekly_resets_at":false"#)
+          == LimitResets(), "the program's fields of another type: none (a true cooldown_until is no date)")
     // several usable week grants: the soonest end first, then the most left, then the reply's order
     let several = resets(#"{"id":"late","type":"weekly","resets_left":9,"usable_now":true,"ends_at":"2027-02-01T00:00:00Z"},{"id":"no-end","type":"full","resets_left":9,"usable_now":true},{"id":"soon-1","type":"weekly","resets_left":1,"usable_now":true,"ends_at":"2027-01-01T00:00:00Z"},{"id":"soon-3","type":"weekly","resets_left":3,"usable_now":true,"ends_at":"2027-01-01T00:00:00Z"},{"id":"soon-3b","type":"weekly","resets_left":3,"usable_now":true,"ends_at":"2027-01-01T00:00:00Z"},{"type":"weekly","resets_left":5,"usable_now":true,"ends_at":"2026-12-01T00:00:00Z"}"#)
     check(several?.weekToClaim?.id == "soon-3" && several?.weekLeft == 25,
@@ -354,15 +369,14 @@ do {
     }
     check(resets(#"{"type":"weekly","resets_left":2,"usable_now":true}"#)?.grants.first?.usable == true,
           "...a grant with no id is usable but not claimable")
-    // the cooldown: the soonest of the waiting grants; one used up isn't waiting; usable_now not said is neither
-    let cools = resets(#"{"id":"w-late","type":"weekly","resets_left":1,"usable_now":false,"unavailable_reason":"later","ends_at":"2027-02-01T00:00:00Z"},{"id":"w-soon","type":"weekly","resets_left":1,"usable_now":false,"unavailable_reason":"sooner","ends_at":"2027-01-01T00:00:00Z"}"#)
-    check(cools?.cooldown?.grant.id == "w-soon" && cools?.cooldown?.reason == "sooner"
-          && cools?.cooldown?.grantEnds == UsageParser.date("2027-01-01T00:00:00Z"),
-          "several waiting grants: the cooldown is the one ending soonest, with the grant's end")
-    check(resets(#"{"id":"used","type":"weekly","resets_left":0,"usable_now":false,"unavailable_reason":"used"}"#)?.cooldown == nil
-          && resets(#"{"id":"quiet","type":"weekly","resets_left":2}"#)?.cooldown == nil
-          && resets(#"{"id":"quiet","type":"weekly","resets_left":2}"#)?.weekToClaim == nil,
-          "a grant used up isn't a cooldown; one whose usable_now isn't said is neither claimable nor waiting")
+    // the cooldown's reason: the soonest waiting grant's; usable_now not said is neither claimable nor waiting
+    let cools = program(#""cooldown_until":"2027-01-01T00:00:00Z""#,
+                        #"{"id":"w-late","type":"weekly","resets_left":1,"usable_now":false,"unavailable_reason":"later","ends_at":"2027-02-01T00:00:00Z"},{"id":"w-soon","type":"weekly","resets_left":1,"usable_now":false,"unavailable_reason":"sooner","ends_at":"2027-01-01T00:00:00Z"},{"id":"w-quiet","type":"weekly","resets_left":1,"usable_now":false,"ends_at":"2026-12-01T00:00:00Z"}"#)
+    check(cools?.cooldown?.reason == "sooner" && cools?.cooldown?.until == UsageParser.date("2027-01-01T00:00:00Z"),
+          "several waiting grants: the reason of the soonest that gives one; until cooldown_until")
+    check(resets(#"{"id":"quiet","type":"weekly","resets_left":2}"#)?.weekToClaim == nil
+          && program(#""cooldown_until":1798675200"#, #"{"id":"quiet","type":"weekly","resets_left":2,"unavailable_reason":"r"}"#)?.cooldown?.reason == nil,
+          "a grant whose usable_now isn't said is neither claimable nor waiting")
     // ids: never cut; whole numbers only
     let id200 = String(repeating: "i", count: LimitResets.textMax), id201 = id200 + "i"
     check(resets(#"{"id":"\#(id200)"}"#)?.grants.first?.id == id200 && resets(#"{"id":"\#(id201)"}"#)?.grants.first?.id == nil
@@ -387,6 +401,8 @@ do {
     let cased = resets(#"{"id":"c","label":" Week\n\treset \u0007 now ","clears":["Seven_Day"],"type":"x","resets_left":1,"usable_now":true,"ends_at":true}"#)?.grants.first
     check(cased?.label == "Week reset now" && cased?.clears == ["seven_day"] && cased?.isWeek == true && cased?.endsAt == nil,
           "texts cleaned the same way everywhere; clears matched in any case; ends_at true is no date (not 1970)")
+    check(resets(#"{"id":"bool-end","type":"weekly","resets_left":1,"usable_now":true,"ends_at":true},{"id":"real-end","type":"weekly","resets_left":1,"usable_now":true,"ends_at":"2027-01-01T00:00:00Z"}"#)?.weekToClaim?.id == "real-end",
+          "...so a grant with ends_at true never sorts first for the claim")
     // the claim: its request (URL, method, headers, body) and a fresh request_id each time
     let claimable = LimitResets.Grant(id: "g-1", kind: .weekly)
     let fixed = UUID(uuidString: "00000000-0000-4000-8000-000000000001")!
