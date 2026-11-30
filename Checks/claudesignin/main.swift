@@ -679,6 +679,20 @@ do {
 /// to start a login shell): removing the script file in that time doesn't keep it from running. The script's path stays in
 /// the shell's command line, as a window's does.
 func slowStart(_ delay: Double) -> String { "exec 9<\"$1\" || exit 1; sleep \(delay); exec /bin/zsh /dev/fd/9 \"$1\"" }
+/// The same, but the script runs only once the check makes `gate` (30 s at most, so a failed check never leaves a shell
+/// behind): what the check looks at before it lets the script run can't be overtaken by the script on a busy Mac.
+func gatedStart(_ gate: String) -> String {
+    "exec 9<\"$1\" || exit 1; i=0; while [ ! -e \(SignInScript.q(gate)) ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done; "
+        + "exec /bin/zsh /dev/fd/9 \"$1\""
+}
+/// A gate file for `gatedStart`, not made yet.
+func gate(_ name: String) -> String {
+    let p = NSHomeDirectory() + "/gate-\(name)"
+    try? fm.removeItem(atPath: p)
+    return p
+}
+/// Lets a gated window's script run.
+func open(gate p: String) { fm.createFile(atPath: p, contents: Data()) }
 /// Waits for a slow-start window's shell to hold the script open (its `sleep` runs): on a busy Mac a stop could otherwise
 /// remove the file first.
 func waitHeld(_ c: Case) {
@@ -691,13 +705,17 @@ do {
     // a profile Terminal writes after the window closed goes)
     prefs.reset()
     let c = Case("late-start", login: ["login": "hang"])
-    c.terminal.shellBody = { slowStart(1) }
+    // the window's script waits for the gate, opened only once the stop has landed and been checked (never a race with a
+    // sleep on a busy Mac)
+    let lateGate = gate("late-start")
+    c.terminal.shellBody = { gatedStart(lateGate) }
     c.start(wanted: wantedID(uuid(1)), lateSweep: 2)
     spin(until: { c.states.contains(.waitingForBrowser) })
     waitHeld(c)
     c.signIn.stop()
     check("late start: stopped before the window's script ran", c.waitEnd() == .stopped && c.shellRunning && !pidAlive(c.loginPid),
           "\(String(describing: c.outcome)) \(c.shellRunning) \(c.loginPid)")
+    open(gate: lateGate)
     check("late start: …the script, once it shows, is ended: its shell ends cleanly (its window closes)", c.shellEnded(12) == 0,
           "\(c.shellRunning) \(String(describing: c.terminal.last.map { $0.isRunning ? nil : $0.terminationStatus }))")
     // (the sign-in sees the shell gone on its own clock, a moment apart from this one's: it removes the pid file then)
@@ -715,7 +733,8 @@ do {
     // it was superseded), and writes nothing of the next one's, which goes on
     prefs.reset()
     let a = Case("late-restart-a", login: ["login": "hang"])
-    a.terminal.shellBody = { slowStart(1) }
+    let restartGate = gate("late-restart-a")
+    a.terminal.shellBody = { gatedStart(restartGate) }
     a.start(wanted: wantedID(uuid(1)), lateSweep: 2)
     spin(until: { a.states.contains(.waitingForBrowser) })
     waitHeld(a)
@@ -724,6 +743,7 @@ do {
     b.start(wanted: wantedID(uuid(2)))
     check("late restart: the first stopped, the next one waits for the browser", a.waitEnd() == .stopped
           && spin(until: { b.states.contains(.waitingForBrowser) || b.outcome != nil }) && b.outcome == nil, "\(String(describing: a.outcome)) \(String(describing: b.outcome))")
+    open(gate: restartGate)
     let bLogin = b.waitLogin()
     check("late restart: …the first one's late script, once it shows, is ended cleanly; its login ran and is gone",
           a.shellEnded(12) == 0 && a.loginPid > 0 && spin(until: { !pidAlive(a.loginPid) }, max: 3),
