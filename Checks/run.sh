@@ -4,26 +4,24 @@
 #
 #   Checks/run.sh [core|runs|auth|claudesignin|nokeychain|addressprivacy|menurows|all] [--no-build]
 #
-#   core          ProfileCore (Core/), compiled against it only: ids, standby, limits, times, levels, parsing, the reader;
-#                 its lint: Foundation only, no app's paths, files, words or global state
+#   core          ProfileCore (Core/), compiled against it only: ids, standby, limits, times, levels, a sign-in item, the
+#                 headline and the display value; its lint: Foundation only, no app's paths, files, words or global state
 #   runs          Runs (Run/), compiled against it only: timeouts, SIGTERM then SIGKILL after the grace, output read while
-#                 running, caps, the environment; its lint: Foundation only, never logs
-#   auth          ClaudeAuth (Auth/), compiled against it, Runs and ProfileCore only, with a fake Keychain tool, claude and
-#                 Terminal: the folder's item names, the one answer, the Keychain read, the watch, sign-in, renew, sign-out;
-#                 its lint: no Keychain outside Auth/Keychain.swift, never logs, never writes the Keychain
+#                 running, caps, the environment, the short ask; its lint: Foundation only, never logs
+#   auth          ClaudeAuth (Auth/), compiled against it, Runs and ProfileCore only, with a fake claude and Terminal: the
+#                 folder's item names, the one answer, the watch, sign-in, renew, sign-out; its lint: no Keychain read,
+#                 never logs
 #   claudesignin  ClaudeSignIn (Auth/ClaudeSignIn.swift) against a stand-in Terminal and a stand-in `claude auth login`
 #                 (Checks/claudesignin/bin), Terminal's preferences in memory. Lints first: no Keychain, no real Terminal
 #                 preferences
-#   nokeychain    ClaudeAuth built without Auth/Keychain.swift and Auth/DiscoveryApp.swift, as an incognito app that never
-#                 reads the Keychain builds it: it compiles, the libraries name no Security API and no `security` tool, and
-#                 hold no session or chat reader
+#   nokeychain    the kit's libraries as every app builds them: they name no Security API and no `security` tool, and hold
+#                 no session or chat reader
 #   addressprivacy  AddressPrivacy (Privacy/) built on its own and its suite against it alone: a hidden address is the fixed
 #                 stand-in or "hidden address", never part of the real one, in every form; the reveal; the setting as a value.
 #                 Its lint first: Apple's frameworks only, no logging, no app named, imported by no layer
-#   menurows      MenuRows (MenuRows/) built on ProfileCore and AddressPrivacy, its suite against the three: the usage line is
-#                 the display value's, a hidden address is nowhere in a row's words or pixels, only the pointer reveals it,
-#                 the tick, the item. Its lint first: ProfileCore, AddressPrivacy, Foundation and AppKit only, no logging,
-#                 no app named, imported by nothing of ours
+#   menurows      MenuRows (MenuRows/) built on AddressPrivacy, its suite against the two: a hidden address is nowhere in a
+#                 row's words or pixels, only the pointer reveals it, the tick, the note, the item. Its lint first:
+#                 AddressPrivacy, Foundation and AppKit only, no logging, no app named, imported by nothing of ours
 #   all           all of them (the default)
 #
 #   --no-build    run the binaries built by the last run
@@ -56,11 +54,11 @@ done
 # swiftc through one lock, so parallel runs (this tree and a vendored copy) take turns
 locked() { /usr/bin/lockf -k "$LOCK" "$@"; }
 
-# the modules with Auth/Keychain.swift, testing on (a suite may `@testable import` them)
+# the modules, testing on (a suite may `@testable import` them)
 MODS="$WORK/modules"
 if [[ $build -eq 1 ]]; then
   rm -rf "$MODS"
-  locked bash -c '. "$1/scripts/modules.sh"; kit_build "$2" keychain -Onone -enable-testing' _ "$kit_root" "$MODS" \
+  locked bash -c '. "$1/scripts/modules.sh"; kit_build "$2" -Onone -enable-testing' _ "$kit_root" "$MODS" \
     || { echo "compile failed: the modules" >&2; exit 1; }
 fi
 [[ -f "$MODS/libClaudeAuth.a" ]] || { echo "no modules at $MODS (run without --no-build)" >&2; exit 1; }
@@ -130,13 +128,7 @@ run_claudesignin() {
 }
 
 run_nokeychain() {
-  local out="$WORK/nokeychain/modules" n=0 bad=0 lib
-  mkdir -p "$WORK/nokeychain"
-  if [[ $build -eq 1 ]]; then
-    rm -rf "$out"
-    locked bash -c '. "$1/scripts/modules.sh"; kit_build "$2" no-keychain -O' _ "$kit_root" "$out" \
-      || { echo "FAIL nokeychain: ClaudeAuth doesn't build without Auth/Keychain.swift"; return 1; }
-  fi
+  local out="$MODS" n=0 bad=0 lib
   # each tool's output is captured whole first, then searched: a `tool | grep -q` under pipefail can pass vacuously (an
   # early match ends grep, the tool dies of SIGPIPE, and the pipeline's status is the tool's); an empty capture is a failure
   local undefined syms text
@@ -151,15 +143,14 @@ run_nokeychain() {
   syms="$(nm "$out/libClaudeAuth.a" 2>/dev/null)"; text="$(strings "$out/libClaudeAuth.a" 2>/dev/null)"
   [[ -n "$syms" ]] || { echo "FAIL nokeychain: ClaudeAuth's symbols couldn't be read"; bad=1; }
   n=$((n + 1))
-  if grep -q -E 'KeychainSignIn' <<<"$syms"; then echo "FAIL nokeychain: ClaudeAuth still has KeychainSignIn"; bad=1; fi
-  # the same build ships no session or chat reader (Auth/DiscoveryApp.swift left out): an incognito app's. The functions by
-  # their mangled names (FoundAccount.Source's own case names, appSessions among them, stay in Discovery.swift)
+  if grep -q -E 'KeychainSignIn' <<<"$syms"; then echo "FAIL nokeychain: ClaudeAuth has a KeychainSignIn"; bad=1; fi
+  # and no session or chat reader: those are an app's own (cl_audit's)
   n=$((n + 2))
   if grep -q -E 'AccountSourcesO18transcriptAccounts|AccountSourcesO11appSessions' <<<"$syms"; then
-    echo "FAIL nokeychain: ClaudeAuth still has the transcript or app-session reader"; bad=1; fi
+    echo "FAIL nokeychain: ClaudeAuth has a transcript or app-session reader"; bad=1; fi
   if grep -q -E 'local-agent-mode-sessions|claude-code-sessions' <<<"$text"; then
-    echo "FAIL nokeychain: ClaudeAuth still holds the session folders' names"; bad=1; fi
-  [[ $bad -eq 0 ]] && echo "nokeychain: $n passed, 0 failed (ClaudeAuth builds without Auth/Keychain.swift and Auth/DiscoveryApp.swift: no Keychain, no session or chat reader)"
+    echo "FAIL nokeychain: ClaudeAuth holds the session folders' names"; bad=1; fi
+  [[ $bad -eq 0 ]] && echo "nokeychain: $n passed, 0 failed (the kit's libraries: no Keychain read, no session or chat reader)"
   return $bad
 }
 
@@ -200,17 +191,16 @@ run_addressprivacy() {
   return $status
 }
 
-# the menurows suite: MenuRows (MenuRows/) built on ProfileCore (the modules above) and AddressPrivacy, testing on, and
-# Checks/menurows/main.swift against the three. Its lint first (a failed lint makes the suite red, the checks still run):
-# MenuRows imports ProfileCore, AddressPrivacy, Foundation and AppKit only, never logs, names no app; nothing of ours
-# imports it.
+# the menurows suite: MenuRows (MenuRows/) built on AddressPrivacy, testing on, and Checks/menurows/main.swift against the
+# two. Its lint first (a failed lint makes the suite red, the checks still run): MenuRows imports AddressPrivacy,
+# Foundation and AppKit only, never logs, names no app; nothing of ours imports it.
 run_menurows() {
   local lint=0 n=0 f bad
   for f in "$kit_root"/MenuRows/*.swift; do
     n=$((n + 3))
     bad="$(grep -n -E '^[[:space:]]*(@[A-Za-z_]+(\([^)]*\))?[[:space:]]+)*import[[:space:]]' "$f" \
-      | grep -v -E '^[0-9]+:[[:space:]]*import (Foundation|AppKit|ProfileCore|AddressPrivacy)[[:space:]]*$' || true)"
-    [[ -z "$bad" ]] || { echo "FAIL menurows lint: $f imports more than ProfileCore, AddressPrivacy and Apple's AppKit: $bad"; lint=1; }
+      | grep -v -E '^[0-9]+:[[:space:]]*import (Foundation|AppKit|AddressPrivacy)[[:space:]]*$' || true)"
+    [[ -z "$bad" ]] || { echo "FAIL menurows lint: $f imports more than AddressPrivacy and Apple's AppKit: $bad"; lint=1; }
     bad="$(grep -n -E '\b(NSLog|os_log|Logger\(|print\(|debugPrint\(|dump\(|fputs\()' "$f" | grep -v -E '^[0-9]+: *//' || true)"
     [[ -z "$bad" ]] || { echo "FAIL menurows lint: $f logs: $(printf '%s' "$bad" | head -2)"; lint=1; }
     bad="$(grep -n -i -E 'cl_audit|cl_quick|cl-audit|cl-quick|usage-n-uf' "$f" | grep -v -E '^[0-9]+: *//' || true)"
@@ -220,18 +210,16 @@ run_menurows() {
   bad="$(grep -n -E '^[[:space:]]*(@[A-Za-z_]+(\([^)]*\))?[[:space:]]+)*import[[:space:]]+([a-z]+[[:space:]]+)?MenuRows([^A-Za-z0-9_]|$)' \
     "$kit_root"/Core/*.swift "$kit_root"/Run/*.swift "$kit_root"/Auth/*.swift "$kit_root"/Privacy/*.swift || true)"
   [[ -z "$bad" ]] || { echo "FAIL menurows lint: a module of ours imports MenuRows: $bad"; lint=1; }
-  [[ $lint -ne 0 ]] || echo "menurows lint: $n/$n (ProfileCore, AddressPrivacy and AppKit only, no logging, no app named, imported by nothing of ours)"
+  [[ $lint -ne 0 ]] || echo "menurows lint: $n/$n (AddressPrivacy and AppKit only, no logging, no app named, imported by nothing of ours)"
   local mods="$WORK/menurows/modules" bin="$WORK/menurows/cl_kit-checks-menurows" mlink=()
   mkdir -p "$WORK/menurows"
   if [[ $build -eq 1 ]]; then
     rm -rf "$mods" "$bin"; mkdir -p "$mods"
-    cp -R "$MODS"/ProfileCore.swiftmodule "$MODS"/libProfileCore.a "$mods"/
     locked bash -c '. "$1/scripts/modules.sh"; kit_build_privacy "$2" -Onone && kit_build_menurows "$2" -Onone -enable-testing' \
       _ "$kit_root" "$mods" || { echo "compile failed: AddressPrivacy or MenuRows" >&2; return 1; }
     while IFS= read -r f; do mlink+=("$f"); done < <(kit_menurows_link "$mods")
     while IFS= read -r f; do mlink+=("$f"); done < <(kit_privacy_link "$mods")
-    locked swiftc -Onone -swift-version 5 -target "$kit_target" -o "$bin" "$HERE/menurows/main.swift" "${mlink[@]}" \
-      -lProfileCore || true
+    locked swiftc -Onone -swift-version 5 -target "$kit_target" -o "$bin" "$HERE/menurows/main.swift" "${mlink[@]}" || true
   fi
   [[ -x "$bin" ]] || { echo "compile failed: $bin" >&2; return 1; }
   local status=0
