@@ -9,7 +9,7 @@ Who runs through it:
 
 | Caller | How |
 | --- | --- |
-| ClaudeAuth (`Auth/`) | renew and sign-out (`AuthRun`), the Keychain read (whole text only), opening Terminal |
+| ClaudeAuth (`Auth/`) | renew and sign-out (`AuthRun`), opening Terminal |
 | `Processes` (`Sources/Processes.swift`) | `run` and `output` (lsof, npm, `claude --version`, the login shell), `claudeEnvironment` |
 | `Installer.run` (`Sources/Config.swift`) | the app's tools: `open`, lsregister, launchctl, defaults, xattr, killall, the agent's own `--forget-login-item`; in the app's own folder and environment, no limit unless given one, then SIGTERM only |
 | Export's `Tool.run` (`Sources/SessionsExport.swift`) | ditto and hdiutil: a password as input, both outputs kept, no limit, stopped only when asked (cancel or a watch), its pid listed for `killAll` |
@@ -23,8 +23,10 @@ Who runs through it:
 | `Group.swift` | `Program.ownGroup`'s run: posix_spawn in a group of its own, every other descriptor closed, the group stopped and cleaned up as one |
 | `Running.swift` | `RunningProgram`: one that keeps running and is talked to: `start`, `write`, `onOutput` / `onErrors` (each chunk, in order, off the main thread; output's end as nil, which waits for whatever still holds the output open), `onExit` (after the output's end), `onTermination` (as the process itself ends), `closeInput()` (its input alone), `stop(grace:)` (input closed, SIGTERM, SIGKILL after the grace, without blocking) |
 | `Environment.swift` | `ClaudeEnvironment`: the one allow-list for a `claude` run (`passed`: who and where the user is, the language, proxies and certificates, `LC_*`; `make`: the folder, `claude`'s own folder and the install places first on PATH, `quiet` (non-essential traffic off), `traceless` when asked); `ProviderEnvironment`: the variables a `claude` run never gets (a key, a token, another provider, a base URL, extra headers) and `cleaned(_:)`, for the finder's own programs |
-| `ClaudeFinder.swift` | `ClaudeFinder.find`: the one claude finder (the usual places, the login shell, Volta, nvm newest first, npm's prefix, the desktop app's own Mach-O copy last; `quick`: files only), every look a `Lookup` closure; `version(of:)` |
-| `ClaudeAsk.swift` | `ClaudeAsk.ask`: the short ask (`claude` with nothing kept or loaded, the `initialize` and `get_usage` control requests, no model message, a timeout, then stopped step by step): `Answer` (the account as `initialize` says it, `Limits`, how it ended: `answered` when every answer asked for came, a late one read as `claude` ended after a timeout too; else `timedOut`, or `exited` when it ended with none; `initialize`, the answer as it came: `Initialize`'s account and models, each nil when absent; `stop`, the step that ended `claude`: by itself, input closed, SIGTERM or SIGKILL, with `exitStatus` and `signaled`); `event`, `initializeAnswer` and `limits`, the parse |
+| `ClaudeAsk.swift` | `ClaudeAsk.ask`: the short ask (`claude` with nothing kept or loaded, the `initialize` control request and any others the app names by subtype in `also`, no model message, a timeout, then stopped step by step): `Answer` (the account as `initialize` says it; `replies`, each other request's answer by subtype, `Reply.response` with its response object as JSON or `Reply.error`, read by the app; how it ended: `answered` when every answer asked for came, a late one read as `claude` ended after a timeout too; else `timedOut`, or `exited` when it ended with none; `initialize`, the answer as it came: `Initialize`'s account and models, each nil when absent; `stop`, the step that ended `claude`: by itself, input closed, SIGTERM or SIGKILL, with `exitStatus` and `signaled`); `event` and `initializeAnswer`, the parse; `requestID`, the other requests' ids |
+
+Since 26.11.10 the finder (`ClaudeFinder`) is cl_quick's own, and so is reading `get_usage`'s answer (`Window`, `Limits`,
+`limits(_:)`, `isoDate(_:)`): cl_quick asks it with `also: ["get_usage"]`.
 
 ## Rules
 
