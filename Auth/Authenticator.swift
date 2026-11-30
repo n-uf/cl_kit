@@ -133,8 +133,9 @@ public enum RecordFile {
     }
 
     /// The file's bytes, at most `max`: nil for anything but a regular file (never blocking on a FIFO or a device), or one
-    /// larger than `max`.
+    /// larger than `max` (a negative `max` reads nothing but an empty file; one past `Int.max - 1` is that).
     public static func read(_ path: String, max: Int) -> Data? {
+        let max = Swift.min(Swift.max(0, max), Int.max - 1)
         // a regular file before it is opened (opening a device can do something), and the same file once it is
         var before = stat()
         guard stat(path, &before) == 0, (before.st_mode & S_IFMT) == S_IFREG else { return nil }

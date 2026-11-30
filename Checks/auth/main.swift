@@ -268,6 +268,10 @@ do {
     let filled = word("wu@example.com", "Wu Personal").filled(from: wuPersonal)
     check(filled.accountID == wuID && filled.organizationID == personal && filled.plan == "Max" && filled.origin == .process,
           "filled(from:): the word keeps its own origin and takes the record's ids, organisation id and plan")
+    let teamWordAlone = word("wu@example.com", "Example Team"), noOrgWord = word("wu@example.com", nil)
+    check(teamWordAlone.filled(from: wuPersonal) == teamWordAlone && noOrgWord.filled(from: wuTeam) == noOrgWord
+          && word("zedekiah@example.com", nil).filled(from: wuPersonal) == word("zedekiah@example.com", nil),
+          "filled(from:): another seat, a seat not known or another account: nothing taken")
 }
 
 // ============ 4c. the one folder reader ============
@@ -492,6 +496,9 @@ do {
     write(home + "/rec/big.json", String(repeating: " ", count: 2048) + "{}")
     check(RecordFile.oauthAccount(home + "/rec/big.json", max: 1024) == nil, "a record over the cap isn't read")
     check(RecordFile.oauthAccount(home + "/rec/none.json") == nil && RecordFile.oauthAccount(home + "/rec") == nil, "none, or a folder")
+    check(RecordFile.read(home + "/rec/ok.json", max: .max) != nil && RecordFile.read(home + "/rec/ok.json", max: -1) == nil
+          && RecordFile.read(home + "/rec/ok.json", max: 1 << 20)?.isEmpty == false,
+          "RecordFile.read: Int.max as the cap doesn't trap, a negative one reads nothing")
 }
 
 // ============ 8b. the real runners' timeouts, with harmless stand-ins (sleep, true, false) ============

@@ -1,11 +1,12 @@
-// ClaudeAuth · the folder: one Claude Code folder, the one a profile signs in. Where its sign-in record and its Keychain
-// item are, and the environment that runs `claude` on it (and on nothing else).
+// ClaudeAuth · the folder: one Claude Code folder, the one a profile signs in. Where its sign-in record is, its Keychain
+// item's names, and the environment that runs `claude` on it (and on nothing else).
 //
-// ClaudeAuth owns the Claude Code sign-in of a profile's ONE folder: its Keychain item's name, reading that item (named
-// fields only), the watch for a changed sign-in, starting a sign-in, renew and sign-out, and the one answer "which
-// account is this folder signed in to, verified or guessed". It sits beside ProfileCore (Core/), above it: it may use
-// Process and the Keychain tool, ProfileCore never does and never imports it. No app's screens, words or global state:
-// every tool is a parameter (AuthTools), so cl_audit and cl_quick can both build it, and the checks run it with fakes.
+// ClaudeAuth owns the Claude Code sign-in of a profile's ONE folder: its Keychain item's names (`keychainItems`, named
+// only: ClaudeAuth never reads the item; an app that does passes its own StoredSignInReader), the watch for a changed
+// sign-in, starting a sign-in, renew and sign-out, and the one answer "which account is this folder signed in to,
+// verified or guessed". It sits beside ProfileCore (Core/), above it: it runs `claude` through Runs, ProfileCore never
+// does and never imports it. No app's screens, words or global state: every tool is a parameter (AuthTools), so cl_audit
+// and cl_quick can both build it, and the checks run it with fakes.
 //
 // One profile, one folder: nothing here makes a second or hidden Claude Code folder, and nothing copies or moves a
 // sign-in or a Keychain item from one folder to another. A token is never printed, logged, kept on disk or returned
