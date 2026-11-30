@@ -155,9 +155,11 @@ public struct FolderSignIn: Equatable {
 }
 
 extension SignedInAccount {
-    /// This account with what it doesn't say taken from `other` (the same seat): ids, address and organisation where
-    /// this one has none, and `other`'s plan (a record's plan is the one Claude Code wrote).
+    /// This account with what it doesn't say taken from `other`, only when the two are the same seat (`match` is
+    /// `.seat`): ids, address and organisation where this one has none, and `other`'s plan (a record's plan is the one
+    /// Claude Code wrote). Another seat, or one not known: this account as it is, nothing taken.
     public func filled(from other: SignedInAccount) -> SignedInAccount {
+        guard match(other) == .seat else { return self }
         var m = self
         m.accountID = accountID ?? other.accountID
         m.email = email ?? other.email
