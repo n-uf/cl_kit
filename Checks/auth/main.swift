@@ -651,9 +651,10 @@ do {
     check(!gate.offered(AuthFolder(path: "~/.claude-link", home: h)), "the gate: a change behind a link is seen")
 
     // the threshold: 95 % of the week, or what holds the account back by the week (or a window not said)
-    check(!WeekReset.wanted(week: 94, heldBack: nil) && !WeekReset.wanted(week: 94.9, heldBack: nil) && WeekReset.wanted(week: 95, heldBack: nil)
+    check(!WeekReset.wanted(week: 94, heldBack: nil) && !WeekReset.wanted(week: 94.4, heldBack: nil) && WeekReset.wanted(week: 94.5, heldBack: nil)
+          && WeekReset.wanted(week: 94.99, heldBack: nil) && WeekReset.wanted(week: 95, heldBack: nil)
           && WeekReset.wanted(week: 100, heldBack: nil) && WeekReset.threshold == 95,
-          "the threshold: 94 no, 95 and 100 yes")
+          "the threshold, as the week reads (rounded): 94 and 94.4 no; 94.5, 94.99, 95 and 100 yes")
     check(!WeekReset.wanted(week: nil, heldBack: nil) && !WeekReset.wanted(week: .nan, heldBack: nil),
           "no week number (or not a number): no")
     let fiveFull = HeldBack(window: .fiveHour, resets: now, refused: false)
@@ -664,13 +665,23 @@ do {
           && WeekReset.wanted(week: 100, heldBack: HeldBack(window: .fiveHour, resets: now, alsoFull: .week, refused: false))
           && WeekReset.wanted(week: nil, heldBack: HeldBack(window: .fiveHour, resets: now, alsoFull: .week, refused: false)),
           "held back by the week, by a window not said, or with the week full beside the 5-hour: yes")
-    func display(week: Double?, heldBack: HeldBack?) -> ProfileDisplay {
-        ProfileDisplay(usage: Usage(fiveHour: 10, weekly: week, fetchedAt: now, source: "sample"), none: nil, readAt: now, tier: .fresh,
-                       full: nil, lamp: true, key: nil, line: nil, clash: nil, split: nil, sign: .ok, otherAccount: false, heldBack: heldBack)
+    func display(week: Double?, heldBack: HeldBack?, weekResets: Date? = nil, numbers: Bool = true,
+                 sign: ProfileDisplay.SignIn = .ok, key: ProfileDisplay.Key? = nil) -> ProfileDisplay {
+        ProfileDisplay(usage: numbers ? Usage(fiveHour: 10, weekly: week, weeklyResets: weekResets, fetchedAt: now, source: "sample") : nil,
+                       none: numbers ? nil : .notRead, readAt: now, tier: .fresh, full: nil, lamp: true, key: key, line: nil, clash: nil,
+                       split: nil, sign: sign, otherAccount: false, heldBack: heldBack)
     }
-    check(WeekReset.wanted(display(week: 96, heldBack: nil)) && !WeekReset.wanted(display(week: 90, heldBack: fiveFull))
-          && WeekReset.wanted(display(week: 50, heldBack: HeldBack(window: .week, resets: now, refused: false))),
+    let weekHeld = HeldBack(window: .week, resets: now, refused: false)
+    check(WeekReset.wanted(display(week: 96, heldBack: nil), now: now) && !WeekReset.wanted(display(week: 90, heldBack: fiveFull), now: now)
+          && WeekReset.wanted(display(week: 50, heldBack: weekHeld), now: now) && WeekReset.wanted(display(week: 94.6, heldBack: nil), now: now),
           "the threshold from a display value: the same rule")
+    check(!WeekReset.wanted(display(week: nil, heldBack: weekHeld, numbers: false), now: now)
+          && !WeekReset.wanted(display(week: 100, heldBack: weekHeld, sign: .expired), now: now)
+          && !WeekReset.wanted(display(week: 100, heldBack: weekHeld, key: .logIn), now: now),
+          "never with no numbers to show (a hold alone isn't enough), signed out, expired or a sign-in to fix")
+    check(!WeekReset.wanted(display(week: 100, heldBack: nil, weekResets: now.addingTimeInterval(-60)), now: now)
+          && WeekReset.wanted(display(week: 100, heldBack: nil, weekResets: now.addingTimeInterval(3600)), now: now),
+          "the week as it stands now: a full week whose reset has passed has no percent (no); one still ahead (yes)")
 
     // the command and the script
     check(WeekReset.command == "/limit-reset weekly" && WeekReset.arguments == ["/limit-reset weekly"], "the command: the weekly reset's own, never a bare /limit-reset")
@@ -679,7 +690,8 @@ do {
     let lines = WeekReset.scriptLines(claude: "/opt/sample/bin/claude", folder: other, endMark: mark)
     check(lines == ["#!/bin/zsh -l", "cd ~", "unset " + AuthFolder.providerVariables.joined(separator: " "),
                     "export CLAUDE_CONFIG_DIR='\(other.path)'",
-                    "[ -d \"$CLAUDE_CONFIG_DIR\" ] && [ ! -L \"$CLAUDE_CONFIG_DIR\" ] || { print -r -- '\(other.path) isn't there any more; nothing started.'; exit 1; }"
+                    "d=\"$CLAUDE_CONFIG_DIR\"; while [ \"$d\" != \"${d%/}\" ] && [ \"$d\" != / ]; do d=\"${d%/}\"; done",
+                    "[ -d \"$d\" ] && [ ! -L \"$d\" ] || { print -r -- '\(other.path) isn't there any more; nothing started.'; exit 1; }"
                         .replacingOccurrences(of: "isn't", with: "isn'\\''t"),
                     "'/opt/sample/bin/claude' '/limit-reset weekly'", ": > '\(mark.path)'"],
           "the script for another folder: home, the provider variables unset, its folder set and checked again, the command, the end mark: \(lines)")
@@ -696,12 +708,14 @@ do {
     check(WeekReset.writeScript(claude: stand, folder: other, to: script, endMark: mark), "the script is written")
     var st = stat()
     check(lstat(script.path, &st) == 0 && st.st_mode & 0o777 == 0o700, "owner only (0700)")
+    let printed = h + "/reset-printed.txt"
     func runScript(_ url: URL) -> Int32 {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/zsh")
         p.arguments = [url.path]
         p.environment = ["HOME": h, "PATH": "/usr/bin:/bin", "ANTHROPIC_API_KEY": "made-up", "CLAUDE_CONFIG_DIR": "/elsewhere"]
-        p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+        fm.createFile(atPath: printed, contents: Data())
+        p.standardOutput = FileHandle(forWritingAtPath: printed); p.standardError = FileHandle.nullDevice
         guard (try? p.run()) != nil else { return -1 }
         p.waitUntilExit()
         return p.terminationStatus
@@ -721,6 +735,43 @@ do {
           && WeekReset.writeScript(claude: stand, folder: other, to: URL(fileURLWithPath: h + "/script-link.command"))
           && !fm.fileExists(atPath: h + "/elsewhere.command"),
           "never through a link (one there is replaced, its target untouched); a folder that isn't there: not written")
+    // a folder that is a link, spelled with a trailing slash or not: nothing started ([ -L "link/" ] would follow it)
+    try? fm.createSymbolicLink(atPath: h + "/.claude-linkdir", withDestinationPath: h + "/.claude-work")
+    for spelled in [h + "/.claude-linkdir", h + "/.claude-linkdir/", h + "/.claude-linkdir//"] {
+        try? fm.removeItem(atPath: seen); try? fm.removeItem(atPath: mark.path)
+        let linked = AuthFolder(path: spelled, home: h)
+        check(WeekReset.writeScript(claude: stand, folder: linked, to: script, endMark: mark) && runScript(script) == 1
+              && !fm.fileExists(atPath: seen) && !fm.fileExists(atPath: mark.path),
+              "run: the folder a link (\(spelled.hasSuffix("/") ? "with" : "without") a trailing slash): nothing started, no end mark")
+    }
+    try? fm.removeItem(atPath: seen)
+    check(WeekReset.writeScript(claude: stand, folder: AuthFolder(path: h + "/.claude-work/", home: h), to: script) && runScript(script) == 0
+          && fm.fileExists(atPath: seen), "run: a real folder spelled with a trailing slash still runs")
+    // hostile names: a folder, a title, a shown name and a mark path with spaces, quotes, a newline, $(…) and `…` are taken
+    // as they are, never run; CLAUDE_CONFIG_DIR arrives byte for byte
+    let hostile = h + "/a b\n\"c'$(touch PWNED)`touch PWNED2`"
+    mkdir(hostile)
+    let cfg = h + "/reset-cfg.bin"
+    let exact = h + "/claude-exact"
+    write(exact, "#!/bin/sh\nprintf '%s' \"$CLAUDE_CONFIG_DIR\" > '\(cfg)'\n")
+    chmod(exact, 0o755)
+    mkdir(h + "/end mark dir")
+    let spaced = URL(fileURLWithPath: h + "/end mark dir/re set 'x' $(touch PWNED4).done")
+    let title = "Week reset for \"it's\" $(touch PWNED3) `touch PWNED5`"
+    check(WeekReset.writeScript(claude: exact, folder: AuthFolder(path: hostile, home: h), to: script, endMark: spaced, title: title)
+          && runScript(script) == 0,
+          "run: a hostile folder, title and mark path: it runs")
+    let pwned = ["PWNED", "PWNED2", "PWNED3", "PWNED4", "PWNED5"].filter { fm.fileExists(atPath: h + "/" + $0) }
+    check((try? Data(contentsOf: URL(fileURLWithPath: cfg))) == Data(hostile.utf8) && pwned.isEmpty
+          && fm.fileExists(atPath: spaced.path)
+          && ((try? String(contentsOfFile: printed, encoding: .utf8)) ?? "") == title + "\n",
+          "run: CLAUDE_CONFIG_DIR byte for byte, the title printed as it is, the mark made at its path, nothing run from them: \(pwned)")
+    let goneHostile = AuthFolder(path: h + "/gone $(touch PWNED6)", home: h)
+    let shownHostile = "~/gone \"it's\" $(touch PWNED7)"
+    check(WeekReset.writeScript(claude: exact, folder: goneHostile, to: script, endMark: spaced, shown: shownHostile) && runScript(script) == 1
+          && ((try? String(contentsOfFile: printed, encoding: .utf8)) ?? "") == WeekReset.goneWords(shownHostile) + "\n"
+          && !fm.fileExists(atPath: h + "/PWNED6") && !fm.fileExists(atPath: h + "/PWNED7"),
+          "run: a hostile shown name in the folder-gone line, printed as it is, nothing run")
 }
 
 // ============ 9. lint: Auth/ stays shareable, never logs, never reads or writes the Keychain; Core/ never imports it ============

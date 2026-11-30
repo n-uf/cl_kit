@@ -88,7 +88,8 @@ public enum WeekReset {
     /// Offered: `tengu_cedar_ember` on, `tengu_nifty_lemur` not (with it, `/limit-reset` may use a 5-hour reset without
     /// asking), and the stamp under `maxAge` old, at most `maxAhead` in the future, and, when `notBefore` is given (the last
     /// sign-in the app saw land on the folder), newer than it: until Claude Code fetches again, the cache is the account's
-    /// from before. `now` is the caller's clock.
+    /// from before. The app keeps its last sign-in per folder keyed by `AuthFolder.recordPath` (the record the cache is in;
+    /// the default folder's is in the home folder). `now` is the caller's clock.
     public static func on(_ f: Flags, now: Date, notBefore: Date? = nil) -> Bool {
         guard f.cedar, !f.lemur, let ms = f.stampMs else { return false }
         let at = ms / 1000, age = now.timeIntervalSince1970 - at
@@ -121,7 +122,8 @@ public enum WeekReset {
             if let k = kept[path], k.stamp == opened.stamp { lock.unlock(); return k.flags }
             lock.unlock()
             let f = WeekReset.readRecord(opened.handle).flatMap(WeekReset.flags(inJSON:))
-            lock.lock(); kept[path] = (opened.stamp, f); lock.unlock()
+            // only a good read is kept: one that failed (or a record caught mid-write) is read again at the next look
+            lock.lock(); kept[path] = f.map { (opened.stamp, $0) }; lock.unlock()
             return f
         }
 
@@ -135,16 +137,22 @@ public enum WeekReset {
     /// The week's level from which a reset is offered (percent): the one threshold both apps use.
     public static let threshold: Double = 95
 
-    /// The week calls for a reset: the week at `threshold` or more, or the week (or a limit not said which, `.any`) holds
-    /// the account back. Never for the 5-hour limit alone: a full 5-hour with room in the week is not a week reset's.
+    /// The week calls for a reset: the week at `threshold` or more as a person reads it (rounded, so a week that shows as
+    /// "95%" is one: 94.5 is, 94.4 isn't), or the week (or a limit not said which, `.any`) holds the account back. Never
+    /// for the 5-hour limit alone: a full 5-hour with room in the week is not a week reset's.
     public static func wanted(week: Double?, heldBack: HeldBack?) -> Bool {
-        if let w = week, w.isFinite, w >= threshold { return true }
+        if let w = week, w.isFinite, w.rounded() >= threshold { return true }
         guard let h = heldBack else { return false }
         return h.window == .week || h.window == .any || h.alsoFull == .week
     }
 
-    /// The same from a profile's display value (its week as it may show, and what holds the profile back).
-    public static func wanted(_ d: ProfileDisplay) -> Bool { wanted(week: d.usage?.weekly, heldBack: d.heldBack) }
+    /// The same from a profile's display value: never without numbers to show, signed out or with a sign-in problem (a
+    /// sign-in to fix comes first); else its week as it stands at `now` (a passed reset has no percent) and what holds the
+    /// profile back.
+    public static func wanted(_ d: ProfileDisplay, now: Date = Date()) -> Bool {
+        guard d.sign == .ok, !d.needsLogin, let u = d.usage else { return false }
+        return wanted(week: u.current(now: now).weekly, heldBack: d.heldBack)
+    }
 
     // MARK: the command and its script
 
@@ -157,11 +165,14 @@ public enum WeekReset {
     public static func goneWords(_ shown: String) -> String { "\(shown) isn't there any more; nothing started." }
 
     /// The Terminal script, line by line: from the home folder, a key or another provider from the login shell's own
-    /// settings unset (`AuthFolder.providerVariables`), CLAUDE_CONFIG_DIR set for a folder that isn't the default one (and
-    /// the folder checked again as it runs: there as a plain folder, not a link) or unset for the default one, then
-    /// `claude "/limit-reset weekly"`, then, once Claude Code ends, `endMark` made (the app watches for it and reads the
-    /// usage). `removesItself`: the script deletes its own file first. `title`: a first line the window prints (the app's
-    /// words). `shown`: the folder as the words name it (default its path).
+    /// settings unset (`AuthFolder.providerVariables`), CLAUDE_CONFIG_DIR set for a folder that isn't the default one
+    /// (exported as `folder.path` is, which the Keychain item's name is made from) and the folder checked again as it runs
+    /// (there as a plain folder, not a link, spelled with a trailing slash or not), or unset for the default one; then
+    /// `claude "/limit-reset weekly"`, then, once Claude Code ends, `endMark` made. The app watches for the mark and reads
+    /// the usage; it clears a stale mark before it opens the script and gives up waiting after a while; with the folder gone
+    /// no mark is made. Every value is quoted (a path, a title or a mark path holding spaces, quotes or `$(…)` is taken as
+    /// it is, never run). `removesItself`: the script deletes its own file first. `title`: a first line the window prints
+    /// (the app's words). `shown`: the folder as the words name it (default its path).
     public static func scriptLines(claude: String, folder: AuthFolder, endMark: URL? = nil, removesItself: Bool = false,
                                    title: String? = nil, shown: String? = nil) -> [String] {
         let q = SignInScript.q
@@ -173,8 +184,10 @@ public enum WeekReset {
             lines.append("unset CLAUDE_CONFIG_DIR")
         } else {
             lines.append("export CLAUDE_CONFIG_DIR=\(q(folder.path))")
-            // the script runs when Terminal opens it, maybe later: the folder is checked again then, never made
-            lines.append("[ -d \"$CLAUDE_CONFIG_DIR\" ] && [ ! -L \"$CLAUDE_CONFIG_DIR\" ] || { print -r -- \(q(goneWords(shown ?? folder.path))); exit 1; }")
+            // the script runs when Terminal opens it, maybe later: the folder is checked again then, never made; its trailing
+            // slashes taken off first (`[ -L "link/" ]` follows the link)
+            lines.append("d=\"$CLAUDE_CONFIG_DIR\"; while [ \"$d\" != \"${d%/}\" ] && [ \"$d\" != / ]; do d=\"${d%/}\"; done")
+            lines.append("[ -d \"$d\" ] && [ ! -L \"$d\" ] || { print -r -- \(q(goneWords(shown ?? folder.path))); exit 1; }")
         }
         // print -r: zsh's echo would take a backslash in a path for an escape
         if let title { lines.append("print -r -- \(q(title))") }
