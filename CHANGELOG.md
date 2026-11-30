@@ -24,9 +24,12 @@ one behaviour change in `FoundAccounts` (below).
     claimable week grants only.
   - `weekToClaim`: of the claimable week grants, the one ending soonest, then the one with the most left, then the
     reply's order.
-  - `cooldown`: a week grant waiting (`usable_now` false, with resets left: one used up isn't waiting), the soonest in
-    the same order, while none can be claimed, with its reason and `grantEnds`. That is the grant's own end, not when it
-    can be used again, which the reply doesn't say. A grant whose `usable_now` isn't said is neither claimable nor waiting.
+  - The program's own fields, as a real reply carries them: `eligible`, `ineligibleReason`, `atLimit`, `cooldownUntil`,
+    `exhaustedCount` (the `exhausted` list's length), `nextGrantID` and `weeklyResetsAt`. `shows` is false when the reply
+    says the account isn't eligible, and then nothing is left, to claim or waiting.
+  - `cooldown`: from `cooldown_until` (never a grant's own end), with the reason of the soonest week grant that can't be
+    used now, if one gives it. A date, not a verdict: the caller compares it with its clock. A grant whose `usable_now`
+    isn't said is neither claimable nor waiting.
 - **LimitResetClaim.** `request(organization:grant:requestID:)` builds the claim: POST
   `/api/organizations/<org>/reset_rate_limits` on the API's host, Content-Type and Accept JSON and the usage reply's
   beta header, body `{"grant_id","program":"cedar_ember","request_id"}` with a fresh lower-case UUID per call; nil for
@@ -47,7 +50,8 @@ one behaviour change in `FoundAccounts` (below).
   that organisation gains its name. Seats are keyed by the organisation's id: only a label changes.
 - **Checks.** core: limit resets (none; a weekly grant with 2 left; a full grant; clears seven_day; a cooldown with a
   reason; a session-only and a model-only grant; the grant to claim among several, in its order; the count rule (no
-  count, 0, negative, no id); the cooldown's pick, a used-up grant and usable_now not said; ids never cut and whole
+  count, 0, negative, no id); the program's fields in the probe's shape, the cooldown from cooldown_until, not eligible
+  showing nothing, usable_now not said; ids never cut and whole
   numbers only; garbage and missing fields; the caps (grants and clears past junk, the 1 MB edge); cleaned texts and
   clears in any case; the claim's URL, headers and body, a fresh request_id per call; and its answer: a null error, a
   2xx page, 408 and 5xx unknown, the reason cleaned and capped). auth: the name after a type-only record and the
