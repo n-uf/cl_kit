@@ -15,8 +15,7 @@ Built by `scripts/modules.sh` (`kit_build_privacy`) as its own static library (`
 `AddressPrivacy`): Foundation, AppKit, CoreImage, Combine and SwiftUI only. `Checks/run.sh addressprivacy` is its own suite (in
 CI); the apps' suites check how they use it.
 
-Files: `AddressText.swift` (Foundation only: the plain forms), `AddressSetting.swift` (an optional prefs-domain store),
-`AddressState.swift` (the setting as an observable value, the hover gate), `AddressInk.swift` (AppKit drawing),
+Files: `AddressText.swift` (Foundation only: the plain forms), `AddressState.swift` (the setting as an observable value, the hover gate), `AddressInk.swift` (AppKit drawing),
 `AddressLabel.swift` (the alert's address), `AddressViews.swift` (SwiftUI).
 
 ## The setting comes in as a value
@@ -31,19 +30,9 @@ AddressPrivacy.shared.apply(blur: settings.blurAddresses)      // at launch and 
 The plain functions take it as a parameter (`blur:`), so they work in any process: a WidgetKit extension, the menu bar's agent,
 a Dock plug-in, an icon app.
 
-An app that keeps the setting in a prefs domain and announces changes with a distributed notification (cl_audit: key
-`showEmails` in `local.usage-n-uf`, true = shown, the older inverted `blurEmails`, the note `local.usage-n-uf.privacy-changed`)
-names them, and every process reloads on the note:
-
-```swift
-let store = AddressDefaultsStore(suite: "local.usage-n-uf", key: "showEmails", valueMeansShown: true,
-                                 legacyKey: "blurEmails", changeNote: "local.usage-n-uf.privacy-changed")
-store.observe()                        // applies it now, and again on each change note (any process's write)
-AddressPrivacy.shared.store = store    // optional: setBlur(_:) then writes it back (and posts the note)
-store.blurAddresses                    // reads the domain right now: a Dock plug-in with no observable object reads on each draw
-```
-
-(A missing setting means the blur is on. Any other storage: conform a class to `AddressBlurStore`, or just call `apply(blur:)`.)
+Where the setting is kept is each app's: it conforms a class to `AddressBlurStore` (`AddressPrivacy.shared.store`, so
+`setBlur(_:)` writes it back), or just calls `apply(blur:)`. cl_audit's prefs-domain store (`AddressDefaultsStore`) is
+its own since 26.11.10, and so is cl_quick's `AddressKeyLabel`. A missing setting means the blur is on.
 
 For tests, every form takes an override of the setting that reaches what is drawn and what is spoken: `blur:` on the views and
 the label, the `blur:` parameter of the plain functions. A check never has to touch the machine's real setting.
@@ -57,7 +46,6 @@ BlurredAddress(address: a, size: 12.5)                     // the stand-in blurr
 BlurredAddress(address: a, revealed: peeking)              // an outside reveal (a peek; a key around it carries the pointer)
 BlurredAddress(address: a, reserve: false)                 // inline in flowing text: as wide as what it draws
 BlurredAddress(address: a, blur: true)                     // test override of the setting
-AddressKeyLabel(title: "Try again as ", address: a)        // a button's label with an address in it
 ```
 
 - Layout: the view is as wide as the **stand-in** and no wider, whatever the address (a hidden address longer than that is
@@ -146,14 +134,13 @@ hidden and revealed, and no height jumps; an accessibility walk of a note and of
 what is next to it readable (the AppKit walk is real; SwiftUI builds its accessibility tree only for an assistive client, which
 a headless check has none of, so there the suite asserts the labels the views declare, and walks the tree when one is exposed);
 a reveal ends on app deactivation, window resign/close and menu tracking; the setting is a value
-(an instance never touches the shared one, `apply(blur:)` writes nothing, a named prefs domain reads both key senses and the
-change note).
+(an instance never touches the shared one, `apply(blur:)` writes nothing, the module reads no key of its own).
 
 ## Adopting it in another app
 
 1. Vendor a cl_kit tag and build `Privacy/*.swift` as a static library with the copy's `scripts/modules.sh`
    (`kit_build_privacy OUT`, then link `kit_privacy_link OUT`).
-2. `import AddressPrivacy`, and hand it your stored setting (`apply(blur:)`, or an `AddressDefaultsStore`).
+2. `import AddressPrivacy`, and hand it your stored setting (`apply(blur:)`, or your own `AddressBlurStore`).
 3. Replace every place that shows an address: views by `BlurredAddress`; sentences, tooltips, alerts, pop-up rows, titles by
    `AddressText.sentence`; compact rows by `AddressText.short`; text that can't blur by `drawn`. Never `Text(address).blur(…)`,
    never a first-letter-plus-dots mask, never an `NSAttributedString` of the real address with a shadow.
