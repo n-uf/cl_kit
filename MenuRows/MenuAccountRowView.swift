@@ -3,11 +3,10 @@
 // AddressMenuRow (the tick in the margin, the words before and after the address, VoiceOver's "selected") and cl_quick's
 // QCStandbyMenuRow (the reveal only with the pointer on the row, the quiet hint at the right while lit, the press that
 // closes the menu first, the dimmed standby look with its hollow lamp, the columns that line up with the block above).
-// It adds the compact usage line under the address (MenuUsageLine, from ProfileCore's display).
 //
 //   ✓ Sign Terminal in to abcdefghijkl@mnopqrst.com…        address line: the stand-in blurred at rest
 //   ○ abcdefghijkl@mnopqrst.com · standby          Switch…  a dimmed standby row, lit: the hint at the right
-//     5h 34% · Week 12%                                     usage line (or the app's note), smaller
+//     Last used yesterday                                   the app's note, smaller
 //
 // - Hidden (the setting on): the address is AddressPrivacy's one fixed stand-in, blurred, the same for every account, and
 //   sharp only while the menu lights the row AND the pointer is on it, as the window says now (never a remembered
@@ -16,17 +15,16 @@
 //   address, so nothing moves on a reveal and an address's length is never in the position of the words after it.
 // - Its title (the menu's type-ahead) and its VoiceOver label hold the sentence form: "hidden address" in the address's
 //   place, the same for every account; any of the app's words that names an address is "hidden address" too.
-// - Compact: one line (two with the usage line), a native item's highlight, no stripe on any edge.
+// - Compact: one line (two with a note), a native item's highlight, no stripe on any edge.
 
 import AddressPrivacy
 import AppKit
-import ProfileCore
 
 public final class MenuAccountRowView: NSView {
     /// What the row says.
     public let row: MenuAccountRow
-    /// The tick's and VoiceOver's words, and the usage line's.
-    public let words: MenuRowWords
+    /// The mark of the account in use, in the margin; what VoiceOver says of it, and of a waiting row.
+    public static let tick = "✓", selectedWord = "selected", waitingWord = "waiting"
     /// Where the mark and the address stand.
     public let columns: MenuRowColumns
     /// Runs on a click (after the menu has closed), on Return, and on VoiceOver's press. Never while disabled.
@@ -44,7 +42,7 @@ public final class MenuAccountRowView: NSView {
     // MARK: metrics
 
     public static let font = NSFont.menuFont(ofSize: 0)
-    /// The usage line's, the note's, the tag's and the hint's font, a step smaller.
+    /// The note's, the tag's and the hint's font, a step smaller.
     public static let smallFont = NSFont.menuFont(ofSize: 11)
     /// The tick's font: a little smaller than the row's, so it sits in the margin with room before the address.
     public static let tickFont = NSFont.menuFont(ofSize: 11)
@@ -62,7 +60,7 @@ public final class MenuAccountRowView: NSView {
     /// The address line at the standard font (`font`): as tall as the blurred stand-in's picture (the text and the blur's
     /// reach above and below), so the blur is never cut. A row's own is `lineH`, for its `addressFont`.
     public static let addressLineH: CGFloat = lineH(font)
-    /// Where the second line (usage or note) starts at the standard font: right under the address's text (the blur's reach
+    /// Where the second line (the note) starts at the standard font: right under the address's text (the blur's reach
     /// below it is only a faint edge, so the line may start there). A row's own is `secondTop`.
     public static let secondLineTop: CGFloat = addressLineH - AddressInk.blurPad
     static func lineH(_ f: NSFont) -> CGFloat { textH(f) + 2 * AddressInk.blurPad }
@@ -81,9 +79,9 @@ public final class MenuAccountRowView: NSView {
 
     // MARK: making one
 
-    public init(row: MenuAccountRow, words: MenuRowWords = .standard, columns: MenuRowColumns = .standard,
-                addressFont: NSFont = MenuAccountRowView.font, pick: @escaping () -> Void) {
-        self.row = row; self.words = words; self.columns = columns; self.addressFont = addressFont; self.pick = pick
+    public init(row: MenuAccountRow, columns: MenuRowColumns = .standard, addressFont: NSFont = MenuAccountRowView.font,
+                pick: @escaping () -> Void) {
+        self.row = row; self.columns = columns; self.addressFont = addressFont; self.pick = pick
         ink = AddressInk(font: addressFont)
         super.init(frame: .zero)
         frame = NSRect(x: 0, y: 0, width: naturalWidth, height: height)
@@ -107,10 +105,10 @@ public final class MenuAccountRowView: NSView {
     /// The menu item for a row: the row as its view, the account in use ticked (the item's state says it too), a title and
     /// an action of its own for the menu's type-ahead and Return. A disabled row has no action.
     /// The caller may put its own `representedObject` or `tag` on it; the row keeps its handler in `target`.
-    public static func item(_ row: MenuAccountRow, words: MenuRowWords = .standard, columns: MenuRowColumns = .standard,
+    public static func item(_ row: MenuAccountRow, columns: MenuRowColumns = .standard,
                             addressFont: NSFont = MenuAccountRowView.font, blur: Bool? = nil,
                             pick: @escaping () -> Void) -> NSMenuItem {
-        let view = MenuAccountRowView(row: row, words: words, columns: columns, addressFont: addressFont, pick: pick)
+        let view = MenuAccountRowView(row: row, columns: columns, addressFont: addressFont, pick: pick)
         let item = NSMenuItem(title: "", action: row.enabled ? #selector(MenuAccountRowView.fire) : nil, keyEquivalent: "")
         item.target = view                       // (the item keeps its view, so its target lives as long as it does)
         item.isEnabled = row.enabled
@@ -161,8 +159,8 @@ public final class MenuAccountRowView: NSView {
     public var title: String {
         safe(row.prefix) + (row.isAdd ? "" : AddressText.sentence(address: row.address, blur: blurred)) + safe(row.tag)
     }
-    /// The second line's words: the usage line's, else the app's note, else nil.
-    public var secondLine: String? { row.usage?.words ?? row.note.map(safe) }
+    /// The second line's words: the app's note, else nil.
+    public var secondLine: String? { row.note.map(safe) }
     /// The hint, as drawn and as VoiceOver's help.
     public var hint: String? { row.hint.map(safe) }
     /// What VoiceOver reads, worked out on each call (so a change of the setting reaches it): the title, then the second
@@ -171,7 +169,7 @@ public final class MenuAccountRowView: NSView {
     /// The account in use says so, as a native ticked item does.
     /// A waiting row says so ("waiting"), with "selected" first when it is the account in use.
     public override func accessibilityValue() -> Any? {
-        let said = [row.inUse ? words.selected : nil, row.waiting ? words.waiting : nil].compactMap { $0 }
+        let said = [row.inUse ? Self.selectedWord : nil, row.waiting ? Self.waitingWord : nil].compactMap { $0 }
         return said.isEmpty ? nil : said.joined(separator: ", ")
     }
     /// What a press does, in the app's word ("Switch…").
@@ -193,7 +191,7 @@ public final class MenuAccountRowView: NSView {
     public var room: CGFloat { row.isAdd ? 0 : ink.room(for: row.address, blur: blurred) }
     /// Where the address starts: after the prefix (in the address's font).
     public var addressX: CGFloat { columns.addressX + Self.w(safe(row.prefix), addressFont) }
-    /// One line, or two with a usage line or a note.
+    /// One line, or two with a note.
     public var height: CGFloat { secondLine == nil ? lineH : secondTop + Self.secondLineH }
     /// The least width that shows it all: the address line (the prefix, the address's room, the tag, the hint) or the
     /// second line.
@@ -274,17 +272,6 @@ public final class MenuAccountRowView: NSView {
 
     // MARK: drawing
 
-    /// The colour of a usage level (ProfileCore.Level, the one colour rule): the menu's own greens and reds.
-    public static func color(_ level: Level) -> NSColor {
-        switch level {
-        case .none: return .secondaryLabelColor
-        case .green: return .systemGreen
-        case .amber: return .systemOrange
-        case .red: return .systemRed
-        case .crimson: return NSColor(srgbRed: 0.86, green: 0.15, blue: 0.24, alpha: 1)
-        }
-    }
-
     public override func draw(_ dirty: NSRect) {
         let on = lit
         if on {
@@ -305,9 +292,9 @@ public final class MenuAccountRowView: NSView {
         }
         // the leading column: the tick of the account in use just before the address, else the row's mark
         if row.inUse {
-            let tw = Self.w(words.tick, Self.tickFont)
+            let tw = Self.w(Self.tick, Self.tickFont)
             // centred on its own font's line, whatever the address's size
-            put(words.tick, Self.tickFont, text, x: max(1, columns.addressX - tw - Self.tickGap), y: mid - Self.textH(Self.tickFont) / 2)
+            put(Self.tick, Self.tickFont, text, x: max(1, columns.addressX - tw - Self.tickGap), y: mid - Self.textH(Self.tickFont) / 2)
         } else if row.marker == .hollowLamp {
             let d = Self.lampSize, r = NSRect(x: columns.markerX, y: mid - d / 2, width: d, height: d).insetBy(dx: 0.5, dy: 0.5)
             text.setStroke()
@@ -324,25 +311,8 @@ public final class MenuAccountRowView: NSView {
         if on, let hint {
             put(hint, Self.smallFont, quiet, x: bounds.maxX - Self.padX - Self.w(hint, Self.smallFont), y: mid - hs / 2)
         }
-        // the second line: the usage line's parts in their levels' colours (grey when old), its full limit, or the note
-        guard secondLine != nil else { return }
-        let y = secondTop, f = Self.smallFont, x0 = columns.addressX
-        if let u = row.usage {
-            if let full = u.full {
-                put(full, f, on ? text : u.grey || row.dimmed ? .tertiaryLabelColor : Self.color(.crimson), x: x0, y: y)
-                return
-            }
-            var x = x0
-            for (i, p) in u.parts.enumerated() {
-                if i > 0 { put(" · ", f, quiet, x: x, y: y); x += Self.w(" · ", f) }
-                let label = p.label + " "
-                put(label, f, quiet, x: x, y: y); x += Self.w(label, f)
-                let pct = "\(p.percent)%"
-                put(pct, f, on ? text : u.grey || row.dimmed ? .tertiaryLabelColor : Self.color(p.level), x: x, y: y); x += Self.w(pct, f)
-            }
-        } else if let note = row.note {
-            put(safe(note), f, quiet, x: x0, y: y)
-        }
+        // the second line: the app's note
+        if let note = row.note { put(safe(note), Self.smallFont, quiet, x: columns.addressX, y: secondTop) }
     }
 
     // (the blurred stand-in is made once per colour by `ink`, and made again if the appearance changes)
