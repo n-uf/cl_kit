@@ -629,8 +629,24 @@ do {
     check(!gate.offered(live), "the gate: a record that turns it off is seen")
     write(h + "/.claude-live/.claude.json", gb(#"{"tengu_cedar_ember":{"enabled":true,"version":3}}"#, at: fresh))
     check(gate.offered(live), "...and on again")
+    check(!gate.offered(live, now: Date().addingTimeInterval(25 * 3600)) && gate.offered(live),
+          "the gate: the same record a day and an hour later says nothing (the age is judged at each look, not kept)")
+    // the last sign-in is the app's own, passed in on each look; the kit keeps none
+    write(h + "/.claude-live/.claude.json", gb(cedarOn, at: fresh - 2 * hour))
+    check(gate.offered(live) && !gate.offered(live, notBefore: Date().addingTimeInterval(-3600))
+          && gate.offered(live, notBefore: Date().addingTimeInterval(-3 * 3600)) && gate.offered(live),
+          "the gate: a sign-in an hour ago over a cache fetched 2 hours ago: not offered; 3 hours ago: offered; none passed: offered (nothing kept)")
+    write(h + "/.claude-live/.claude.json", gb(cedarOn, at: fresh - 30 * 60 * 1000))
+    check(gate.offered(live, notBefore: Date().addingTimeInterval(-3600)),
+          "...and the cache Claude Code fetched again after the sign-in: offered")
+    try? fm.removeItem(atPath: h + "/.claude-live/.claude.json")
+    write(h + "/.claude-live/.claude.json", gb(cedarOn, at: fresh))
+    check(gate.offered(live), "the gate: the record removed and written again: on again")
     try? fm.removeItem(atPath: h + "/.claude-live/.claude.json")
     check(!gate.offered(live) && gate.flags(live) == nil, "...and the record gone")
+    check(WeekReset.flags(record: h + "/.claude-dir/.claude.json") == nil && WeekReset.Gate().flags(AuthFolder(path: "~/.claude-dir", home: h)) == nil
+          && WeekReset.Gate().flags(AuthFolder(path: "~/.claude-fifo", home: h)) == nil,
+          "the shared gate's reader too: a folder in the record's place, a FIFO: nothing")
     write(h + "/real.json", gb(#"{"tengu_cedar_ember":{"enabled":false,"version":4}}"#, at: fresh))
     check(!gate.offered(AuthFolder(path: "~/.claude-link", home: h)), "the gate: a change behind a link is seen")
 
