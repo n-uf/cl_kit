@@ -37,6 +37,15 @@ func profile(_ name: String) -> AuthFolder {
     mkdir(p)
     return AuthFolder(path: p, isDefault: false, home: home)
 }
+/// The Claude Code the hooks were made for, as `claude --version` answers.
+let version = "2.1.326 (Claude Code)"
+@discardableResult
+func installing(helper: String, log: String, folder: AuthFolder, backup: URL?) throws -> ClaudeSettings.Change {
+    try Waiting.install(helper: helper, log: log, folder: folder, backup: backup, claudeVersion: version)
+}
+func planning(helper: String, log: String, folder: AuthFolder) throws -> ClaudeSettings.Change {
+    try Waiting.planInstall(helper: helper, log: log, folder: folder, claudeVersion: version)
+}
 let helper = home + "/App Support/cl kit's helper/waiting-hook"
 let log = home + "/App Support/logs/main.log"
 mkdir((helper as NSString).deletingLastPathComponent)
@@ -111,7 +120,7 @@ do {
         write(path, original)
         let before = json(path)
         do {
-            let plan = try Waiting.planInstall(helper: helper, log: log, folder: f)
+            let plan = try planning(helper: helper, log: log, folder: f)
             check(text(path) == original, "\(name): planning writes nothing")
             check(!plan.isEmpty && plan.added.joined().contains("waiting-hook"), "\(name): the plan adds the helper's entries: \(plan.added.count)")
             try ClaudeSettings(folder: f).apply(plan, backup: nil)
@@ -128,7 +137,7 @@ do {
                 check(same(Array(has.prefix(was.count)), was), "\(name): the person's \(event) hooks first, unchanged")
             }
             // installed again: nothing to do
-            check(try Waiting.planInstall(helper: helper, log: log, folder: f).isEmpty, "\(name): installing again changes nothing")
+            check(try planning(helper: helper, log: log, folder: f).isEmpty, "\(name): installing again changes nothing")
             // removed: the very bytes
             let removal = try Waiting.remove(helper: helper, folder: f, backup: nil)
             check(!removal.isEmpty, "\(name): the removal takes something out")
@@ -146,7 +155,7 @@ do {
     let backup = URL(fileURLWithPath: home + "/App Support/backup-new.json")
     try? fm.removeItem(at: backup)
     do {
-        let c = try Waiting.install(helper: helper, log: log, folder: f, backup: backup)
+        let c = try installing(helper: helper, log: log, folder: f, backup: backup)
         check(c.before == nil && fm.fileExists(atPath: path), "no file: one made")
         check(mode(path) == 0o600, "a new settings file is owner-only: \(String(mode(path), radix: 8))")
         check(!fm.fileExists(atPath: backup.path), "no file before: no backup")
@@ -168,7 +177,7 @@ do {
     write(s.path, userFile)
     let backup = URL(fileURLWithPath: home + "/App Support/backup-mixed.json")
     do {
-        try Waiting.install(helper: helper, log: log, folder: f, backup: backup)
+        try installing(helper: helper, log: log, folder: f, backup: backup)
         check(bytes(backup.path) == Data(userFile.utf8), "the backup is the file as it was, byte for byte")
         check(mode(backup.path) == 0o600, "the backup is owner-only")
 
@@ -195,15 +204,15 @@ do {
     let g = profile(".claude-moved")
     let old = home + "/Old Place/waiting-hook"
     do {
-        try Waiting.install(helper: old, log: log, folder: g, backup: nil)
-        try Waiting.install(helper: helper, log: log, folder: g, backup: nil)
+        try installing(helper: old, log: log, folder: g, backup: nil)
+        try installing(helper: helper, log: log, folder: g, backup: nil)
         check(ourEntries(json(ClaudeSettings(folder: g).path)).count == 6, "two helpers: each has its own entries")
         try Waiting.remove(helper: old, folder: g, backup: nil)
         let o = json(ClaudeSettings(folder: g).path)
         check(ourEntries(o) == Waiting.hooks.map(\.event).sorted(), "the old helper's out, the new one's in")
         // the log moved: one set, the new log
         let log2 = home + "/App Support/logs/main-2.log"
-        try Waiting.install(helper: helper, log: log2, folder: g, backup: nil)
+        try installing(helper: helper, log: log2, folder: g, backup: nil)
         let o2 = json(ClaudeSettings(folder: g).path)
         check(ourEntries(o2).count == 6 && Waiting.installed(helper: helper, log: log2, folder: g)
               && !Waiting.installed(helper: helper, log: log, folder: g), "installed with another log: one set, the new log")
@@ -213,7 +222,7 @@ do {
     let d = Waiting.details(helper: helper, log: log)
     let dj = (try? JSONSerialization.jsonObject(with: Data(d.utf8))) as? [String: Any]
     let h = profile(".claude-details")
-    _ = try? Waiting.install(helper: helper, log: log, folder: h, backup: nil)
+    _ = try? installing(helper: helper, log: log, folder: h, backup: nil)
     check(dj != nil && same(dj, json(ClaudeSettings(folder: h).path)), "Details is the exact JSON added")
     for hk in Waiting.hooks {
         let g = (((dj?["hooks"] as? [String: Any])?[hk.event] as? [Any])?.first as? [String: Any])?["hooks"] as? [[String: Any]]
@@ -223,6 +232,9 @@ do {
     }
     check(Waiting.hooks.map(\.event) == ["Notification", "UserPromptSubmit", "PostToolBatch", "Stop", "StopFailure", "SessionEnd"],
           "the six hooks")
+    let noteGroup = ((dj?["hooks"] as? [String: Any])?["Notification"] as? [Any])?.first as? [String: Any]
+    check(noteGroup?["matcher"] as? String == "permission_prompt|worker_permission_prompt|elicitation_dialog|elicitation_url_dialog|agent_needs_input"
+          && Waiting.hooks.filter { $0.matcher != nil }.map(\.event) == ["Notification"], "Notification only for its five ask kinds; the others for all")
     check(Waiting.hooks.filter(\.async).map(\.event) == ["Notification", "UserPromptSubmit", "PostToolBatch"]
           && Waiting.hooks.filter { !$0.async }.allSatisfy { $0.timeout == 1 }, "async for the asks and clears; Stop, StopFailure, SessionEnd wait a second at most")
     check(Waiting.command(helper: "/A B/it's", log: "/L/l.log", event: "Stop") == #"[ -x '/A B/it'\''s' ] && '/A B/it'\''s' '/L/l.log' Stop; exit 0"#,
@@ -233,7 +245,7 @@ do {
 do {
     let f = profile(".claude-hostile")
     let s = ClaudeSettings(folder: f)
-    func install() throws -> Any { try Waiting.install(helper: helper, log: log, folder: f, backup: nil) }
+    func install() throws -> Any { try installing(helper: helper, log: log, folder: f, backup: nil) }
 
     // a link: refused, its target untouched
     let target = home + "/dotfiles-settings.json"
@@ -284,13 +296,13 @@ do {
 
     // no folder: refused, never made
     let gone = AuthFolder(path: home + "/.claude-gone", isDefault: false, home: home)
-    check(refusal({ try Waiting.install(helper: helper, log: log, folder: gone, backup: nil) }) == .noFolder, "no folder: refused")
+    check(refusal({ try installing(helper: helper, log: log, folder: gone, backup: nil) }) == .noFolder, "no folder: refused")
     check(!fm.fileExists(atPath: gone.path), "the folder never made")
 
     // changed between the plan and the write: nothing written
     write(s.path, userFile)
     do {
-        let plan = try Waiting.planInstall(helper: helper, log: log, folder: f)
+        let plan = try planning(helper: helper, log: log, folder: f)
         write(s.path, userFile + " ")
         check(refusal({ try s.apply(plan, backup: nil) }) == .changedMeanwhile, "changed meanwhile: refused")
         check(text(s.path) == userFile + " ", "the newer file kept")
@@ -299,7 +311,7 @@ do {
     // a backup that can't be written: nothing written
     write(s.path, userFile)
     do {
-        let plan = try Waiting.planInstall(helper: helper, log: log, folder: f)
+        let plan = try planning(helper: helper, log: log, folder: f)
         check(refusal({ try s.apply(plan, backup: URL(fileURLWithPath: home + "/no such folder/b.json")) }) == .backupFailed, "no backup: refused")
         check(text(s.path) == userFile, "and nothing written")
     } catch { check(false, "backup: \(error)") }
@@ -307,10 +319,81 @@ do {
     // the mode kept; no temp file left
     write(s.path, userFile)
     chmod(s.path, 0o640)
-    _ = try? Waiting.install(helper: helper, log: log, folder: f, backup: nil)
+    _ = try? installing(helper: helper, log: log, folder: f, backup: nil)
     check(mode(s.path) == 0o640, "the file's mode kept: \(String(mode(s.path), radix: 8))")
     let left = ((try? fm.contentsOfDirectory(atPath: f.path)) ?? []).filter { $0.hasSuffix(".tmp") }
     check(left.isEmpty, "no temp file left: \(left)")
+
+    // a temp file left by a run that ended half-way: swept once an hour old; a young one, or someone else's name, kept
+    let stale = f.path + "/.settings.json.99999.dead0000.tmp", young = f.path + "/.settings.json.99998.live0000.tmp"
+    let other = f.path + "/.other.json.1.x.tmp"
+    for p in [stale, young, other] { write(p, "half") }
+    try? fm.setAttributes([.modificationDate: Date().addingTimeInterval(-7200)], ofItemAtPath: stale)
+    try? fm.setAttributes([.modificationDate: Date().addingTimeInterval(-7200)], ofItemAtPath: other)
+    write(s.path, userFile)
+    _ = try? installing(helper: helper, log: log, folder: f, backup: nil)
+    check(!fm.fileExists(atPath: stale) && fm.fileExists(atPath: young) && fm.fileExists(atPath: other), "a stale temp swept; a young one and another file's kept")
+
+    // the file's extended attributes kept through the rename
+    write(s.path, userFile)
+    setxattr(s.path, "com.example.note", "kept", 4, 0, 0)
+    _ = try? installing(helper: helper, log: log, folder: f, backup: nil)
+    var note = [UInt8](repeating: 0, count: 8)
+    check(getxattr(s.path, "com.example.note", &note, 8, 0, 0) == 4 && Array(note.prefix(4)) == Array("kept".utf8), "extended attributes kept")
+
+    // a hard link: refused, both names untouched
+    write(s.path, userFile)
+    let twin = home + "/settings-twin.json"
+    try? fm.removeItem(atPath: twin)
+    link(s.path, twin)
+    check(refusal(install) == .hardLink, "a hard-linked settings.json: refused")
+    check(text(s.path) == userFile && text(twin) == userFile, "both names untouched")
+    try? fm.removeItem(atPath: twin)
+
+    // Claude Code too old, or its version not known: refused before the file is even read
+    write(s.path, userFile)
+    for (v, ok) in [("2.1.326 (Claude Code)", true), ("2.1.400", true), ("2.2.0", true), ("3.0", true), ("2.1.325 (Claude Code)", false),
+                    ("1.9.999", false), ("2.1", false), ("Claude Code", false)] {
+        check(Waiting.versionOK(v) == ok, "version \(v): \(ok ? "new enough" : "too old or not known")")
+    }
+    check(!Waiting.versionOK(nil), "no version: not known")
+    do {
+        _ = try Waiting.planInstall(helper: helper, log: log, folder: f, claudeVersion: "2.1.300 (Claude Code)")
+        check(false, "too old: should be refused")
+    } catch let r as Waiting.Refusal {
+        check(r == .claudeTooOld(found: "2.1.300 (Claude Code)", minimum: Waiting.minimumClaude) && r.reason.contains("2.1.326"), "too old: refused, a plain reason: \(r.reason)")
+    } catch { check(false, "too old: \(error)") }
+    check(text(s.path) == userFile, "too old: untouched")
+}
+
+// ============ 3b. the safety net: a plan whose text means something else is refused ============
+do {
+    let f = profile(".claude-net")
+    let s = ClaudeSettings(folder: f)
+    write(s.path, "{\n  \"allow\": [\n    \"a\",\n    \"b\"\n  ]\n}\n")
+    // a match that answers differently each time it is asked: the splice and the parsed edit disagree
+    var n = 0
+    let fickle: (Any) -> Bool = { _ in n += 1; return n % 2 == 1 }
+    check(refusal({ try s.plan([.remove(["allow"], where: fickle, prune: false)]) }) == .unsafeEdit, "text and meaning apart: unsafeEdit")
+    // strictly: true isn't 1
+    check(!ClaudeSettings.same(NSNumber(value: true), NSNumber(value: 1)) && ClaudeSettings.same(NSNumber(value: 1), NSNumber(value: 1.0))
+          && !ClaudeSettings.same(["a": 1], ["a": true]) && ClaudeSettings.same(["a": [1, "x", NSNull()]], ["a": [1, "x", NSNull()]]),
+          "the comparison is strict: a boolean is never a number")
+    // an entry of ours with "async": 1 isn't ours as installed
+    let h = profile(".claude-async1")
+    _ = try? installing(helper: helper, log: log, folder: h, backup: nil)
+    let p = ClaudeSettings(folder: h).path
+    let swapped = text(p).replacingOccurrences(of: "\"async\": true", with: "\"async\": 1")
+    write(p, swapped)
+    check(!Waiting.installed(helper: helper, log: log, folder: h), "\"async\": 1 isn't installed as it should be")
+    // duplicate keys: refused, or edited so the result is still right; never broken
+    write(s.path, "{\"hooks\": {\"Stop\": []}, \"hooks\": {}}")
+    let before = text(s.path)
+    if let r = refusal({ try installing(helper: helper, log: log, folder: f, backup: nil) }) {
+        check(r == .unsafeEdit && text(s.path) == before, "duplicate keys: refused (\(r)), untouched")
+    } else {
+        check(json(s.path) != nil && Waiting.installed(helper: helper, log: log, folder: f), "duplicate keys: still JSON, installed")
+    }
 }
 
 // ============ 4. the writer for a permissions editor: permissions.allow ============
@@ -344,21 +427,44 @@ do {
 // ============ 5. hooks switched off ============
 do {
     let f = profile(".claude-off")
-    let managed = home + "/managed-settings.json"
-    try? fm.removeItem(atPath: managed)
+    let file = home + "/managed-settings.json", dropIns = home + "/managed-settings.d"
+    let machine = home + "/Managed Preferences/com.anthropic.claudecode.plist", user = home + "/Managed Preferences/ann/com.anthropic.claudecode.plist"
+    for p in [file, dropIns, home + "/Managed Preferences"] { try? fm.removeItem(atPath: p) }
+    mkdir(dropIns); mkdir(home + "/Managed Preferences/ann")
+    let managed = Waiting.Managed(file: file, dropIns: dropIns, plists: [machine, user])
     let s = ClaudeSettings(folder: f)
-    check(Waiting.hooksOff(folder: f, managed: managed) == nil, "nothing says so: hooks may run")
+    func plist(_ p: String, _ o: [String: Any]) {
+        try? PropertyListSerialization.data(fromPropertyList: o, format: .binary, options: 0).write(to: URL(fileURLWithPath: p))
+    }
+    // an administrator's drop-in, and a device manager's profile, by key names only
+    write(dropIns + "/10-team.json", "{\"model\": \"opus\"}")
+    write(dropIns + "/20-hooks.json", "{\"allowManagedHooksOnly\": true}")
+    write(dropIns + "/30-notes.txt", "{\"disableAllHooks\": true}")
+    check(Waiting.hooksOff(folder: f, managed: managed) == .managedOnly(path: dropIns + "/20-hooks.json"), "a drop-in (*.json only): managed hooks only")
+    try? fm.removeItem(atPath: dropIns + "/20-hooks.json")
+    plist(user, ["disableAllHooks": true])
+    check(Waiting.hooksOff(folder: f, managed: managed) == .disabled(path: user), "a device manager's profile for the user: hooks off")
+    plist(user, ["disableAllHooks": 1])
+    check(Waiting.hooksOff(folder: f, managed: managed) == nil, "a number isn't true")
+    plist(machine, ["allowManagedHooksOnly": true])
+    check(Waiting.hooksOff(folder: f, managed: managed) == .managedOnly(path: machine), "a device manager's profile for the Mac: managed hooks only")
+    for p in [machine, user] { try? fm.removeItem(atPath: p) }
+    check(Waiting.Managed.mac.dropIns == "/Library/Application Support/ClaudeCode/managed-settings.d"
+          && Waiting.Managed.mac.plists.first == "/Library/Managed Preferences/com.anthropic.claudecode.plist", "the Mac's places")
+    let managedFile = file
+    let managedLegacy = managed
+    check(Waiting.hooksOff(folder: f, managed: managedLegacy) == nil, "nothing says so: hooks may run")
     write(s.path, "{\"disableAllHooks\": true}")
-    check(Waiting.hooksOff(folder: f, managed: managed) == .disabled(path: s.path), "the profile's disableAllHooks")
+    check(Waiting.hooksOff(folder: f, managed: managedLegacy) == .disabled(path: s.path), "the profile's disableAllHooks")
     write(s.path, "{\"disableAllHooks\": \"true\", \"allowManagedHooksOnly\": true}")
-    check(Waiting.hooksOff(folder: f, managed: managed) == nil, "a string isn't true; allowManagedHooksOnly in the profile's own settings counts for nothing")
+    check(Waiting.hooksOff(folder: f, managed: managedLegacy) == nil, "a string isn't true; allowManagedHooksOnly in the profile's own settings counts for nothing")
     write(f.path + "/remote-settings.json", "{\"allowManagedHooksOnly\": true}")
-    check(Waiting.hooksOff(folder: f, managed: managed) == .managedOnly(path: f.path + "/remote-settings.json"), "remote settings: managed hooks only")
+    check(Waiting.hooksOff(folder: f, managed: managedLegacy) == .managedOnly(path: f.path + "/remote-settings.json"), "remote settings: managed hooks only")
     try? fm.removeItem(atPath: f.path + "/remote-settings.json")
-    write(managed, "{\"disableAllHooks\": true}")
-    check(Waiting.hooksOff(folder: f, managed: managed) == .disabled(path: managed), "managed settings: all hooks off")
-    write(managed, "not json")
-    check(Waiting.hooksOff(folder: f, managed: managed) == nil, "a managed file that isn't JSON: says nothing")
+    write(managedFile, "{\"disableAllHooks\": true}")
+    check(Waiting.hooksOff(folder: f, managed: managedLegacy) == .disabled(path: managedFile), "managed settings: all hooks off")
+    write(managedFile, "not json")
+    check(Waiting.hooksOff(folder: f, managed: managedLegacy) == nil, "a managed file that isn't JSON: says nothing")
     check(Waiting.managedSettings == "/Library/Application Support/ClaudeCode/managed-settings.json", "the managed settings' place")
 }
 
@@ -398,17 +504,20 @@ do {
         hook("Notification", ["notification_type": t], env: ["CLAUDE_PID": "4242", "CLAUDE_CODE_SESSION_ATTENDED": "1"])
     }
     hook("Stop", ["background_tasks": [["id": "b1"]]])
-    hook("Stop", ["background_tasks": []])
+    hook("Stop", ["session_crons": [["id": "loop-1", "cron": "*/5 * * * *"]]])
+    hook("Stop", ["background_tasks": [], "session_crons": []])
     hook("Stop")
     hook("StopFailure", ["error": secret])
     hook("UserPromptSubmit")
-    hook("PostToolBatch")
+    hook("PostToolBatch")   // nothing pending any more: nothing
     hook("SessionEnd", ["reason": "clear"])
     hook("PreToolUse")   // not one of ours: nothing
     let e = events(hl)
     let whats = e.map { ev -> String in if case .wait(let r) = ev.kind { return r.rawValue }; return "clear" }
-    check(whats == ["needsPermission", "needsPermission", "question", "question", "question", "paused", "finished", "finished", "failed", "clear", "clear", "clear"],
-          "each event's reason; idle_prompt, auth_success and other events write nothing: \(whats)")
+    check(whats == ["needsPermission", "needsPermission", "question", "question", "question", "paused", "paused", "finished", "finished", "failed", "clear"],
+          "each event's reason (crons: paused); idle_prompt, auth_success, other events and clears with nothing pending write nothing: \(whats)")
+    check(!fm.fileExists(atPath: Waiting.pending(hl) + "/sess-1"), "the clear took the session's pending mark")
+    check(mode(Waiting.pending(hl)) == 0o700, "the pending folder is owner-only")
     check(text(hl).split(separator: "\n").count == e.count, "every line is one the reader takes")
     check(e.allSatisfy { $0.session == "sess-1" }, "the session from the payload")
     check(e.first?.pid == 4242 && e.first?.attended == true && e.last?.pid == nil && e.last?.attended == nil, "pid and attended from the environment, when given")
@@ -421,11 +530,49 @@ do {
 
     // the environment's session first; a hostile one cleaned; none at all: nothing
     try? fm.removeItem(atPath: hl)
-    _ = run(helper, [hl, "PostToolBatch"], input: "{}", env: ["CLAUDE_CODE_SESSION_ID": "env-sess"])
-    _ = run(helper, [hl, "UserPromptSubmit"], input: payload(["session_id": "../x; rm -rf ~"]))
-    _ = run(helper, [hl, "UserPromptSubmit"], input: "not json")
+    _ = run(helper, [hl, "Stop"], input: payload(["session_id": "payload-sess"]), env: ["CLAUDE_CODE_SESSION_ID": "env-sess"])
+    _ = run(helper, [hl, "Stop"], input: payload(["session_id": "../x; rm -rf ~"]))
+    _ = run(helper, [hl, "Stop"], input: "not json")
     _ = run(helper, [hl, "Stop"], input: "")
     check(events(hl).map(\.session) == ["env-sess", "xrm-rf"], "the environment's session; a hostile one cleaned; none: no line: \(events(hl).map(\.session))")
+    check(((try? fm.contentsOfDirectory(atPath: Waiting.pending(hl))) ?? []).sorted() == ["env-sess", "xrm-rf"], "a mark per session waiting, by its cleaned id")
+
+    // a subagent's tool batch never clears the session's ask; the session's own does
+    try? fm.removeItem(atPath: hl)
+    try? fm.removeItem(atPath: Waiting.pending(hl))
+    _ = run(helper, [hl, "Notification"], input: payload(["session_id": "main", "cwd": "/w", "notification_type": "permission_prompt"]))
+    let sub = #"{"session_id":"main","transcript_path":"/t","cwd":"/w","permission_mode":"default","agent_id":"agent-7","agent_type":"general","hook_event_name":"PostToolBatch","tool_calls":[]}"#
+    _ = run(helper, [hl, "PostToolBatch"], input: sub)
+    _ = run(helper, [hl, "PostToolBatch"], input: sub, env: ["CLAUDE_CODE_SESSION_ID": "main"])
+    check(events(hl).count == 1 && fm.fileExists(atPath: Waiting.pending(hl) + "/main"), "a subagent's batch (agent_id): nothing written, the ask still pending")
+    let mainBatch = #"{"session_id":"main","cwd":"/w","hook_event_name":"PostToolBatch","tool_calls":[{"input":{"command":"echo \",\"agent_id\":\"x\""}}]}"#
+    _ = run(helper, [hl, "PostToolBatch"], input: mainBatch)
+    check(events(hl).map(\.kind) == [.wait(.needsPermission), .clear], "the session's own batch (an agent_id only inside a string): cleared")
+    check(!fm.fileExists(atPath: Waiting.pending(hl) + "/main"), "and its mark gone")
+    _ = run(helper, [hl, "PostToolBatch"], input: mainBatch)
+    check(events(hl).count == 2, "another batch with nothing pending: nothing written")
+
+    // a Stop whose input is larger than 256 KB, its background tasks last: still paused
+    try? fm.removeItem(atPath: hl)
+    let big = #"{"session_id":"big","cwd":"/w","last_assistant_message":""# + String(repeating: "x", count: 400_000) + #"","background_tasks":[{"id":"b"}]}"#
+    _ = run(helper, [hl, "Stop"], input: big)
+    check(events(hl).map(\.kind) == [.wait(.paused)], "a 400 KB Stop with background tasks: paused")
+
+    // the app gone: nothing at all; there: written
+    try? fm.removeItem(atPath: hl)
+    let appDir = home + "/Applications/Sample.app"
+    mkdir(appDir)
+    _ = run(helper, [hl, "Stop", appDir], input: payload(["session_id": "with-app"]))
+    _ = run(helper, [hl, "Stop", home + "/Applications/Gone.app"], input: payload(["session_id": "no-app"]))
+    check(events(hl).map(\.session) == ["with-app"], "the app there: a line; the app gone: nothing")
+    check(Waiting.command(helper: "/h", log: "/l", event: "Stop", app: "/Applications/A B.app") == "[ -x '/h' ] && '/h' '/l' Stop '/Applications/A B.app'; exit 0",
+          "the command names the app")
+
+    // a log past its cap: nothing appended
+    write(hl, String(repeating: "\n", count: Waiting.logCap))
+    _ = run(helper, [hl, "Stop"], input: payload(["session_id": "capped"]))
+    check((try? fm.attributesOfItem(atPath: hl)[.size] as? Int) == Waiting.logCap, "a log at its cap: nothing appended")
+    try? fm.removeItem(atPath: hl)
 
     // a folder with tabs, newlines and %, and one far too long: escaped, cut at the front, the line still short
     try? fm.removeItem(atPath: hl)
@@ -438,7 +585,8 @@ do {
     check(oe.count == 3 && oe[0].cwd == odd, "tabs, newlines and % in a folder: escaped and back: \(oe.first?.cwd.debugDescription ?? "")")
     check(oe.count == 3 && oe[1].cwd.hasPrefix("…") && oe[1].cwd.hasSuffix("/tail-dir") && text(hl).utf8.count < 3 * 512,
           "a very long folder: cut at the front, its last name kept")
-    check(oe.count == 3 && oe[2].cwd == home, "no cwd in the payload: the hook's own folder")
+    let real = { (p: String) in URL(fileURLWithPath: p).resolvingSymlinksInPath().path }
+    check(oe.count == 3 && real(oe[2].cwd) == real(home), "no cwd in the payload: the hook's own folder")
     check(Waiting.Row(session: "s", reason: .finished, since: t0, cwd: oe.count == 3 ? oe[1].cwd : "").folder == "tail-dir", "the row's folder name")
 
     // nowhere to write, or a link where the log is: exit 0, nothing written through
@@ -465,12 +613,13 @@ do {
     for n in 0..<40 {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: helper)
-        p.arguments = [hl, n % 2 == 0 ? "Stop" : "PostToolBatch"]
+        p.arguments = [hl, n % 2 == 0 ? "Stop" : "Notification"]
         p.environment = ["PATH": "/usr/bin:/bin", "CLAUDE_CODE_SESSION_ID": "c-\(n)", "CLAUDE_PID": String(1000 + n)]
         let i = Pipe()
         p.standardInput = i; p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
         if (try? p.run()) != nil {
-            try? i.fileHandleForWriting.write(contentsOf: Data(payload(["cwd": "/w/p-\(n)/" + String(repeating: "x", count: 200)]).utf8))
+            try? i.fileHandleForWriting.write(contentsOf: Data(payload(["cwd": "/w/p-\(n)/" + String(repeating: "x", count: 200),
+                                                                         "notification_type": "permission_prompt"]).utf8))
             try? i.fileHandleForWriting.close()
             ps.append(p)
         }
@@ -575,11 +724,13 @@ do {
 // ============ 9. Claude Code's status file, read tolerantly ============
 do {
     func d(_ s: String) -> Waiting.SessionFile? { Waiting.SessionFile.decode(Data(s.utf8)) }
-    check(d(#"{"sessionId":"s1","procStart":"Mon 9:41","status":"waiting","waitingFor":"permission","extra":[1]}"#)
-          == Waiting.SessionFile(sessionId: "s1", procStart: "Mon 9:41", status: .waiting, waitingFor: "permission"), "every field")
-    check(d(#"{"status":"BUSY","procStart":1796000000}"#) == Waiting.SessionFile(procStart: "1796000000", status: .busy), "case and a number")
+    check(d(#"{"sessionId":"s1","procStart":"Mon 9:41","status":"waiting","waitingFor":"permission","statusUpdatedAt":1796000005000,"extra":[1]}"#)
+          == Waiting.SessionFile(sessionId: "s1", status: .waiting, waitingFor: "permission", updatedAt: at(5)), "every field, statusUpdatedAt in ms")
+    check(d(#"{"status":"BUSY"}"#) == Waiting.SessionFile(status: .busy), "case")
     check(d(#"{"status":"napping"}"#)?.status == .other("napping"), "a status it doesn't know: kept as it is")
-    check(d(#"{"sessionId":7,"status":3,"waitingFor":{"a":1},"procStart":true}"#) == Waiting.SessionFile(), "wrong kinds: ignored")
+    check(d(#"{"sessionId":7,"status":3,"waitingFor":{"a":1},"statusUpdatedAt":true}"#) == Waiting.SessionFile(), "wrong kinds: ignored")
+    check(d(#"{"statusUpdatedAt":"1796000005000"}"#) == Waiting.SessionFile() && d(#"{"statusUpdatedAt":-4}"#) == Waiting.SessionFile(),
+          "statusUpdatedAt as text or below zero: ignored")
     check(d("{}") == Waiting.SessionFile(), "empty: nothing said")
     check(d("[]") == nil && d("nope") == nil && d("") == nil, "not an object: nil")
 
@@ -594,6 +745,12 @@ do {
     write(f.path + "/sessions/100.json", #"{"sessionId":"s1","status":"busy"}"#)
     let l = ss.look(row(100))
     check(l.file?.status == .busy && l.written != nil && !l.gone, "a status file: read, with when it was written")
+    // statusUpdatedAt over the file's modification time: the file rewritten now, its status set before the row began
+    write(f.path + "/sessions/100.json", #"{"sessionId":"s1","status":"busy","statusUpdatedAt":1795999990000}"#)
+    let l2 = ss.look(row(100))
+    check(l2.written == at(-10) && Waiting.keeps(row(100), now: at(1), look: l2), "statusUpdatedAt decides when the status was set: before the row, so kept")
+    write(f.path + "/sessions/100.json", #"{"sessionId":"s1","status":"busy","statusUpdatedAt":1796000002000}"#)
+    check(!Waiting.keeps(row(100), now: at(3), look: ss.look(row(100))), "set busy after the row began: dropped")
     try? fm.removeItem(atPath: f.path + "/sessions/100.json")
     check(ss.look(row(100)) == Waiting.Look(gone: true), "a status file seen, then gone: the session ended")
     try? fm.createSymbolicLink(atPath: f.path + "/sessions/200.json", withDestinationPath: home + "/elsewhere.txt")
@@ -682,10 +839,25 @@ do {
     append(Waiting.Event(time: at(1040), hook: "Notification", kind: .wait(.question), session: "new", pid: 12, cwd: "/w/docs-site"))
     clock = at(1041)
     check(b.refresh().arrived.map(\.session) == ["new"], "asked again: told again")
+    // answered and asked again between two refreshes: the same id, a new time, told again
+    append(Waiting.Event(time: at(1042), hook: "PostToolBatch", kind: .clear, session: "new", pid: 12))
+    append(Waiting.Event(time: at(1043), hook: "Notification", kind: .wait(.question), session: "new", pid: 12, cwd: "/w/docs-site"))
+    clock = at(1044)
+    check(b.refresh().arrived.map(\.session) == ["new"], "answered and asked again between refreshes: told again")
     // a crash: the pid gone
     alive.remove(11)
     clock = at(1050)
     check(b.refresh().rows.map(\.session) == ["third", "new"], "a session that died: gone")
+    // the helper's pending marks: a session that left no word goes after an hour; a waiting one's stays
+    let marks = Waiting.pending(p)
+    mkdir(marks)
+    for s in ["third", "crashed", "fresh"] { write(marks + "/" + s, "") }
+    let old = Date(timeIntervalSince1970: at(1050).timeIntervalSince1970 - 4000)
+    for s in ["third", "crashed"] { try? fm.setAttributes([.modificationDate: old], ofItemAtPath: marks + "/" + s) }
+    try? fm.setAttributes([.modificationDate: at(1040)], ofItemAtPath: marks + "/fresh")
+    clock = at(1200)
+    _ = b.refresh()
+    check(((try? fm.contentsOfDirectory(atPath: marks)) ?? []).sorted() == ["fresh", "third"], "an hour-old mark without a row: gone; a row's, and a young one: kept")
     // an hour on: all gone
     clock = at(5000)
     check(b.refresh().rows.isEmpty, "an hour on: nothing")
