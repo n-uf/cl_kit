@@ -2,7 +2,7 @@
 # The one entry point for cl_kit's check suites. Run here, or on an app's vendored copy (Vendor/cl_kit-<tag>/Checks/run.sh):
 # it always checks the tree it is in.
 #
-#   Checks/run.sh [core|runs|auth|claudesignin|nokeychain|addressprivacy|menurows|all] [--no-build]
+#   Checks/run.sh [core|runs|auth|waiting|claudesignin|nokeychain|addressprivacy|menurows|all] [--no-build]
 #
 #   core          ProfileCore (Core/), compiled against it only: ids, standby, limits, times, levels, a sign-in item, the
 #                 headline and the display value; its lint: Foundation only, no app's paths, files, words or global state
@@ -11,6 +11,10 @@
 #   auth          ClaudeAuth (Auth/), compiled against it, Runs and ProfileCore only, with a fake claude and Terminal: the
 #                 folder's item names, the one answer, the watch, sign-in, renew, sign-out; its lint: no Keychain read,
 #                 never logs
+#   waiting       Waiting on you and the settings writer (Auth/Waiting*.swift, Auth/Settings.swift), compiled against
+#                 ClaudeAuth: install and remove byte-identical beside a person's hooks, refusals, the helper run with zsh
+#                 (one whole line per event, nothing printed, nothing secret), every event sequence, the status files,
+#                 the log's rotation, the board
 #   claudesignin  ClaudeSignIn (Auth/ClaudeSignIn.swift) against a stand-in Terminal and a stand-in `claude auth login`
 #                 (Checks/claudesignin/bin), Terminal's preferences in memory. Lints first: no Keychain, no real Terminal
 #                 preferences
@@ -42,14 +46,14 @@ LOCK=/private/tmp/cl_kit-build.lock
 suites=(); build=1
 for a in "$@"; do
   case "$a" in
-    core|runs|auth|claudesignin|nokeychain|addressprivacy|menurows) suites+=("$a") ;;
-    all) suites+=(core runs auth claudesignin nokeychain addressprivacy menurows) ;;
+    core|runs|auth|waiting|claudesignin|nokeychain|addressprivacy|menurows) suites+=("$a") ;;
+    all) suites+=(core runs auth waiting claudesignin nokeychain addressprivacy menurows) ;;
     --no-build) build=0 ;;
-    -h|--help) sed -n '2,34p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,38p' "$0"; exit 0 ;;
     *) echo "unknown argument: $a" >&2; exit 64 ;;
   esac
 done
-[[ ${#suites[@]} -gt 0 ]] || suites=(core runs auth claudesignin nokeychain addressprivacy menurows)
+[[ ${#suites[@]} -gt 0 ]] || suites=(core runs auth waiting claudesignin nokeychain addressprivacy menurows)
 
 # swiftc through one lock, so parallel runs (this tree and a vendored copy) take turns
 locked() { /usr/bin/lockf -k "$LOCK" "$@"; }
@@ -91,7 +95,7 @@ compile_suite() {   # compile_suite SUITE: Checks/<suite>/main.swift against the
   [[ -x "$bin" ]] || { echo "compile failed: $bin" >&2; return 1; }
 }
 
-run_simple() {   # core, runs, auth
+run_simple() {   # core, runs, auth, waiting
   compile_suite "$1" || return 1
   run_binary "$1" "$WORK/$1/cl_kit-checks-$1"
 }
