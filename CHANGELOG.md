@@ -30,14 +30,18 @@ writer that adds the hooks behind them. Additions only; no source breaks.
   - The helper (`helperScript`, `writeHelper`): zsh, its own time taken first, one line under 512 bytes appended with
     one write, nothing printed, exit 0 always; the command runs it only while it is there and passes the app's bundle
     (`[ -x … ] && … '<app>'; exit 0`), the helper doing nothing once the bundle is gone or the log is past `logCap`
-    (4 MB). A clear is written only for a session marked pending (`<log>.pending/<session>`, made by its wait), so most
-    tool batches stop at a file test, and never for a subagent's batch (its input names an `agent_id`), so a subagent
-    can't clear the session's ask. A Stop's input is read whole (up to 8 MB). Kept: the event, the reason, the session,
-    the pid, attended, the folder, the time; never a message, prompt, tool input, answer or transcript path.
+    (4 MB). A clear is written only for a session marked pending (`<log>.pending/<session>`, made by its wait before its
+    line and its time refreshed by each wait; install makes the folder, `preparePending` repairs it), so most tool
+    batches stop at a file test, and never for a subagent's batch (an `agent_id` among the fields before
+    `hook_event_name`; a batch whose name isn't in its first 4 KB clears nothing), so a subagent can't clear the
+    session's ask. A Stop's input is read up to 1 MB, plutil run only for the keys it names. Kept: the event, the
+    reason, the session, the pid, attended, the folder, the time; never a message, prompt, tool input, answer or
+    transcript path.
   - Install and remove (`planInstall`, `planRemove`, `install`, `remove`, `installed`, `details`): the app's own groups
     appended after the user's, known by the helper's path; removal takes out exactly those (or our entries alone from a
     group someone edited) and the lists they leave empty. Install is refused (`Waiting.Refusal.claudeTooOld`) below
-    Claude Code 2.1.326 (`minimumClaude`) or with no version known; `claudeVersion(claude:folder:base:)` reads it.
+    Claude Code 2.1.326 (`minimumClaude`) or with no version known; `claudeVersion(claude:folder:base:)` reads it. That
+    is the app's own `claude`: a session started from another install (an older one on PATH, an IDE's) isn't checked.
     `installed` compares strictly. Two apps on one profile each keep their own entries, helper and log; give install and
     remove backups of their own. `hooksOff` reads `disableAllHooks` and `allowManagedHooksOnly` (an administrator's
     file, its `managed-settings.d/*.json`, a device manager's `com.anthropic.claudecode` profiles, the remote and the
@@ -52,13 +56,21 @@ writer that adds the hooks behind them. Additions only; no source breaks.
     while it asked, or after an hour.
   - Not seen: an ask answered in under about 6 s; cloud, SSH and --bare sessions; a profile with hooks switched off.
     `since` is when Claude Code told the hooks (about 6 s after an ask). A subagent's own ask is cleared by the session's
-    batch or its status, not its own batch. To confirm live: whether a paused session reports busy, and whether a
-    desktop-hosted session's status file names the same session id as CLAUDE_CODE_SESSION_ID.
-- **Checks.** A new suite, `waiting` (355 checks), in `Checks/run.sh` and CI: the writer in eight layouts and every
+    batch or its status, not its own batch; a background subagent's ask can't be told apart from the session's. A Stop
+    over 1 MB whose background tasks come after that point logs as finished. To confirm live: whether a paused session
+    reports busy, and whether a desktop-hosted session's status file names the same session id as
+    CLAUDE_CODE_SESSION_ID.
+  - Since the draft API the apps were sent (2026-11-30): `SessionFile.procStart` is gone (`updatedAt` and
+    `entrypoint` are new); `planInstall` and `install` need `claudeVersion:`; `command`, `details`, `installed`,
+    `planInstall` and `install` take `app:`; `hooksOff(folder:managed:)` takes a `Waiting.Managed`, not a path;
+    `ClaudeSettings.Refusal` has `unsafeEdit`, `hardLink` and `notOwned`; `Row.entrypoint` and `preparePending` are new.
+- **Checks.** A new suite, `waiting` (364 checks), in `Checks/run.sh` and CI: the writer in eight layouts and every
   refusal (a hard link, the safety net, duplicate keys), stale temps, extended attributes, the version floor,
-  permissions.allow, hooks switched off (drop-ins, device profiles), the helper run with zsh (a subagent's batch, crons,
-  a 400 KB Stop, the app gone, the cap, forty at once: forty whole lines), every event sequence, the status files and
-  `statusUpdatedAt`, the log's rotation and the board (a re-ask between refreshes, the marks swept).
+  permissions.allow, hooks switched off (drop-ins, device profiles), the pending folder made and repaired, the helper
+  run with zsh (a subagent's batch, an agent_id inside a tool's input, no event name in the first 4 KB, the mark before
+  the line and refreshed, crons, a 400 KB Stop, the app gone, the cap, forty at once: forty whole lines), every event
+  sequence, the status files and `statusUpdatedAt`, the log's rotation and the board (a re-ask between refreshes, the
+  marks swept).
 
 ## 26.11.11
 

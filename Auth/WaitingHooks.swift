@@ -55,10 +55,11 @@ extension Waiting {
     /// elicitation_url_dialog and agent_needs_input are question; anything else (idle_prompt among them) writes nothing.
     /// Stop is finished, or paused while background_tasks or session_crons isn't empty; StopFailure is failed;
     /// UserPromptSubmit, PostToolBatch and SessionEnd clear, only for a session marked pending, and never a subagent's
-    /// batch (its input names an agent_id; the session's own asks stay). The session from CLAUDE_CODE_SESSION_ID (else the
+    /// batch (an agent_id among the fields before hook_event_name; a batch whose name isn't in its first 4 KB clears
+    /// nothing; the session's own asks stay). A wait marks its session before its line, the mark's time refreshed. The session from CLAUDE_CODE_SESSION_ID (else the
     /// payload's session_id), the pid from CLAUDE_PID, attended from CLAUDE_CODE_SESSION_ATTENDED, the folder from the
     /// payload's cwd (else the hook's own), the time its own, taken first. The payload is read only for those fields (by
-    /// plutil; a Stop's whole, up to 8 MB, a Notification's up to 256 KB, a clear's first 4 KB) and never kept. Past
+    /// plutil, and for a Stop only the keys it names; a Stop's up to 1 MB, a Notification's up to 256 KB, a clear's first 4 KB) and never kept. Past
     /// `logCap` nothing is appended.
     public static let helperScript = #"""
         #!/bin/zsh -f
@@ -82,10 +83,15 @@ extension Waiting {
           UserPromptSubmit|PostToolBatch|SessionEnd)
             if [[ -n $sid && ! -e $marks/$sid ]]; then cat; exit 0; fi
             payload=$(head -c 4096); cat
-            [[ $hook == PostToolBatch && $payload == *',"agent_id":"'* ]] && exit 0
+            if [[ $hook == PostToolBatch ]]; then
+              # agent_id only among the fields before the event's name (never inside a tool's input); no name seen: no clear
+              [[ $payload == *'"hook_event_name":"PostToolBatch"'* ]] || exit 0
+              pre=${payload%%,\"hook_event_name\":*}
+              [[ $pre == *',"agent_id":"'* ]] && exit 0
+            fi
             if [[ -z $sid && $payload =~ '"session_id": *"([A-Za-z0-9_-]{1,64})"' ]]; then sid=$match[1]; fi
             [[ -n $sid && -e $marks/$sid ]] || exit 0 ;;
-          Stop|StopFailure) payload=$(head -c 8388608); cat ;;
+          Stop|StopFailure) payload=$(head -c 1048576); cat ;;
           Notification) payload=$(head -c 262144); cat ;;
           *) cat; exit 0 ;;
         esac
@@ -102,6 +108,8 @@ extension Waiting {
           Stop)
             what=finished
             for key in background_tasks session_crons; do
+              # plutil only for a key the input names
+              [[ $payload == *\"$key\":* ]] || continue
               case $(field $key json) in
                 ''|'[]'|'{}') ;;
                 *) what=paused ;;
@@ -110,6 +118,11 @@ extension Waiting {
           StopFailure) what=failed ;;
           *) what=clear ;;
         esac
+        # a wait marks its session first (a clear slipping in before its line then has the later time), its time refreshed
+        if [[ $what != clear ]]; then
+          [[ -d $marks ]] || zf_mkdir -p -m 700 -- $marks
+          [[ -L $marks ]] || : >| $marks/$sid
+        fi
         zmodload -F zsh/stat b:zstat 2>/dev/null && zstat -A size +size -- $log 2>/dev/null && (( size[1] >= 4194304 )) && exit 0
         cwd=
         if [[ $what != clear ]]; then cwd=$(field cwd); [[ -n $cwd ]] || cwd=$PWD; fi
@@ -118,12 +131,7 @@ extension Waiting {
         pid=${CLAUDE_PID-}; pid=${pid//[^0-9]/}; pid=${pid[1,10]}
         case ${CLAUDE_CODE_SESSION_ATTENDED-} in 1|true) att=1 ;; 0|false) att=0 ;; *) att= ;; esac
         print -r -- "w1"$'\t'"$ms"$'\t'"$hook"$'\t'"$what"$'\t'"$sid"$'\t'"$pid"$'\t'"$att"$'\t'"$cwd" >> $log || exit 0
-        if [[ $what == clear ]]; then
-          zf_rm -f -- $marks/$sid
-        else
-          [[ -d $marks ]] || zf_mkdir -p -m 700 -- $marks
-          [[ -L $marks ]] || : >> $marks/$sid
-        fi
+        [[ $what == clear ]] && zf_rm -f -- $marks/$sid
         exit 0
 
         """#
@@ -271,7 +279,21 @@ extension Waiting {
                                claudeVersion: String?) throws -> ClaudeSettings.Change {
         let c = try planInstall(helper: helper, log: log, app: app, folder: folder, claudeVersion: claudeVersion)
         try ClaudeSettings(folder: folder).apply(c, backup: backup)
+        preparePending(log)
         return c
+    }
+
+    /// `<log>.pending` made an owner-only folder, or made one again when something else (a file, a link) is there: the
+    /// helper marks sessions in it. False when it couldn't be.
+    @discardableResult
+    public static func preparePending(_ log: String) -> Bool {
+        let p = pending(log)
+        var st = stat()
+        if lstat(p, &st) == 0 {
+            if (st.st_mode & S_IFMT) == S_IFDIR { return chmod(p, 0o700) == 0 }
+            guard unlink(p) == 0 else { return false }
+        }
+        return mkdir(p, 0o700) == 0 && chmod(p, 0o700) == 0
     }
 
     /// Plans and writes the removal: the change written. The log and its `pending` folder are the app's to delete.
