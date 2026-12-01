@@ -42,8 +42,8 @@ writer that adds the hooks behind them. Additions only; no source breaks.
     remove backups of their own. `hooksOff` reads `disableAllHooks` and `allowManagedHooksOnly` (an administrator's
     file, its `managed-settings.d/*.json`, a device manager's `com.anthropic.claudecode` profiles, the remote and the
     profile's settings; those keys only).
-  - The rows: `Board(log:folder:now:alive:)`'s `refresh()` gives the rows (folder name, reason, since, attended; the
-    longest waiting first) and the ones `arrived` (an id at a time not told before, so a re-ask between refreshes is
+  - The rows: `Board(log:folder:now:alive:)`'s `refresh()` gives the rows (folder name, reason, since, attended, and
+    `entrypoint`, where the session runs as its status file says, e.g. `claude-desktop`; the longest waiting first) and the ones `arrived` (an id at a time not told before, so a re-ask between refreshes is
     told; at launch only those under 2 min old), and sweeps pending marks of sessions gone an hour. Underneath: `Log`
     (from an offset, partial lines held, rotated at 512 KB to `<log>.1`), the pure reducer `State` (one row per session,
     an event older than the last clear ignored), `SessionFile` (sessions/<pid>.json read tolerantly, `statusUpdatedAt`
@@ -54,7 +54,7 @@ writer that adds the hooks behind them. Additions only; no source breaks.
     `since` is when Claude Code told the hooks (about 6 s after an ask). A subagent's own ask is cleared by the session's
     batch or its status, not its own batch. To confirm live: whether a paused session reports busy, and whether a
     desktop-hosted session's status file names the same session id as CLAUDE_CODE_SESSION_ID.
-- **Checks.** A new suite, `waiting` (352 checks), in `Checks/run.sh` and CI: the writer in eight layouts and every
+- **Checks.** A new suite, `waiting` (355 checks), in `Checks/run.sh` and CI: the writer in eight layouts and every
   refusal (a hard link, the safety net, duplicate keys), stale temps, extended attributes, the version floor,
   permissions.allow, hooks switched off (drop-ins, device profiles), the helper run with zsh (a subagent's batch, crons,
   a 400 KB Stop, the app gone, the cap, forty at once: forty whole lines), every event sequence, the status files and
