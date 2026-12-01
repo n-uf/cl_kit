@@ -5,8 +5,14 @@
 //
 // The user's text is kept byte for byte: an edit splices its own lines in (after the last item of an array or object, in
 // the file's own indentation) and takes exactly those out again, so their keys, order, spacing and comments-free JSON stay
-// as they were, and adding then removing gives the file back byte-identical. Every plan is checked twice: the spliced
-// text must parse, and mean exactly what the same edit does to the parsed file.
+// as they were, and adding then removing gives the file back byte-identical. One exception: a removal that prunes takes
+// an emptied list or object on its path even when the person had it empty before the add (`{"hooks": {}}` comes back
+// without its `hooks`). Every plan is checked twice: the spliced text must parse, and mean exactly what the same edit
+// does to the parsed file (strictly: a boolean is never a number).
+//
+// Refused as well: a hard-linked file (a rename would split it from its other name) and one another user owns. The write
+// keeps the file's mode, extended attributes and access list, reaches the disk (F_FULLFSYNC, then the folder), and sweeps
+// its own temp files left by a run that ended half-way.
 //
 // Generic on purpose: Waiting on you adds its hooks with it; a permissions editor appends to and removes from
 // `permissions.allow` the same way. Project files (.claude/settings.json, settings.local.json) are never touched here.
@@ -68,14 +74,16 @@ public struct ClaudeSettings {
     // MARK: refusals
 
     public enum Refusal: Error, Equatable {
-        case noFolder, link, notRegular, readOnly, tooLarge, unreadable, notJSON, notObject, wrongShape([Key]), unsafeEdit,
-             changedMeanwhile, backupFailed, writeFailed
+        case noFolder, link, hardLink, notRegular, notOwned, readOnly, tooLarge, unreadable, notJSON, notObject, wrongShape([Key]),
+             unsafeEdit, changedMeanwhile, backupFailed, writeFailed
 
         /// A short plain reason, naming no app.
         public var reason: String {
             switch self {
             case .noFolder: return "The Claude Code folder isn't there."
             case .link: return "settings.json is a link to another file; it is left as it is."
+            case .hardLink: return "settings.json is shared with another file name (a hard link); it is left as it is."
+            case .notOwned: return "settings.json belongs to another user."
             case .notRegular: return "settings.json isn't a plain file."
             case .readOnly: return "settings.json (or its folder) can't be written."
             case .tooLarge: return "settings.json is larger than a settings file should be."
@@ -137,7 +145,9 @@ public struct ClaudeSettings {
             guard SignInScript.write(before, to: backup, mode: 0o600) else { throw Refusal.backupFailed }
         }
         let dir = (path as NSString).deletingLastPathComponent
-        let tmp = (dir as NSString).appendingPathComponent(".\((path as NSString).lastPathComponent).\(getpid()).\(UUID().uuidString.prefix(8)).tmp")
+        let name = (path as NSString).lastPathComponent
+        Self.sweepTemps(dir: dir, name: name)
+        let tmp = (dir as NSString).appendingPathComponent(".\(name).\(getpid()).\(UUID().uuidString.prefix(8)).tmp")
         let mode = first.mode ?? 0o600
         let fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode)
         guard fd >= 0 else { throw Refusal.writeFailed }
@@ -149,12 +159,48 @@ public struct ClaudeSettings {
                 off += n
             }
             return true
-        } && fsync(fd) == 0
+        } && (fcntl(fd, F_FULLFSYNC) == 0 || fsync(fd) == 0)
         close(fd)
         guard ok else { unlink(tmp); throw Refusal.writeFailed }
+        // the file's extended attributes and access list go with it (its owner is this user: `notOwned` otherwise)
+        if change.before != nil { _ = copyfile(path, tmp, nil, copyfile_flags_t(COPYFILE_ACL | COPYFILE_XATTR)) }
         // the last look: still the file the plan read
         guard (try? read().data) == change.before else { unlink(tmp); throw Refusal.changedMeanwhile }
         guard rename(tmp, path) == 0 else { unlink(tmp); throw Refusal.writeFailed }
+        // the rename itself on disk
+        let dfd = open(dir, O_RDONLY)
+        if dfd >= 0 { _ = fcntl(dfd, F_FULLFSYNC) == 0 || fsync(dfd) == 0; close(dfd) }
+    }
+
+    /// Temp files of this writer left by a run that ended half-way (an hour old or more) go.
+    static func sweepTemps(dir: String, name: String) {
+        let now = Date().timeIntervalSince1970
+        for f in (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? [] where f.hasPrefix(".\(name).") && f.hasSuffix(".tmp") {
+            let p = (dir as NSString).appendingPathComponent(f)
+            var st = stat()
+            guard lstat(p, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_uid == geteuid(),
+                  now - Double(st.st_mtimespec.tv_sec) >= 3600 else { continue }
+            unlink(p)
+        }
+    }
+
+    /// The same JSON, strictly: a boolean is never a number (true isn't 1), keys and order of arrays as they are.
+    static func same(_ a: Any, _ b: Any) -> Bool {
+        switch (a, b) {
+        case let (x as [String: Any], y as [String: Any]):
+            return x.count == y.count && x.allSatisfy { k, v in y[k].map { same(v, $0) } ?? false }
+        case let (x as [Any], y as [Any]):
+            return x.count == y.count && zip(x, y).allSatisfy { same($0, $1) }
+        case let (x as NSNumber, y as NSNumber):
+            let bx = CFGetTypeID(x) == CFBooleanGetTypeID(), by = CFGetTypeID(y) == CFBooleanGetTypeID()
+            return bx == by && x == y
+        case let (x as String, y as String):
+            return x == y
+        case (is NSNull, is NSNull):
+            return true
+        default:
+            return false
+        }
     }
 
     // MARK: reading, with every check
@@ -173,6 +219,9 @@ public struct ClaudeSettings {
         }
         if (l.st_mode & S_IFMT) == S_IFLNK { throw Refusal.link }
         guard (l.st_mode & S_IFMT) == S_IFREG else { throw Refusal.notRegular }
+        // a rename would split a hard-linked file in two, and hand another user's file to this one
+        guard l.st_nlink <= 1 else { throw Refusal.hardLink }
+        guard l.st_uid == geteuid() else { throw Refusal.notOwned }
         guard l.st_size <= off_t(Self.max) else { throw Refusal.tooLarge }
         let fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
         guard fd >= 0 else { throw errno == ELOOP ? Refusal.link : Refusal.unreadable }
@@ -215,7 +264,7 @@ public struct ClaudeSettings {
             }
         }
         let after = Data(text.bytes)
-        guard let got = try? JSONSerialization.jsonObject(with: after), (got as AnyObject).isEqual(expected) else { throw Refusal.unsafeEdit }
+        guard let got = try? JSONSerialization.jsonObject(with: after), same(got, expected) else { throw Refusal.unsafeEdit }
         if text.bytes == start {
             return Change(path: path, before: before, after: before ?? Data(), added: [], removed: [])
         }
