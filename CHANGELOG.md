@@ -11,38 +11,54 @@ writer that adds the hooks behind them. Additions only; no source breaks.
 
 - **ClaudeSettings (Auth/Settings.swift).** A profile's `<folder>/settings.json`, edited with care and reusable (a
   permissions editor appends to and removes from `permissions.allow` the same way).
-  - Read with every check: never through a link, a plain file only, writable (the file, its folder, no lock flag), at
-    most 1 MB, strict JSON with an object on top; the Claude Code folder is never made. Each refusal has a short plain
-    `reason` naming no app.
+  - Read with every check: never through a link or a hard-linked file (a rename would split it), a plain file this
+    user owns, writable (the file, its folder, no lock flag), at most 1 MB, strict JSON with an object on top; the Claude
+    Code folder is never made. Each refusal has a short plain `reason` naming no app.
   - `plan([Edit])` makes a `Change` in memory (`before`, `after`, the exact text `added` and `removed`) and writes
     nothing; `apply(_:backup:)` writes it only if the file is still `before`, after an owner-only backup of it, through a
-    temp file and an atomic rename, its mode kept (owner-only when new).
+    temp file and an atomic rename: its mode, extended attributes and access list kept (owner-only when new), on disk
+    (F_FULLFSYNC, the folder too), its own temp files left by a run that ended half-way swept.
   - Format-preserving: the user's bytes are kept and ours spliced in their own layout (indentation, CRLF, one line), so
-    adding then removing gives the file back byte-identical. Every plan is checked against the same edit on the parsed
-    file, or refused (`unsafeEdit`).
+    adding then removing gives the file back byte-identical, except an empty list or object the person had on a pruned
+    path, which goes with ours. Every plan is checked strictly (a boolean is never a number) against the same edit on the
+    parsed file, or refused (`unsafeEdit`).
 - **Waiting (Auth/Waiting.swift, Auth/WaitingHooks.swift).**
-  - The hooks: Notification (permission_prompt, worker_permission_prompt → needsPermission; elicitation_dialog,
-    elicitation_url_dialog, agent_needs_input → question; idle_prompt and others: nothing), Stop (finished, or paused
-    while background tasks run), StopFailure (failed), and UserPromptSubmit, PostToolBatch and SessionEnd (clear). The
-    asks and clears run async; Stop, StopFailure and SessionEnd with a 1 s timeout.
-  - The helper (`helperScript`, `writeHelper`): zsh, one line under 512 bytes appended with one write, nothing printed,
-    exit 0 always; the command runs it only while it is there (`[ -x … ] && …; exit 0`). Kept: the event, the reason, the
-    session, the pid, attended, the folder, its own time; never a message, prompt, tool input, answer or transcript path.
+  - The hooks: Notification for its five ask kinds (its matcher; permission_prompt, worker_permission_prompt →
+    needsPermission; elicitation_dialog, elicitation_url_dialog, agent_needs_input → question), Stop (finished, or paused
+    while background tasks or session crons run), StopFailure (failed), and UserPromptSubmit, PostToolBatch and
+    SessionEnd (clear). The asks and clears run async; Stop, StopFailure and SessionEnd with a 1 s timeout.
+  - The helper (`helperScript`, `writeHelper`): zsh, its own time taken first, one line under 512 bytes appended with
+    one write, nothing printed, exit 0 always; the command runs it only while it is there and passes the app's bundle
+    (`[ -x … ] && … '<app>'; exit 0`), the helper doing nothing once the bundle is gone or the log is past `logCap`
+    (4 MB). A clear is written only for a session marked pending (`<log>.pending/<session>`, made by its wait), so most
+    tool batches stop at a file test, and never for a subagent's batch (its input names an `agent_id`), so a subagent
+    can't clear the session's ask. A Stop's input is read whole (up to 8 MB). Kept: the event, the reason, the session,
+    the pid, attended, the folder, the time; never a message, prompt, tool input, answer or transcript path.
   - Install and remove (`planInstall`, `planRemove`, `install`, `remove`, `installed`, `details`): the app's own groups
     appended after the user's, known by the helper's path; removal takes out exactly those (or our entries alone from a
-    group someone edited) and the lists they leave empty. `hooksOff` reads `disableAllHooks` and
-    `allowManagedHooksOnly` (managed, remote and the profile's settings; those keys only).
+    group someone edited) and the lists they leave empty. Install is refused (`Waiting.Refusal.claudeTooOld`) below
+    Claude Code 2.1.326 (`minimumClaude`) or with no version known; `claudeVersion(claude:folder:base:)` reads it.
+    `installed` compares strictly. Two apps on one profile each keep their own entries, helper and log; give install and
+    remove backups of their own. `hooksOff` reads `disableAllHooks` and `allowManagedHooksOnly` (an administrator's
+    file, its `managed-settings.d/*.json`, a device manager's `com.anthropic.claudecode` profiles, the remote and the
+    profile's settings; those keys only).
   - The rows: `Board(log:folder:now:alive:)`'s `refresh()` gives the rows (folder name, reason, since, attended; the
-    longest waiting first) and the ones `arrived` (at launch only those under 2 min old). Underneath: `Log` (from an
-    offset, partial lines held, rotated at 512 KB to `<log>.1`), the pure reducer `State` (one row per session, an
-    event older than the last clear ignored), `SessionFile` (sessions/<pid>.json read tolerantly) and `Sessions` (the
-    pid, then the status file). A row goes on a clear, its process or status file gone, a status written since saying
-    another session, busy, or idle while it asked, or after an hour.
+    longest waiting first) and the ones `arrived` (an id at a time not told before, so a re-ask between refreshes is
+    told; at launch only those under 2 min old), and sweeps pending marks of sessions gone an hour. Underneath: `Log`
+    (from an offset, partial lines held, rotated at 512 KB to `<log>.1`), the pure reducer `State` (one row per session,
+    an event older than the last clear ignored), `SessionFile` (sessions/<pid>.json read tolerantly, `statusUpdatedAt`
+    its time) and `Sessions` (the pid, then the status file). A row goes on a clear, its process or status file gone, a
+    status set since the row began (by `statusUpdatedAt`, else the file's time) saying another session, busy, or idle
+    while it asked, or after an hour.
   - Not seen: an ask answered in under about 6 s; cloud, SSH and --bare sessions; a profile with hooks switched off.
-    `since` is when Claude Code told the hooks (about 6 s after an ask).
-- **Checks.** A new suite, `waiting` (310 checks), in `Checks/run.sh` and CI: the writer in eight layouts and every
-  refusal, permissions.allow, hooks switched off, the helper run with zsh (forty at once: forty whole lines), every event
-  sequence, the status files, the log's rotation and the board.
+    `since` is when Claude Code told the hooks (about 6 s after an ask). A subagent's own ask is cleared by the session's
+    batch or its status, not its own batch. To confirm live: whether a paused session reports busy, and whether a
+    desktop-hosted session's status file names the same session id as CLAUDE_CODE_SESSION_ID.
+- **Checks.** A new suite, `waiting` (352 checks), in `Checks/run.sh` and CI: the writer in eight layouts and every
+  refusal (a hard link, the safety net, duplicate keys), stale temps, extended attributes, the version floor,
+  permissions.allow, hooks switched off (drop-ins, device profiles), the helper run with zsh (a subagent's batch, crons,
+  a 400 KB Stop, the app gone, the cap, forty at once: forty whole lines), every event sequence, the status files and
+  `statusUpdatedAt`, the log's rotation and the board (a re-ask between refreshes, the marks swept).
 
 ## 26.11.11
 
