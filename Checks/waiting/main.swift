@@ -724,8 +724,10 @@ do {
 // ============ 9. Claude Code's status file, read tolerantly ============
 do {
     func d(_ s: String) -> Waiting.SessionFile? { Waiting.SessionFile.decode(Data(s.utf8)) }
-    check(d(#"{"sessionId":"s1","procStart":"Mon 9:41","status":"waiting","waitingFor":"permission","statusUpdatedAt":1796000005000,"extra":[1]}"#)
-          == Waiting.SessionFile(sessionId: "s1", status: .waiting, waitingFor: "permission", updatedAt: at(5)), "every field, statusUpdatedAt in ms")
+    check(d(#"{"sessionId":"s1","procStart":"Mon 9:41","status":"waiting","waitingFor":"permission","statusUpdatedAt":1796000005000,"entrypoint":"claude-desktop","extra":[1]}"#)
+          == Waiting.SessionFile(sessionId: "s1", status: .waiting, waitingFor: "permission", updatedAt: at(5), entrypoint: "claude-desktop"),
+          "every field, statusUpdatedAt in ms, the entrypoint")
+    check(d(#"{"entrypoint":7}"#)?.entrypoint == nil, "an entrypoint that isn't text: ignored")
     check(d(#"{"status":"BUSY"}"#) == Waiting.SessionFile(status: .busy), "case")
     check(d(#"{"status":"napping"}"#)?.status == .other("napping"), "a status it doesn't know: kept as it is")
     check(d(#"{"sessionId":7,"status":3,"waitingFor":{"a":1},"statusUpdatedAt":true}"#) == Waiting.SessionFile(), "wrong kinds: ignored")
@@ -844,6 +846,13 @@ do {
     append(Waiting.Event(time: at(1043), hook: "Notification", kind: .wait(.question), session: "new", pid: 12, cwd: "/w/docs-site"))
     clock = at(1044)
     check(b.refresh().arrived.map(\.session) == ["new"], "answered and asked again between refreshes: told again")
+    // where a session runs, from its status file (set before the row, so it decides nothing else); none: nil
+    write(f.path + "/sessions/12.json", #"{"sessionId":"new","status":"waiting","statusUpdatedAt":1796001000000,"entrypoint":"claude-desktop"}"#)
+    clock = at(1045)
+    let withEntry = b.refresh().rows
+    check(withEntry.first { $0.session == "new" }?.entrypoint == "claude-desktop" && withEntry.first { $0.session == "third" }?.entrypoint == nil,
+          "a row names where its session runs when the status file says; nil otherwise")
+    check(!b.refresh().arrived.contains { $0.session == "new" }, "learning the entrypoint isn't a new arrival")
     // a crash: the pid gone
     alive.remove(11)
     clock = at(1050)
