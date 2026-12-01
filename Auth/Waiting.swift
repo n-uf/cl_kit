@@ -9,7 +9,9 @@
 //
 // What isn't seen, said plainly: an ask answered in under about 6 s never shows (Claude Code tells hooks only after
 // that); `since` is when it told them, not the ask itself; a tool approved shows until its batch is done when the status
-// file can't say; cloud, SSH and --bare sessions aren't covered; and a profile whose settings switch hooks off has none.
+// file can't say; a subagent's own ask is cleared by the session's batch or its status, never by the subagent's batch;
+// cloud, SSH and --bare sessions aren't covered; and a profile whose settings switch hooks off has none. A status counts
+// from when it was set (`statusUpdatedAt`, else the file's modification time), only once the row had begun.
 //
 // Kept per row: the session's id, its folder, the reason, the time, the pid and whether a person is attached. Never a
 // message, a prompt, a tool's input, an answer or a transcript's path; nothing is logged or posted from here.
@@ -210,7 +212,7 @@ public enum Waiting {
         /// The process is gone, or its status file is (once it had one).
         public var gone: Bool
         public var file: SessionFile?
-        /// When the status file was last written.
+        /// When the status was last set: the file's `statusUpdatedAt`, else its modification time.
         public var written: Date?
 
         public init(gone: Bool = false, file: SessionFile? = nil, written: Date? = nil) {
@@ -226,23 +228,22 @@ public enum Waiting {
         public enum Status: Equatable { case busy, shell, idle, waiting, other(String) }
 
         public var sessionId: String?
-        public var procStart: String?
         public var status: Status?
         public var waitingFor: String?
+        /// When the status last changed (`statusUpdatedAt`, ms since 1970): the file is written for other reasons too.
+        public var updatedAt: Date?
 
-        public init(sessionId: String? = nil, procStart: String? = nil, status: Status? = nil, waitingFor: String? = nil) {
-            self.sessionId = sessionId; self.procStart = procStart; self.status = status; self.waitingFor = waitingFor
+        public init(sessionId: String? = nil, status: Status? = nil, waitingFor: String? = nil, updatedAt: Date? = nil) {
+            self.sessionId = sessionId; self.status = status; self.waitingFor = waitingFor; self.updatedAt = updatedAt
         }
 
         /// nil: not a JSON object.
         public static func decode(_ data: Data) -> SessionFile? {
             guard let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
-            func text(_ k: String) -> String? {
-                if let s = o[k] as? String { return s }
-                if let n = o[k] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { return n.stringValue }
-                return nil
+            var f = SessionFile(sessionId: o["sessionId"] as? String, waitingFor: o["waitingFor"] as? String)
+            if let n = o["statusUpdatedAt"] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite, n.doubleValue > 0 {
+                f.updatedAt = Date(timeIntervalSince1970: n.doubleValue / 1000)
             }
-            var f = SessionFile(sessionId: o["sessionId"] as? String, procStart: text("procStart"), waitingFor: o["waitingFor"] as? String)
             if let s = (o["status"] as? String)?.lowercased() {
                 switch s {
                 case "busy": f.status = .busy
@@ -288,9 +289,11 @@ public enum Waiting {
             switch Self.read(path) {
             case .missing: return seen.contains(pid) ? Look(gone: true) : .unknown
             case .unreadable: return .unknown
-            case .read(let data, let written):
+            case .read(let data, let modified):
                 seen.insert(pid)
-                return Look(file: SessionFile.decode(data), written: written)
+                let file = SessionFile.decode(data)
+                // when the status changed, as the file says; its modification time only when it doesn't say
+                return Look(file: file, written: file?.updatedAt ?? modified)
             }
         }
 
@@ -434,12 +437,31 @@ public enum Waiting {
             state.apply(log.read())
             let t = now()
             let kept = state.settle(now: t, look: sessions.look)
-            let had = Set(rows.map(\.id))
-            var arrived = kept.filter { !had.contains($0.id) }
+            // the same id since the same time: already told (asked again between two refreshes is a new time)
+            func told(_ r: Row) -> String { "\(r.id) \(r.since.timeIntervalSince1970)" }
+            let had = Set(rows.map(told))
+            var arrived = kept.filter { !had.contains(told($0)) }
             if first { arrived = arrived.filter { t.timeIntervalSince($0.since) < Waiting.launchWindow }; first = false }
             rows = kept
             sessions.keep(pids: kept.compactMap(\.pid))
+            tidyMarks(t)
             return Update(rows: kept, arrived: arrived)
+        }
+
+        var tidied: Date?
+
+        /// The helper's pending marks of sessions that left no word (a crash) go after `expiry`; once a minute at most.
+        func tidyMarks(_ t: Date) {
+            if let tidied, t.timeIntervalSince(tidied) < 60 { return }
+            tidied = t
+            let dir = Waiting.pending(log.path), fm = FileManager.default
+            for name in (try? fm.contentsOfDirectory(atPath: dir)) ?? [] where !rows.contains(where: { $0.session == name }) {
+                let p = (dir as NSString).appendingPathComponent(name)
+                var st = stat()
+                guard lstat(p, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG,
+                      t.timeIntervalSince1970 - Double(st.st_mtimespec.tv_sec) >= Waiting.expiry else { continue }
+                unlink(p)
+            }
         }
     }
 }
