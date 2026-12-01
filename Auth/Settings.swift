@@ -159,11 +159,13 @@ public struct ClaudeSettings {
                 off += n
             }
             return true
-        } && (fcntl(fd, F_FULLFSYNC) == 0 || fsync(fd) == 0)
+        }
+        // the file's extended attributes and access list go with it, never through a link (its owner is this user:
+        // `notOwned` otherwise), before it all reaches the disk
+        if ok, change.before != nil { _ = copyfile(path, tmp, nil, copyfile_flags_t(COPYFILE_ACL | COPYFILE_XATTR | COPYFILE_NOFOLLOW_SRC)) }
+        let synced = ok && (fcntl(fd, F_FULLFSYNC) == 0 || fsync(fd) == 0)
         close(fd)
-        guard ok else { unlink(tmp); throw Refusal.writeFailed }
-        // the file's extended attributes and access list go with it (its owner is this user: `notOwned` otherwise)
-        if change.before != nil { _ = copyfile(path, tmp, nil, copyfile_flags_t(COPYFILE_ACL | COPYFILE_XATTR)) }
+        guard synced else { unlink(tmp); throw Refusal.writeFailed }
         // the last look: still the file the plan read
         guard (try? read().data) == change.before else { unlink(tmp); throw Refusal.changedMeanwhile }
         guard rename(tmp, path) == 0 else { unlink(tmp); throw Refusal.writeFailed }

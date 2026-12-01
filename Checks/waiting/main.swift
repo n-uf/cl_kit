@@ -158,6 +158,24 @@ do {
         let c = try installing(helper: helper, log: log, folder: f, backup: backup)
         check(c.before == nil && fm.fileExists(atPath: path), "no file: one made")
         check(mode(path) == 0o600, "a new settings file is owner-only: \(String(mode(path), radix: 8))")
+        var isDir: ObjCBool = false
+        check(fm.fileExists(atPath: Waiting.pending(log), isDirectory: &isDir) && isDir.boolValue && mode(Waiting.pending(log)) == 0o700,
+              "install makes the log's pending folder, owner-only")
+    } catch { check(false, "no file: refused \(error)") }
+
+    // the pending folder made again when something else is in its place: a file, a link (its target untouched), a wide folder
+    let pl = home + "/App Support/logs/pending-check.log", pp = Waiting.pending(home + "/App Support/logs/pending-check.log")
+    let target = home + "/pending-target"
+    for (what, make) in [("a file", { write(pp, "x") }), ("a link", { mkdir(target); try? fm.createSymbolicLink(atPath: pp, withDestinationPath: target) }),
+                         ("a folder open to all", { mkdir(pp); chmod(pp, 0o777) })] as [(String, () -> Void)] {
+        try? fm.removeItem(atPath: pp)
+        make()
+        var d: ObjCBool = false
+        check(Waiting.preparePending(pl) && fm.fileExists(atPath: pp, isDirectory: &d) && d.boolValue && mode(pp) == 0o700
+              && (try? fm.destinationOfSymbolicLink(atPath: pp)) == nil, "\(what) where the pending folder goes: an owner-only folder now")
+    }
+    check(fm.fileExists(atPath: target), "the link's target untouched")
+    do {
         check(!fm.fileExists(atPath: backup.path), "no file before: no backup")
         check(json(path).map { Set($0.keys) == ["hooks"] } ?? false, "it holds the hooks only")
         try Waiting.remove(helper: helper, folder: f, backup: nil)
@@ -551,6 +569,30 @@ do {
     check(!fm.fileExists(atPath: Waiting.pending(hl) + "/main"), "and its mark gone")
     _ = run(helper, [hl, "PostToolBatch"], input: mainBatch)
     check(events(hl).count == 2, "another batch with nothing pending: nothing written")
+    // an MCP tool's input with a real agent_id key, after the event's name: the session's batch still clears
+    let ask = payload(["session_id": "main", "cwd": "/w", "notification_type": "permission_prompt"])
+    _ = run(helper, [hl, "Notification"], input: ask)
+    let mcp = #"{"session_id":"main","cwd":"/w","hook_event_name":"PostToolBatch","tool_calls":[{"tool_input":{"x":1,"agent_id":"a-9"}}]}"#
+    _ = run(helper, [hl, "PostToolBatch"], input: mcp)
+    check(events(hl).count == 4 && events(hl).last?.kind == .clear, "agent_id inside a tool's input, after the event's name: cleared")
+    // the event's name not within the first 4 KB: nothing cleared, the mark kept
+    _ = run(helper, [hl, "Notification"], input: ask)
+    let late = #"{"session_id":"main","cwd":"/w","pad":""# + String(repeating: "p", count: 5000) + #"","hook_event_name":"PostToolBatch"}"#
+    _ = run(helper, [hl, "PostToolBatch"], input: late)
+    check(events(hl).count == 5 && fm.fileExists(atPath: Waiting.pending(hl) + "/main"), "no event name in the first 4 KB: nothing cleared, still pending")
+    // a wait refreshes its mark's time (the hourly sweep never takes a live one)
+    let markPath = Waiting.pending(hl) + "/main"
+    try? fm.setAttributes([.modificationDate: Date().addingTimeInterval(-7200)], ofItemAtPath: markPath)
+    _ = run(helper, [hl, "Notification"], input: ask)
+    let markTime = (try? fm.attributesOfItem(atPath: markPath)[.modificationDate] as? Date) ?? .distantPast
+    check(Date().timeIntervalSince(markTime) < 60, "a new ask refreshes the mark's time")
+    // the mark comes before the line: with the line refused (the log a folder), the session is marked all the same
+    let dirLog = home + "/App Support/logs/folder.log"
+    try? fm.removeItem(atPath: dirLog); try? fm.removeItem(atPath: Waiting.pending(dirLog))
+    mkdir(dirLog)
+    check(run(helper, [dirLog, "Notification"], input: ask).status == 0 && fm.fileExists(atPath: Waiting.pending(dirLog) + "/main"),
+          "the mark is made before the line (a line that fails still leaves it)")
+    try? fm.removeItem(atPath: dirLog); try? fm.removeItem(atPath: Waiting.pending(dirLog))
 
     // a Stop whose input is larger than 256 KB, its background tasks last: still paused
     try? fm.removeItem(atPath: hl)

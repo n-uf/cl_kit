@@ -9,7 +9,8 @@
 //
 // What isn't seen, said plainly: an ask answered in under about 6 s never shows (Claude Code tells hooks only after
 // that); `since` is when it told them, not the ask itself; a tool approved shows until its batch is done when the status
-// file can't say; a subagent's own ask is cleared by the session's batch or its status, never by the subagent's batch;
+// file can't say; a subagent's own ask is cleared by the session's batch or its status, never by the subagent's batch,
+// and a background subagent's ask can't be told apart from the session's;
 // cloud, SSH and --bare sessions aren't covered; and a profile whose settings switch hooks off has none. A status counts
 // from when it was set (`statusUpdatedAt`, else the file's modification time), only once the row had begun.
 //
