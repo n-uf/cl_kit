@@ -3,6 +3,47 @@
 All notable changes to cl_kit are listed here, newest first. Calendar versions, `YY.M.R`, tagged `vYY.M.R` (see README ▸
 Versions and release).
 
+## 26.11.12
+
+Waiting on you, in the kit for both apps (the operator, 2026-11-30: "Yes, build it"; the spec is cl_audit's
+docs/design/waiting-on-you-sketch.html): a profile's Claude Code sessions that wait for the person, and the settings
+writer that adds the hooks behind them. Additions only; no source breaks.
+
+- **ClaudeSettings (Auth/Settings.swift).** A profile's `<folder>/settings.json`, edited with care and reusable (a
+  permissions editor appends to and removes from `permissions.allow` the same way).
+  - Read with every check: never through a link, a plain file only, writable (the file, its folder, no lock flag), at
+    most 1 MB, strict JSON with an object on top; the Claude Code folder is never made. Each refusal has a short plain
+    `reason` naming no app.
+  - `plan([Edit])` makes a `Change` in memory (`before`, `after`, the exact text `added` and `removed`) and writes
+    nothing; `apply(_:backup:)` writes it only if the file is still `before`, after an owner-only backup of it, through a
+    temp file and an atomic rename, its mode kept (owner-only when new).
+  - Format-preserving: the user's bytes are kept and ours spliced in their own layout (indentation, CRLF, one line), so
+    adding then removing gives the file back byte-identical. Every plan is checked against the same edit on the parsed
+    file, or refused (`unsafeEdit`).
+- **Waiting (Auth/Waiting.swift, Auth/WaitingHooks.swift).**
+  - The hooks: Notification (permission_prompt, worker_permission_prompt → needsPermission; elicitation_dialog,
+    elicitation_url_dialog, agent_needs_input → question; idle_prompt and others: nothing), Stop (finished, or paused
+    while background tasks run), StopFailure (failed), and UserPromptSubmit, PostToolBatch and SessionEnd (clear). The
+    asks and clears run async; Stop, StopFailure and SessionEnd with a 1 s timeout.
+  - The helper (`helperScript`, `writeHelper`): zsh, one line under 512 bytes appended with one write, nothing printed,
+    exit 0 always; the command runs it only while it is there (`[ -x … ] && …; exit 0`). Kept: the event, the reason, the
+    session, the pid, attended, the folder, its own time; never a message, prompt, tool input, answer or transcript path.
+  - Install and remove (`planInstall`, `planRemove`, `install`, `remove`, `installed`, `details`): the app's own groups
+    appended after the user's, known by the helper's path; removal takes out exactly those (or our entries alone from a
+    group someone edited) and the lists they leave empty. `hooksOff` reads `disableAllHooks` and
+    `allowManagedHooksOnly` (managed, remote and the profile's settings; those keys only).
+  - The rows: `Board(log:folder:now:alive:)`'s `refresh()` gives the rows (folder name, reason, since, attended; the
+    longest waiting first) and the ones `arrived` (at launch only those under 2 min old). Underneath: `Log` (from an
+    offset, partial lines held, rotated at 512 KB to `<log>.1`), the pure reducer `State` (one row per session, an
+    event older than the last clear ignored), `SessionFile` (sessions/<pid>.json read tolerantly) and `Sessions` (the
+    pid, then the status file). A row goes on a clear, its process or status file gone, a status written since saying
+    another session, busy, or idle while it asked, or after an hour.
+  - Not seen: an ask answered in under about 6 s; cloud, SSH and --bare sessions; a profile with hooks switched off.
+    `since` is when Claude Code told the hooks (about 6 s after an ask).
+- **Checks.** A new suite, `waiting` (310 checks), in `Checks/run.sh` and CI: the writer in eight layouts and every
+  refusal, permissions.allow, hooks switched off, the helper run with zsh (forty at once: forty whole lines), every event
+  sequence, the status files, the log's rotation and the board.
+
 ## 26.11.11
 
 The week reset, in the kit for both apps (the operator, 2026-11-29: one rule, the threshold at 95%), and the token
