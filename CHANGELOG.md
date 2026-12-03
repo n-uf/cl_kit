@@ -3,6 +3,33 @@
 All notable changes to cl_kit are listed here, newest first. Calendar versions, `YY.M.R`, tagged `vYY.M.R` (see README ▸
 Versions and release).
 
+## Unreleased
+
+- **`Waiting.Ask`: a cap of 0 means no deadline** (Auth/WaitingAsk.swift, WaitingAskChannel.swift, the ask suite). An app
+  that wants its Allow and Deny buttons answerable exactly as long as Claude Code's own dialog is open (a live try timed out
+  at 120 s while the person was still reading) asks for `cap: 0`; every non-zero cap behaves as before.
+  - API: `Ask.noDeadline` (0) and `Ask.noDeadlineTimeout` (3600) added; `install(cap: Ask.noDeadline)` and
+    `command(cap: 0)` produce it; `Request.hasDeadline` added. `clamp(0) == 0`; any other cap is still brought into
+    `capRange`, now `5...900` (was `5...540`), a negative one to 5, never to 0. The default cap stays 120.
+  - Cap 0, the helper: no deadline check. It ends only on its real signals: the app's heartbeat goes stale or its pid is
+    gone (within the 10 s heartbeat window, `gone`), claude is gone (`gone`), the person answered elsewhere (`elsewhere`),
+    and SIGTERM (Claude Code sends it when the dialog is closed with No or Esc; request removed, mark left). It never
+    ends as `timeout`. An answer with the right digest is delivered as before. The helper takes `0` only as an explicit
+    `0`; an old, missing or garbled cap argument (anything that isn't `0` or 1 to 900) is still the default 120.
+  - Cap 0, the entry's `timeout`: 3600 (finite, the last backstop, never unlimited). Any other cap: the clamped cap + 15 s,
+    so 900 gives 915.
+  - Cap 0, the request header: the cap field is `0`. `Request.parse` accepts 0 only as the explicit text `0` (not `+0`,
+    `00`, `-0`, an empty or a missing field; over 900 and negative values are refused as before). `Request.expires` is
+    `Date.distantFuture` for it, and `Listener.poll()` no longer applies the "30 s past the cap" rule to it; it still ends
+    a request whose helper pid is dead, or that vanished. For cap > 0 `expires` and the 30 s rule are unchanged.
+  - cl_audit uses the `Board`, its reader and `Listener` paths of Waiting but never `Ask`; nothing there changes. The
+    shared entries, `Waiting.Row` and the `Board` are untouched.
+  - Checks: the ask suite gains the explicit 0 in `parse` (and the refused spellings), the unchanged expiry and dead rule
+    for cap > 0, cap 0 never expiring by time while a dead helper still ends it, the helper at cap 0 (still waiting past
+    a deadline that would have ended a short cap, the answer still delivered, the app gone ending it within the heartbeat
+    window with no output, SIGTERM ending it promptly, a garbled cap argument still the default), and the entry's timeout
+    for cap 0, 900 and 5000.
+
 ## 26.12.0
 
 Answering a permission prompt from an app's buttons (cl_quick's "Waiting on you" list: Allow and Deny on a permission
