@@ -114,9 +114,10 @@ exist (which of two wins is undocumented). `timeout` is the helper's cap + 15 s 
 
 **Which sessions.** Only the terminal CLI, on a terminal. The helper asks only when the entrypoint is `cli`
 (`CLAUDE_CODE_ENTRYPOINT`, else `entrypoint` in `<folder>/sessions/<claude pid>.json`, the field `Waiting.SessionFile`
-already reads) and claude has a tty. The desktop app's Code tab, `claude -p` and SDK runs were never tried live and could
-stall to the cap, so they are deliberately out until they are tried: for them the helper prints nothing at once and Claude
-Code's own dialog stays. Not asked at all either: input over 256 KB, an event that isn't PermissionRequest, a tool called
+already reads), claude has a tty, and claude's own arguments (`ps -o args=`) hold neither `-p` nor `--print` as a separate
+word (`claude -p` from a terminal has the same entrypoint and tty as an interactive session, so the arguments tell). The
+desktop app's Code tab, `claude -p` and SDK runs were never tried live and could stall to the cap, so they are deliberately
+out until they are tried: for them the helper prints nothing at once and Claude Code's own dialog stays. Not asked at all either: input over 256 KB, an event that isn't PermissionRequest, a tool called
 AskUserQuestion or ExitPlanMode (a question and a plan, not plain permissions; not tried live), a tool name with a control
 character or over 200 bytes. claude's pid is `CLAUDE_PID` when it names a live process, else the first ancestor that isn't a
 shell (`Request.claudePid`; `tty` from `ps`).
@@ -132,29 +133,37 @@ isn't printed. It removes its request and answer on every end, SIGTERM included;
 answer is read, so the mark and the output can't disagree.
 
 **How it sees the person answer in the terminal.** The session's status file is the main signal and is looked at every
-0.3 s without a fork unless its text changed to `busy` or `idle` (live, 2.1.335: caught about 1.5 s after the answer, while
-the transcript lags 4 to 6 s): busy or idle with a `statusUpdatedAt` more than 1.5 s after the request ends it. The
-transcript is only a hint, and only its new complete lines are read, from where the last read ended (a half-written line is
-read again whole): a `tool_result` line ends it; a plain user line does only once the status isn't `waiting`, because
-parallel tools and subagents write user lines too. Claude Code gives the hook no `tool_use_id`, so no line can be tied to
-this request's own tool; that is why the status file leads.
+0.3 s without a fork unless its text changed to `busy` or `idle` (live, 2.1.335: caught within about 175 ms of a Yes in the
+terminal, while the transcript lags 4 to 6 s; a No or Esc gets the hook a SIGTERM within about 80 ms, which ends it as
+`gone`). Once the helper has seen the status `waiting`, any change from it to `busy` or `idle` ends the request, whatever
+`statusUpdatedAt` says (so an answer within 1.5 s of the dialog is caught); while it has not seen `waiting`, busy or idle counts
+only with a `statusUpdatedAt` more than 1.5 s after the request. The transcript is only a hint, and only its new complete
+lines are read, from where the last read ended (a half-written line is read again whole; a 4 MB chunk with no line end is
+scanned and skipped to the next one; nothing is read while its size hasn't changed). A `tool_result` line or a plain user line
+ends the request only once the status isn't `waiting` (with no status file at all a `tool_result` still counts), because
+parallel tools and subagents write both while the dialog is open. Claude Code gives the hook no `tool_use_id`, so no line can
+be tied to this request's own tool; that is why the status file leads.
 
 **Trust.** Processes running as the same user are trusted, and deliberately: such a process can already edit the person's
 settings.json and hooks, run the tools, or press the keys, so the ask channel can't be made safe against it and doesn't try.
 What it does hold: the folders and files are owner only and the helper trusts a file only when it is a plain file of this
 user's, no link, small; the answer must carry the digest of the request the app showed, so an Allow can't land on a
-request that was swapped after it was drawn; the deny words are fixed; nothing is logged; the tool's input is in `req/<id>`
+request that was swapped after it was drawn (the helper's digest is of the bytes it wrote, hashed from memory, so a file
+rewritten between its write and its hash can't be one an answer matches); the deny words are fixed; nothing is logged; the tool's input is in `req/<id>`
 (0600, in a 0700 folder) and in the app's `Request.toolInput` only while the request is pending; an answer that arrives
 after a request ended is never delivered. A recycled process id is covered only by the heartbeat's 10 s window (the helper
 checks a pid with `kill -0`, and the app does too): a helper or claude whose pid was reused within that window can be
 mistaken for the living one; after it the heartbeat is stale and nothing is asked.
 
 **Showing a request (the rule).** The app never offers Allow on a view that isn't the whole text. `Request.displayText` (the
-command, else the file, url, path or pattern, else the input) and `Request.inputText` (every field, pretty-printed) are
-`Display` values: the first line is the `summary`, and further lines are counted, not hidden ("⏎ 3 more lines"); every control,
-bidi, invisible or format character and odd space is replaced by its code (`⟦U+202E⟧`); a summary is cut at 160 characters.
-When `needsFullView` is true (a second line, an escaped character or a cut) the app shows `full` (and `inputText.full`) and
-enables Allow only once it can be seen. A summary alone is never enough.
+command, else the file, url, path or pattern, else the input) and `Request.inputText` (every field: one summary line, the
+pretty-printed `full`) are `Display` values: the first line is the `summary`, and further lines are counted, not hidden
+("⏎ 3 more lines"); every control, bidi, invisible or format character and odd space is replaced by its code (`⟦U+202E⟧`); a
+summary is cut at 160 characters. The rule is one property of the request: **`Request.needsFullView`**, true when
+`displayText` or `inputText` needs its full view (a second line, an escaped character or a cut), or when the input has fields
+beyond the one shown and `description` / `timeout` (a Write's `content`, an Edit's `new_string`, a Bash's
+`dangerouslyDisableSandbox`). While it is true the app shows `inputText.full` (and `displayText.full`) and enables Allow
+only once it can be seen. A summary alone is never enough.
 
 **For the app.** `Listener(folder:)`, `start(every:queue:beatQueue:onChange:)` (or `poll()` on a timer of its own): an
 `Update` of the `Request`s waiting, the oldest first, and the `Ended` ones since the last look; `answer(id:_:)` (false: not

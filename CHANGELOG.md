@@ -62,9 +62,17 @@ only: it never installs, removes or reads any of this.
 - **`Waiting.Ask.Display` (Auth/WaitingAskDisplay.swift): what a person is shown before Allow.** `Request.displayText`
   (the command, else the file, url, path or pattern, else the input) and `Request.inputText` (every field) as `Display`:
   a summary line, further lines counted ("⏎ 3 more lines"), every control, bidi, invisible or format character and odd
-  space shown as `⟦U+XXXX⟧`, a cut flagged; `needsFullView` says the summary alone isn't enough. The rule for the app:
-  Allow is never offered on a view that isn't the whole text.
-- **Checks.** A new suite, `ask` (387 checks), in `Checks/run.sh` and CI: the entry (once, replaced never doubled, its
+  space shown as `⟦U+XXXX⟧`, a cut flagged; `needsFullView` says the summary alone isn't enough. `Request.needsFullView`
+  is the one property for the app's rule: true when either text needs its full view or the input has fields beyond the
+  shown one and `description` / `timeout` (a Write's content, an Edit's new_string, a Bash's dangerouslyDisableSandbox);
+  Allow is never offered on a view that isn't the whole text while it is true.
+- **Review round 2 (the helper).** Once `waiting` has been seen, any change from it to busy or idle ends the request,
+  whatever `statusUpdatedAt` says (the 1.5 s margin only while waiting was never seen); the request's digest is of the bytes
+  the helper wrote, hashed from memory; `claude -p` / `--print` (claude's own arguments) is not asked; a `tool_result`
+  line is gated like a user line (it ends the request only once the status isn't waiting, or when there is no status
+  file); the transcript read passes over a 4 MB chunk with no line end and skips to the next one, and reads nothing while
+  its size hasn't changed.
+- **Checks.** A new suite, `ask` (410 checks), in `Checks/run.sh` and CI: the entry (once, replaced never doubled, its
   timeout, byte for byte back), the shared entries beside it in both orders, nobody listening (timed, a dozen ways), allow,
   deny, garbage answers, every early exit, SIGTERM, claude's pid, `Request.parse` and the listener. Silent and headless.
   Internal: `Waiting.removals(matching:events:in:)`, the removal walk the shared entries already used, for any entries a
