@@ -285,9 +285,10 @@ final class Proc {
 final class FakeClaude {
     let holder: Proc
     private(set) var pid: Int32 = 0
-    init(tty: Bool = true) {
-        if !tty { holder = Proc("/bin/sleep", ["300"]); pid = holder.pid; return }
-        holder = Proc("/usr/bin/script", ["-q", "/dev/null", "/bin/sleep", "300"], keepStdin: true, quiet: true)
+    /// `command`: what it runs instead of `sleep 300` (its arguments are what `ps` shows: a stand-in for `claude -p`).
+    init(tty: Bool = true, command: [String] = ["/bin/sleep", "300"]) {
+        if !tty { holder = Proc(command[0], Array(command.dropFirst())); pid = holder.pid; return }
+        holder = Proc("/usr/bin/script", ["-q", "/dev/null"] + command, keepStdin: true, quiet: true)
         let end = now() + 5
         while pid == 0 && now() < end {
             let r = Proc("/usr/bin/pgrep", ["-P", String(holder.pid)]).finish(3)
@@ -296,7 +297,7 @@ final class FakeClaude {
     }
     func signal(_ sig: Int32) { if pid > 0 { kill(pid, sig) }; if holder.running { holder.signal(SIGKILL) } }
 }
-func fakeClaude(tty: Bool = true) -> FakeClaude { FakeClaude(tty: tty) }
+func fakeClaude(tty: Bool = true, command: [String] = ["/bin/sleep", "300"]) -> FakeClaude { FakeClaude(tty: tty, command: command) }
 
 var askN = 0
 struct Ask {
@@ -445,6 +446,15 @@ do {
         refused("no entrypoint in the environment, the status file says claude-desktop", claude: tty, env: ["CLAUDE_CODE_ENTRYPOINT": ""], folder: cf)
         write(cf + "/sessions/\(tty.pid).json", #"{"sessionId":"sess-1","status":"waiting","entrypoint":5}"#)
         refused("no entrypoint in the environment, the status file's isn't a word", claude: tty, env: ["CLAUDE_CODE_ENTRYPOINT": ""], folder: cf)
+        // claude -p / --print from a terminal: the entrypoint is cli and there is a tty, the arguments tell (a shell that
+        // doesn't exec its last command keeps the arguments in `ps`)
+        let dashP = fakeClaude(command: ["/bin/sh", "-c", "sleep 300; exit 0", "-p"])
+        let longP = fakeClaude(command: ["/bin/sh", "-c", "sleep 300; exit 0", "--print"])
+        let other = fakeClaude(command: ["/bin/sh", "-c", "sleep 300; exit 0", "--prompt", "-pty", "x-p"])
+        refused("claude -p (a separate -p argument) on a terminal", claude: dashP, env: [:])
+        refused("claude --print on a terminal", claude: longP, env: [:])
+        asked("arguments that only contain -p inside a word are not -p", claude: other, env: [:])
+        dashP.signal(SIGKILL); longP.signal(SIGKILL); other.signal(SIGKILL)
         asked("the terminal CLI on a terminal (cli)", claude: tty, env: [:])
         write(cf + "/sessions/\(tty.pid).json", #"{"sessionId":"sess-1","status":"waiting","entrypoint":"cli"}"#)
         asked("no entrypoint in the environment, the status file says cli", claude: tty, env: ["CLAUDE_CODE_ENTRYPOINT": ""], folder: cf)
@@ -497,6 +507,44 @@ do {
     answerCase("an answer that is a link", "allow {D}\n", want: "", end: "ignored", link: true)
     answerCase("a request rewritten after it was published, then allow (the digest of what was read)", "allow {D}\n", want: "", end: "ignored", rewrite: true)
     answerCase("a request rewritten after it was published, then deny", "deny {D}\n", want: "", end: "ignored", rewrite: true)
+    // the digest is of the bytes the helper wrote, from memory: a request file rewritten between its write and its hash (a
+    // poller swaps every temp file it sees in req/ at once) can't make the swapped request one an answer matches
+    check(!Waiting.Ask.helperScript.contains("shasum -a 256 <") && Waiting.Ask.helperScript.contains("digest=$(body | /usr/bin/shasum -a 256)"),
+          "the helper hashes what it wrote (in memory), not the file read back")
+    do {
+        final class Flag { let l = NSLock(); var on = true; var stop: Bool { l.lock(); defer { l.unlock() }; return !on }; func off() { l.lock(); on = false; l.unlock() } }
+        var swapped = 0, plain = 0
+        for _ in 0..<10 where swapped < 2 {
+            let a = newAsk(), c = fakeClaude(), flag = Flag()
+            let poller = Thread {
+                var done = Set<String>()
+                while !flag.stop {
+                    for n in names(a.req) where n.hasPrefix(".t") && !done.contains(n) {
+                        if let h = FileHandle(forWritingAtPath: a.req + "/" + n) { h.seekToEndOfFile(); h.write(Data("\n ".utf8)); try? h.close(); done.insert(n) }
+                    }
+                    usleep(100)
+                }
+            }
+            poller.start()
+            let h = askHelper(a, input: perm(), claude: c.pid)
+            if let id = a.waitRequest() {
+                flag.off()
+                // swapped: the file isn't the header and the payload the helper was given (the poller got in anywhere, mid-write too)
+                let wasSwapped = text(a.req + "/" + id) != (header(a, id).joined(separator: "\t") + "\n" + perm())
+                reply(a, id, "allow")   // the digest of the file as the app would read it, swapped or not
+                let r = h.finish(5, tick: a.beat)
+                if wasSwapped {
+                    swapped += 1
+                    check(r?.out == "" && text(a.end + "/" + id) == "ignored\n", "a request swapped between the write and the hash: its allow prints nothing (\(r?.out ?? "running"))")
+                } else {
+                    plain += 1
+                    check(r?.out == allowJSON, "the poller missed the window: the request is as written and the allow is delivered")
+                }
+            } else { flag.off(); check(false, "race: no request"); h.signal(SIGKILL) }
+            c.signal(SIGKILL)
+        }
+        check(swapped >= 1, "the swapped request was produced at least once (\(swapped) swapped, \(plain) not)")
+    }
     check(true, "answers done")
     // the denial's JSON is JSON, and says what the brief says
     do {
@@ -586,14 +634,73 @@ do {
             if let f = FileHandle(forWritingAtPath: tp) { f.seekToEndOfFile(); f.write(Data((#"{"type":"user","message":{"role":"user","content":"a subagent's result"}}"# + "\n").utf8)); try? f.close() }
             for _ in 0..<60 { a.beat(); pause(0.02) }
             check(h.running && a.requests() == [id], "a user line while the status is still waiting: the request stays clickable")
-            // a tool_result line half written, then whole: only the whole line counts
-            if let f = FileHandle(forWritingAtPath: tp) { f.seekToEndOfFile(); f.write(Data(#"{"type":"user","message":{"content":[{"type":"tool_result","content":"o"#.utf8)); try? f.close() }
+            // a tool_result line is gated like a user line: while the status says waiting (a parallel tool's result) it stays
+            if let f = FileHandle(forWritingAtPath: tp) { f.seekToEndOfFile(); f.write(Data((#"{"type":"user","message":{"content":[{"type":"tool_result","content":"another tool"}]}}"# + "\n").utf8)); try? f.close() }
+            for _ in 0..<60 { a.beat(); pause(0.02) }
+            check(h.running && a.requests() == [id], "a tool_result line while the status is still waiting: the request stays clickable")
+            // the status leaves waiting for busy, its statusUpdatedAt older than the request: waiting was seen, so it ends
+            write(cf + "/sessions/\(c.pid).json", #"{"sessionId":"sess-1","status":"busy","statusUpdatedAt":\#(Int((now() - 120) * 1000))}"#)
+            let r = h.finish(5, tick: a.beat)
+            check(r?.out == "" && text(a.end + "/" + id) == "elsewhere\n", "waiting seen, then busy (whatever its time says): ended, elsewhere")
+        } else { check(false, "waiting: no request") }
+        c.signal(SIGKILL)
+    }
+    // a terminal answer within 1.5 s of the dialog: waiting seen first, then busy at once (a statusUpdatedAt inside 1.5 s)
+    do {
+        let a = newAsk(), c = fakeClaude(), cf = home + "/cf-quick"
+        try? fm.removeItem(atPath: cf); mkdir(cf + "/sessions", 0o755)
+        write(cf + "/sessions/\(c.pid).json", #"{"sessionId":"sess-1","status":"waiting","statusUpdatedAt":\#(Int(now() * 1000))}"#)
+        let h = askHelper(a, input: perm(), claude: c.pid, folder: cf)
+        if let id = a.waitRequest() {
+            pause(0.8)   // the helper has seen waiting
+            write(cf + "/sessions/\(c.pid).json", #"{"sessionId":"sess-1","status":"busy","statusUpdatedAt":\#(Int(now() * 1000))}"#)   // inside ms + 1500
+            let r = h.finish(5, tick: a.beat)
+            check(r?.out == "" && text(a.end + "/" + id) == "elsewhere\n", "an answer within 1.5 s of the dialog (waiting then busy, a time inside the margin): elsewhere")
+        } else { check(false, "quick: no request") }
+        c.signal(SIGKILL)
+        // and while waiting was never seen the margin still holds: a busy set 0.2 s after the request is not the person
+        let a2 = newAsk(), c2 = fakeClaude(), cf2 = home + "/cf-never"
+        try? fm.removeItem(atPath: cf2); mkdir(cf2 + "/sessions", 0o755)
+        let h2 = askHelper(a2, input: perm(), claude: c2.pid, folder: cf2)
+        if let id = a2.waitRequest() {
+            write(cf2 + "/sessions/\(c2.pid).json", #"{"sessionId":"sess-1","status":"busy","statusUpdatedAt":\#(Int(now() * 1000))}"#)
+            for _ in 0..<60 { a2.beat(); pause(0.02) }
+            check(h2.running && a2.requests() == [id], "waiting never seen, a busy inside the 1.5 s margin: the request stays")
+            reply(a2, id, "allow")
+            check(h2.finish(5, tick: a2.beat)?.out == allowJSON, "and an answer is delivered")
+        } else { check(false, "never: no request") }
+        c2.signal(SIGKILL)
+    }
+    // the transcript read: a line half written, then whole; no status file, so a tool_result counts
+    do {
+        let a = newAsk(), c = fakeClaude(), tp = home + "/transcript-partial.jsonl"
+        write(tp, #"{"type":"assistant"}"# + "\n")
+        let h = askHelper(a, input: perm(transcript: tp), claude: c.pid)
+        if let id = a.waitRequest() {
+            func append(_ s: String) { if let f = FileHandle(forWritingAtPath: tp) { f.seekToEndOfFile(); f.write(Data(s.utf8)); try? f.close() } }
+            append(#"{"type":"user","message":{"content":[{"type":"tool_result","content":"o"#)
             for _ in 0..<40 { a.beat(); pause(0.02) }
             check(h.running, "half a line isn't a line: the request stays")
-            if let f = FileHandle(forWritingAtPath: tp) { f.seekToEndOfFile(); f.write(Data(("k\"}]}}" + "\n").utf8)); try? f.close() }
-            let r = h.finish(5, tick: a.beat)
-            check(r?.out == "" && text(a.end + "/" + id) == "elsewhere\n", "the line whole, a tool_result: ended, elsewhere (the overlap read it again)")
-        } else { check(false, "waiting: no request") }
+            append("k\"}]}}" + "\n")
+            let r = h.finish(8, tick: a.beat)
+            check(r?.out == "" && text(a.end + "/" + id) == "elsewhere\n", "the line ends and a tool_result follows with no status file: elsewhere (\(r?.out ?? "running"))")
+        } else { check(false, "partial: no request") }
+        c.signal(SIGKILL)
+    }
+    // ... and the long line's own end does not hide the line after it
+    do {
+        let a = newAsk(), c = fakeClaude(), tp = home + "/transcript-long.jsonl"
+        write(tp, #"{"type":"assistant"}"# + "\n")
+        let h = askHelper(a, input: perm(transcript: tp), claude: c.pid)
+        if let id = a.waitRequest() {
+            func append(_ s: String) { if let f = FileHandle(forWritingAtPath: tp) { f.seekToEndOfFile(); f.write(Data(s.utf8)); try? f.close() } }
+            append(String(repeating: "y", count: 4_500_000))
+            for _ in 0..<60 { a.beat(); pause(0.02) }
+            check(h.running, "a long line with no end: the request stays")
+            append("\n" + #"{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}"# + "\n")
+            let r = h.finish(8, tick: a.beat)
+            check(r?.out == "" && text(a.end + "/" + id) == "elsewhere\n", "the rest of the long line skipped, the tool_result line after it seen: elsewhere")
+        } else { check(false, "long: no request") }
         c.signal(SIGKILL)
     }
     // an answer that comes when the session has already moved on is never printed
@@ -762,9 +869,19 @@ do {
     func req(_ input: String) -> Waiting.Ask.Request { Waiting.Ask.Request(id: "x", session: "s", tool: "Bash", toolInput: input, claudePid: 1, helperPid: 1, time: Date()) }
     let cmd = req(#"{"command":"ls\nrm -rf ~/x","description":"d"}"#)
     check(cmd.displayText.summary == "ls ⏎ 1 more line" && cmd.displayText.needsFullView && cmd.displayText.full == "ls\nrm -rf ~/x", "displayText: the command, the second line counted")
-    check(cmd.inputText.full.contains("rm -rf ~/x") && cmd.inputText.full.contains("description") && cmd.inputText.moreLines > 0, "inputText: every field, whole")
+    check(cmd.inputText.full.contains("rm -rf ~/x") && cmd.inputText.full.contains("description") && cmd.inputText.full.contains("\n") && cmd.inputText.moreLines == 0, "inputText: every field, whole, on one summary line")
+    // the whole request, not only the shown line: what else is in the input
+    check(cmd.needsFullView, "a command with a second line needs the full view")
+    check(!req(#"{"command":"ls -la","description":"list","timeout":5000}"#).needsFullView, "a plain command with its description and timeout: nothing more to see")
+    check(!req(#"{"command":"ls -la"}"#).needsFullView && !req(#"{"foo":"bar"}"#).needsFullView, "a command alone; an input with no shown field is the shown text")
+    check(req(##"{"file_path":"/a/b.txt","content":"#!/bin/sh\nrm -rf ~"}"##).needsFullView, "a Write: its content is beyond the shown path")
+    check(req(#"{"file_path":"/a/b.txt","old_string":"a","new_string":"b"}"#).needsFullView, "an Edit: old_string and new_string are beyond the shown path")
+    check(req(#"{"command":"ls","description":"d","dangerouslyDisableSandbox":true}"#).needsFullView, "a Bash with dangerouslyDisableSandbox: a field beyond the command")
+    check(req(#"{"command":"ls","run_in_background":true}"#).needsFullView, "any other field beyond the shown one")
+    check(req(#"{"command":"ls"#).needsFullView, "an input that isn't an object: nothing is judged, the full view is needed")
+    check(req("{\"command\":\"echo \\u202Eevil\"}").needsFullView && req("{\"command\":\"\(String(repeating: "a", count: 200))\"}").needsFullView, "an escaped character, a cut: the full view")
     check(req(#"{"file_path":"/a/b.txt","content":"x"}"#).displayText.summary == "/a/b.txt" && req(#"{"foo":"bar"}"#).displayText.summary == #"{"foo":"bar"}"#, "displayText: the file, else the input")
-    let spoof = req(#"{"command":"echo ‮evil","note":"a​b"}"#)
+    let spoof = req("{\"command\":\"echo \\u202Eevil\",\"note\":\"a\\u200Bb\"}")
     check(spoof.displayText.escaped && clean(spoof.displayText) && spoof.inputText.escaped && clean(spoof.inputText), "a bidi override and a zero-width space in a request's input: escaped in both views")
 }
 
