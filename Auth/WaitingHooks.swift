@@ -219,8 +219,10 @@ extension Waiting {
     }
 
     /// A matcher group of the helper's entries only.
-    static func isOurGroup(_ helper: String) -> (Any) -> Bool {
-        let ours = isOurs(helper)
+    static func isOurGroup(_ helper: String) -> (Any) -> Bool { groupOf(isOurs(helper)) }
+
+    /// A matcher group whose entries all match `ours` (and that has at least one).
+    static func groupOf(_ ours: @escaping (Any) -> Bool) -> (Any) -> Bool {
         return { g in
             guard let list = (g as? [String: Any])?["hooks"] as? [Any], !list.isEmpty else { return false }
             return list.allSatisfy(ours)
@@ -239,10 +241,17 @@ extension Waiting {
     /// The edits that take out the helper's entries, as the file is now: entries in groups with someone else's first
     /// (their group kept), then groups of its own, each event list and the hooks object pruned when left empty.
     static func removals(_ helper: String, _ o: [String: Any]?) -> [ClaudeSettings.Edit] {
+        removals(matching: isOurs(helper), in: o)
+    }
+
+    /// The same for any entries `ours` names, in the events listed (nil: every event). The ask entry (WaitingAsk.swift)
+    /// takes out its own this way, in PermissionRequest only.
+    static func removals(matching ours: @escaping (Any) -> Bool, events only: [String]? = nil,
+                         in o: [String: Any]?) -> [ClaudeSettings.Edit] {
         guard let all = o?["hooks"] as? [String: Any] else { return [] }
-        let ours = isOurs(helper), ourGroup = isOurGroup(helper)
+        let ourGroup = groupOf(ours)
         var mixed: [ClaudeSettings.Edit] = [], whole: [ClaudeSettings.Edit] = []
-        for event in all.keys.sorted() {
+        for event in all.keys.sorted() where only?.contains(event) ?? true {
             guard let groups = all[event] as? [Any] else { continue }
             for (i, g) in groups.enumerated() where !ourGroup(g) {
                 if ((g as? [String: Any])?["hooks"] as? [Any])?.contains(where: ours) ?? false {
