@@ -562,8 +562,10 @@ do {
         prepare(a, c, tp)
         let h = askHelper(a, input: perm(transcript: tp), claude: c.pid, folder: folder, cap: cap)
         guard let id = a.waitRequest() else { check(false, "\(what): no request"); h.signal(SIGKILL); c.signal(SIGKILL); return }
-        let t0 = now()
         trigger(a, c, id, tp)
+        // the helper's reaction is timed from when the trigger is done (a trigger may wait and write for seconds on its own,
+        // longer on a slow runner: that time is the test's, not the helper's)
+        let t0 = now()
         let r = h.finish(within, tick: { if beats { a.beat() } })
         let took = now() - t0
         check(r?.status == 0 && r?.out == "", "\(what): exit 0, no output (\(r?.out ?? "still running"))")
@@ -591,7 +593,7 @@ do {
               if let h = FileHandle(forWritingAtPath: tp) { h.seekToEndOfFile(); h.write(Data((#"{"type": "user","message":"[Request interrupted by user for tool use]"}"# + "\n").utf8)); try? h.close() }
           })
     early("the cap runs out", end: "timeout", within: 8, cap: 2, trigger: { _, _, _, _ in })
-    early("the session's own status turns busy", end: "elsewhere", within: 14, folder: home + "/cf-status", prepare: { _, _, _ in
+    early("the session's own status turns busy", end: "elsewhere", within: 8, folder: home + "/cf-status", prepare: { _, _, _ in
         try? fm.removeItem(atPath: home + "/cf-status"); mkdir(home + "/cf-status/sessions", 0o755) },
         trigger: { a, c, _, _ in
             let f = home + "/cf-status/sessions/\(c.pid).json"
