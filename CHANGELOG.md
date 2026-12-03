@@ -30,6 +30,16 @@ Versions and release).
     phantom.
   - cl_audit uses the `Board`, its reader and `Listener` paths of Waiting but never `Ask`; nothing there changes. The
     shared entries, `Waiting.Row` and the `Board` are untouched.
+  - **`SignInScript.write` (Auth/Runs.swift) no longer leaves a window.** It used to remove the file and then create it, so a
+    hook firing in between could run a half-written helper and two writers could collide. It now writes a temp file of its
+    own in the same folder (O_CREAT | O_EXCL | O_NOFOLLOW, 0700 or the asked mode, fchmod) and renames it into place: a
+    reader sees the old file or the new one, a link at the end is replaced and never followed, and a process already running
+    the old file keeps its inode. Nothing is written when the file is already there as a plain file of this user with exactly
+    these bytes, this mode and no other name. Every caller (the helpers, sign-in and week-reset scripts, backups, the
+    Terminal settings file) gets it; their contracts (owner only from the start, never through a link, false on failure) are
+    unchanged. The auth suite checks it: a new file, the same bytes again writing nothing, another content renamed in with
+    a reader of the old file unharmed, the wrong mode or another name made again, a link replaced, no folder or an unwritable
+    one refused without a temp left, 150 rewrites under a reader that never sees a torn or missing file, and two writers.
   - Docs: where the header and README said a person's terminal answer isn't followed by the hook, they now say what was
     tried live (2.1.335): No or Esc sends the hook SIGTERM, a Yes sends nothing and `moved()` is the signal for it.
   - Checks: the ask suite gains the explicit 0 in `parse` (and the refused spellings, padded and signed ones for any cap),
