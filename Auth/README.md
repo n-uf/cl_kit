@@ -95,15 +95,18 @@ What Claude Code does (tried live, 2.1.326 to 2.1.335): a PermissionRequest hook
 tool_name, tool_input, permission_mode, transcript_path, …; no tool_use_id) while the session draws its own dialog at once,
 so a hook that waits blocks nothing. No output leaves the dialog alone. `{"hookSpecificOutput":{"hookEventName":
 "PermissionRequest","decision":{"behavior":"allow"}}}` after a wait replaces it and the tool runs; `"deny"` with a `message`
-denies it. A person who answers in the terminal first doesn't cancel the hook: it runs until its `timeout` or claude's exit.
+denies it. A person who answers in the terminal first: a No or Esc sends the hook SIGTERM; a Yes sends it nothing, so
+left alone the hook runs until its `timeout` or claude's exit (the helper's `moved()`, the status file and the transcript,
+is what notices that answer).
 
 **The entry.** One per Claude Code folder, whichever app or profile points at it: `install` takes out every entry whose
 command starts with `Ask.mark` and adds one, so an older or foreign copy is replaced and two answering entries never
 exist (which of two wins is undocumented). `timeout` is the helper's cap + 15 s (default 120 + 15; the cap is clamped to
 5...900), never the 600 s default. A cap of 0 (`Ask.noDeadline`) means no deadline: the helper ends only when the app stops
-beating, claude is gone, the person answered elsewhere, or on SIGTERM (Claude Code sends it when the dialog is closed), so
-the buttons stay answerable as long as the dialog is open; its `timeout` is then 3600 (`Ask.noDeadlineTimeout`), the last
-backstop, never unlimited. 0 is always asked for explicitly (the default stays 120; an old or garbled cap is never 0). No
+beating, claude is gone, the person answered in the terminal (a Yes sends the hook nothing: `moved()` notices it by the
+status file or the transcript; a No or Esc sends SIGTERM), so the buttons stay answerable as long as the dialog is open.
+As a last resort the helper ends by itself after 3585 s (`Ask.noDeadlineHelperLimit`, as `timeout`), inside the entry's
+`timeout` of 3600 (`Ask.noDeadlineTimeout`), the last backstop, never unlimited. 0 is always asked for explicitly (the default stays 120; an old or garbled cap is never 0). No
 `onFailure`, no `async`, no matcher. Same writer as the shared entries
 (`ClaudeSettings`: a backup, copyfile before the sync, never through a link, byte-identical back).
 
@@ -112,7 +115,7 @@ backstop, never unlimited. 0 is always asked for explicitly (the default stays 1
 | File | Written by | Holds |
 | --- | --- | --- |
 | `heartbeat` | `Listener` | its pid; its modification time renewed every 3 s. "Listening" = younger than 10 s and the pid alive |
-| `req/<id>` | the helper, whole (temp file, rename) | a header line (`a1`, id, ms, the helper's pid, claude's pid, its tty, the cap: 1 to 900, or the explicit `0`, no deadline) and then the hook's JSON as it came |
+| `req/<id>` | the helper, whole (temp file, rename) | a header line (`a1`, id, ms, the helper's pid, claude's pid, its tty, the cap: plain digits, 1 to 900, or `0` for no deadline) and then the hook's JSON as it came |
 | `ans/<id>` | `Listener.answer`, the first only | `allow <digest>` or `deny <digest>`: the word, a space, and the SHA-256 (64 lowercase hex) of `req/<id>` exactly as the listener read it (`Request.digest`) |
 | `end/<id>` | the helper, before it removes its request | `answered`, `elsewhere`, `gone`, `timeout` or `ignored`; read once by `poll()` |
 
@@ -132,15 +135,17 @@ exactly the file it published, and waits. It prints `allow` or the denial ("Deni
 or `deny <digest>` with that digest, and nothing for any other answer (`ignored`): a request rewritten after it was
 published, an answer for another file, a word without the digest. It stops and prints nothing, leaving its mark, when claude
 is gone (`gone`), the heartbeat goes stale (`gone`), the person answered in the terminal (`elsewhere`), or its cap runs
-out (`timeout`; never with a cap of 0, which has no deadline: `Request.expires` is then `distantFuture`, and `poll()` ends
-such a request only by its helper's death or its vanishing, never by the 30 s past the cap). Before any decision is printed it looks once more (claude, the heartbeat, the session), so a stale allow
-isn't printed. It removes its request and answer on every end, SIGTERM included; signals are ignored from the moment an
+out (`timeout`; a cap of 0 has no deadline of the app's, so `Request.expires` is `distantFuture`, and only the helper's
+last-resort limit of 3585 s ends it that way). `poll()` ends a request whose helper is dead or that vanished, and one whose
+pid still looks alive past `Request.staleAfter`: 30 s past the cap, or 3600 + 30 s with no deadline, so a request file left
+by a killed helper whose pid was reused can't stay answerable. Before any decision is printed it looks once more (claude,
+the heartbeat, the session), so a stale allow isn't printed. It removes its request and answer on every end, SIGTERM included; signals are ignored from the moment an
 answer is read, so the mark and the output can't disagree.
 
 **How it sees the person answer in the terminal.** The session's status file is the main signal and is looked at every
 0.3 s without a fork unless its text changed to `busy` or `idle` (live, 2.1.335: caught within about 175 ms of a Yes in the
 terminal, while the transcript lags 4 to 6 s; a No or Esc gets the hook a SIGTERM within about 80 ms, which ends it as
-`gone`). Once the helper has seen the status `waiting`, any change from it to `busy` or `idle` ends the request, whatever
+`gone`; a Yes sends the hook no signal, so this status look, `moved()`, is the signal for a terminal answer). Once the helper has seen the status `waiting`, any change from it to `busy` or `idle` ends the request, whatever
 `statusUpdatedAt` says (so an answer within 1.5 s of the dialog is caught); while it has not seen `waiting`, busy or idle counts
 only with a `statusUpdatedAt` more than 1.5 s after the request. The transcript is only a hint, and only its new complete
 lines are read, from where the last read ended (a half-written line is read again whole; a 4 MB chunk with no line end is
