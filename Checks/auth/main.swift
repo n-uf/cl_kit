@@ -774,6 +774,81 @@ do {
           "run: a hostile shown name in the folder-gone line, printed as it is, nothing run")
 }
 
+// ============ 8b. SignInScript.write: whole or not at all, renamed into place, nothing written when identical ============
+do {
+    let d = home + "/script-write"
+    try? fm.removeItem(atPath: d); mkdir(d)
+    let f = d + "/helper", url = URL(fileURLWithPath: f)
+    func attrs(_ p: String) -> (ino: UInt64, mode: Int, mtime: Date)? {
+        var st = stat(); guard lstat(p, &st) == 0 else { return nil }
+        return (UInt64(st.st_ino), Int(st.st_mode & 0o7777), Date(timeIntervalSince1970: Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1e9))
+    }
+    func leftovers() -> [String] { ((try? fm.contentsOfDirectory(atPath: d)) ?? []).filter { $0 != "helper" && $0 != "other" && $0 != "target" && $0 != "link" && $0 != "hard" && $0 != "ro" } }
+    let one = Data("#!/bin/zsh\necho one\n".utf8), two = Data("#!/bin/zsh\necho two\n".utf8)
+
+    check(SignInScript.write(one, to: url) && fm.contents(atPath: f) == one && attrs(f)?.mode == 0o700 && leftovers().isEmpty, "write: a new file, 0700, whole, no temp left")
+    let a1 = attrs(f)
+    Thread.sleep(forTimeInterval: 0.05)
+    check(SignInScript.write(one, to: url) && attrs(f)?.ino == a1?.ino && attrs(f)?.mtime == a1?.mtime && leftovers().isEmpty,
+          "write: the same bytes again: nothing written (same file, same time)")
+    // a reader that already has the old file open keeps the old bytes; the path gets the new file (another inode)
+    let old = FileHandle(forReadingAtPath: f)
+    check(SignInScript.write(two, to: url) && fm.contents(atPath: f) == two && attrs(f)?.ino != a1?.ino && attrs(f)?.mode == 0o700 && leftovers().isEmpty,
+          "write: other bytes: the new file renamed into place, owner only, no temp left")
+    check((try? old?.readToEnd()) == one, "write: a reader holding the old file still reads the old bytes whole")
+    try? old?.close()
+    // the same bytes with the wrong mode, or another name for the file: rewritten as a new file with the right mode
+    chmod(f, 0o644)
+    check(SignInScript.write(two, to: url) && attrs(f)?.mode == 0o700 && fm.contents(atPath: f) == two, "write: the same bytes with another mode: made again, 0700")
+    try? fm.removeItem(atPath: d + "/hard"); link(f, d + "/hard")
+    check(SignInScript.write(two, to: url) && fm.contents(atPath: d + "/hard") == two && attrs(f)?.ino != attrs(d + "/hard")?.ino, "write: a file with another name: a file of its own")
+    try? fm.removeItem(atPath: d + "/hard")
+    // a read-only file (0600 asked for a file that is only read)
+    check(SignInScript.write(one, to: url, mode: 0o600) && attrs(f)?.mode == 0o600 && SignInScript.write(one, to: url, mode: 0o600) && attrs(f)?.mode == 0o600, "write: mode 0600 asked for is 0600")
+    // a link in the place: replaced, its target untouched
+    try? fm.removeItem(atPath: d + "/target"); write(d + "/target", "target\n")
+    try? fm.removeItem(atPath: d + "/link"); try? fm.createSymbolicLink(atPath: d + "/link", withDestinationPath: d + "/target")
+    check(SignInScript.write(one, to: URL(fileURLWithPath: d + "/link")) && attrs(d + "/link")?.mode == 0o700 && ((try? fm.destinationOfSymbolicLink(atPath: d + "/link")) == nil)
+          && (try? String(contentsOfFile: d + "/target", encoding: .utf8)) == "target\n", "write: a link in the place is replaced, its target untouched")
+    // refusals: no folder, a folder that can't be written to; nothing left behind
+    check(!SignInScript.write(one, to: URL(fileURLWithPath: d + "/no-such/x")), "write: a folder that isn't there: false")
+    mkdir(d + "/ro"); chmod(d + "/ro", 0o500)
+    check(!SignInScript.write(one, to: URL(fileURLWithPath: d + "/ro/x")) && ((try? fm.contentsOfDirectory(atPath: d + "/ro")) ?? []).isEmpty, "write: a folder that can't be written to: false, nothing left")
+    chmod(d + "/ro", 0o700)
+
+    // never half written: a reader loop sees one of the two whole contents every time, while a writer swaps them
+    let big1 = Data(repeating: 0x41, count: 600_000), big2 = Data(repeating: 0x42, count: 900_000)
+    let bf = d + "/other"
+    _ = SignInScript.write(big1, to: URL(fileURLWithPath: bf))
+    let stop = NSLock(); var done = false
+    var torn = 0, reads = 0, missing = 0
+    let reader = Thread {
+        while true {
+            stop.lock(); let fin = done; stop.unlock()
+            if fin { break }
+            if let c = fm.contents(atPath: bf) { reads += 1; if c != big1 && c != big2 { torn += 1 } } else { missing += 1 }
+        }
+    }
+    reader.start()
+    var okAll = true
+    for i in 0..<150 { okAll = SignInScript.write(i % 2 == 0 ? big2 : big1, to: URL(fileURLWithPath: bf)) && okAll }
+    stop.lock(); done = true; stop.unlock()
+    Thread.sleep(forTimeInterval: 0.2)
+    check(okAll && torn == 0 && missing == 0 && reads > 0, "write: 150 rewrites under a reader: always a whole file (\(reads) reads, \(torn) torn, \(missing) missing)")
+    // two writers on one path: every write succeeds, the end is one whole content, no temp left
+    let g = DispatchGroup(); var results = [Bool](repeating: true, count: 2); let rl = NSLock()
+    for w in 0..<2 {
+        DispatchQueue.global().async(group: g) {
+            var ok = true
+            for _ in 0..<100 { ok = SignInScript.write(w == 0 ? big1 : big2, to: URL(fileURLWithPath: bf)) && ok }
+            rl.lock(); results[w] = ok; rl.unlock()
+        }
+    }
+    g.wait()
+    let end = fm.contents(atPath: bf)
+    check(results == [true, true] && (end == big1 || end == big2) && leftovers().isEmpty, "write: two writers on one file: every write done, one whole content at the end, no temp left: \(leftovers())")
+}
+
 // ============ 9. lint: Auth/ stays shareable, never logs, never reads or writes the Keychain; Core/ never imports it ============
 do {
     let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
