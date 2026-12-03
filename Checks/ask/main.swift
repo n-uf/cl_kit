@@ -828,7 +828,8 @@ do {
             pause(0.8)
             write(home + "/cf-status0/sessions/\(c.pid).json", #"{"sessionId":"sess-1","status":"idle","statusUpdatedAt":\#(Int((now() + 5) * 1000))}"#)
         })
-    // SIGTERM (Claude Code's own on No or Esc): prompt, nothing printed, the request removed, a mark left
+    // SIGTERM (Claude Code's own on No or Esc; a Yes in the terminal sends none, `moved()` catches it: the early checks above):
+    // prompt, nothing printed, the request removed, a mark left
     for sig in [SIGTERM, SIGHUP] {
         let a = newAsk(), c = fakeClaude()
         let h = askHelper(a, input: perm(), claude: c.pid, cap: 0)
@@ -860,6 +861,25 @@ do {
         let h = askHelper(a, input: perm(), claude: c.pid, cap: 900)
         if let id = a.waitRequest() { check(header(a, id)[6] == "900", "cap 900 reaches the header as 900") } else { check(false, "cap 900: no request") }
         h.signal(SIGTERM); _ = h.finish(5); c.signal(SIGKILL)
+    }
+    // the header always has the cap as plain digits (the parser takes no other spelling): a padded argument is written plainly
+    for (arg, want) in [("007", "7"), ("0900", "900"), ("010", "10"), ("0", "0")] {
+        let a = newAsk(), c = fakeClaude()
+        let h = Proc(helper, [a.dir, home + "/cf-none", arg], input: perm(), env: ["CLAUDE_PID": String(c.pid), "CLAUDE_CODE_ENTRYPOINT": "cli"])
+        if let id = a.waitRequest() {
+            check(header(a, id)[6] == want && Waiting.Ask.Request.parse(bytes(a.req + "/" + id) ?? Data())?.cap == Int(want), "cap argument \(arg): written as \(want), and the request parses")
+        } else { check(false, "cap argument \(arg): no request") }
+        h.signal(SIGTERM); _ = h.finish(5); c.signal(SIGKILL)
+    }
+    // the helper's own last-resort limit for a cap of 0 ends before Claude Code's backstop (too long to wait for here)
+    check(Waiting.Ask.noDeadlineHelperLimit == 3585 && Waiting.Ask.noDeadlineHelperLimit + Waiting.Ask.margin == Waiting.Ask.noDeadlineTimeout
+          && Waiting.Ask.helperScript.contains("cap > 0 ? cap : 3585") && !Waiting.Ask.helperScript.contains("cap > 0 && EPOCHREALTIME"),
+          "the helper's cap 0 limit is 3585 s, 15 s inside the entry's 3600, and it is in the script")
+    do {
+        let r = Waiting.Ask.Request(id: "x", session: "s", tool: "t", claudePid: 1, helperPid: 2, time: Date(timeIntervalSince1970: 1000), cap: 0)
+        let s = Waiting.Ask.Request(id: "x", session: "s", tool: "t", claudePid: 1, helperPid: 2, time: Date(timeIntervalSince1970: 1000), cap: 5)
+        check(r.expires == .distantFuture && r.staleAfter == Date(timeIntervalSince1970: 1000 + 3630) && s.staleAfter == Date(timeIntervalSince1970: 1000 + 35)
+              && s.staleAfter == s.expires.addingTimeInterval(30), "staleAfter: cap + 30 s, or 3600 + 30 s with no deadline (expires stays distantFuture)")
     }
 
     // ---- claude's pid: CLAUDE_PID, else the first ancestor that isn't a shell
@@ -946,7 +966,7 @@ do {
         check(zero?.cap == 0 && zero?.hasDeadline == false && zero?.expires == .distantFuture && zero?.id == id && zero?.tool == "Bash",
               "an explicit cap of 0 is accepted: no deadline, expires distantFuture, the rest as parsed")
         check(zero?.digest == Waiting.Ask.Request.sha256(Data(with(6, "0").utf8)), "a cap of 0: the digest of its own bytes")
-        for (what, v) in [("empty", ""), ("a word", "abc"), ("negative", "-1"), ("minus zero", "-0"), ("plus zero", "+0"), ("00", "00"), ("0 with a space", "0 "),
+        for (what, v) in [("empty", ""), ("a word", "abc"), ("negative", "-1"), ("minus zero", "-0"), ("plus zero", "+0"), ("00", "00"), ("0 with a space", "0 "), ("a padded 033", "033"), ("a plus five", "+5"), ("a padded 0900", "0900"),
                           (" 0", " 0"), ("0.0", "0.0"), ("0x0", "0x0"), ("over 900", "901"), ("far over 900", "5000"), ("a huge number", "99999999999999999999"), ("a negative huge number", "-99999999999999999999")] {
             bad("a cap that is \(what)", with(6, v))
         }
@@ -1161,19 +1181,29 @@ do {
     clock = clock.addingTimeInterval(2)
     u = l.poll()
     check(u.ended == [Waiting.Ask.Ended(id: "e3", end: .gone)], "cap 900 past cap + 30 s: gone")
-    // no deadline (cap 0): never gone by time, a day or a year on, while its helper lives; gone once the helper is
+    // no deadline (cap 0): not gone by time while its helper lives, up to the helper's last-resort limit (the entry's
+    // timeout, 3600 s) plus 30 s; then gone, so a phantom (a killed helper, its pid reused) can't stay answerable; gone at
+    // once when the helper is
     put("n1", helper: 4004, cap: 0); _ = l.poll()
     check(l.poll().requests.map(\.id) == ["n1"] && l.poll().requests.first?.cap == 0, "a request with cap 0 is pending")
-    for secs: Double in [100, 3600, 86_400, 31_536_000] {
-        clock = clock.addingTimeInterval(secs)
-        u = l.poll()
-        check(u.ended.isEmpty && u.requests.map(\.id) == ["n1"] && exists(dir + "/req/n1"), "cap 0 \(Int(secs)) s later: still pending, never gone by time")
-    }
-    check(l.answer(id: "n1", .allow) && text(dir + "/ans/n1").hasPrefix("allow "), "a request with no deadline still takes its answer long after")
+    clock = clock.addingTimeInterval(100)
+    u = l.poll()
+    check(u.ended.isEmpty && u.requests.map(\.id) == ["n1"] && exists(dir + "/req/n1"), "cap 0 100 s later: still pending")
+    check(l.answer(id: "n1", .allow) && text(dir + "/ans/n1").hasPrefix("allow "), "a request with no deadline takes its answer long after the usual caps")
     try? fm.removeItem(atPath: dir + "/ans/n1")
+    clock = clock.addingTimeInterval(3500)
+    u = l.poll()
+    check(u.ended.isEmpty && u.requests.map(\.id) == ["n1"] && exists(dir + "/req/n1"), "cap 0 one hour on: still pending")
+    clock = clock.addingTimeInterval(29)
+    u = l.poll()
+    check(u.ended.isEmpty && u.requests.map(\.id) == ["n1"], "cap 0 at 3629 s: just inside 3600 + 30 s, pending")
+    clock = clock.addingTimeInterval(2)
+    u = l.poll()
+    check(u.ended == [Waiting.Ask.Ended(id: "n1", end: .gone)] && u.requests.isEmpty && !exists(dir + "/req/n1"), "cap 0 past 3600 + 30 s with its pid still alive: gone, removed")
+    put("n4", helper: 4004, cap: 0); _ = l.poll()
     living.remove(4004)
     u = l.poll()
-    check(u.ended == [Waiting.Ask.Ended(id: "n1", end: .gone)] && u.requests.isEmpty && !exists(dir + "/req/n1"), "cap 0 with a dead helper pid: gone, removed")
+    check(u.ended == [Waiting.Ask.Ended(id: "n4", end: .gone)] && u.requests.isEmpty && !exists(dir + "/req/n4"), "cap 0 with a dead helper pid: gone, removed, long before the limit")
     // cap 0 vanished with no word, and with an end word from its helper: as for any request
     living.insert(4004)
     put("n2", helper: 4004, cap: 0); _ = l.poll(); try? fm.removeItem(atPath: dir + "/req/n2")
