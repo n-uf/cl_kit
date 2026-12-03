@@ -27,6 +27,8 @@ transcripts); cl_quick took `AccountKey` and the process trail (`ProcessTrail`, 
 | `Settings.swift` | `ClaudeSettings`, the profile's `<folder>/settings.json` edited with care: read with every check (never through a link or a hard-linked file, a plain file this user owns, writable with its folder and no lock flag, at most 1 MB, JSON with an object on top; the Claude Code folder never made), `Edit.append` and `Edit.remove` (with `prune`) planned in memory as a `Change` (`before`, `after`, the exact text `added` and `removed`), then `apply`: only if the file is still `before`, after an owner-only backup, through a temp file and an atomic rename, its mode, extended attributes and access list kept, on disk (F_FULLFSYNC, the folder too), its own stale temp files swept. Format-preserving (the user's bytes kept, ours spliced in their layout; added then removed gives the file back byte-identical, except an empty list or object the person had on the pruned path), every plan checked strictly (a boolean never a number) against the same edit on the parsed file. Generic: a permissions editor uses it for `permissions.allow` |
 | `Waiting.swift` | `Waiting`, the sessions that wait for the person. `Event` (one log line: `w1`, ms, event, reason or `clear`, session, pid, attended, the folder escaped; under 512 bytes), `Row` (session, `Reason`: needsPermission, question, finished, paused, failed; `since`, the folder and its last name, pid, attended; `id` = session + reason), `State` (the pure reducer: one row per session, the reason its latest, an event older than the session's last clear ignored; `rows(now:look:)`, `settle`), `keeps` (an hour at most; the process gone; Claude Code's status set since the row began, by its `statusUpdatedAt` or else the file's time, saying another session, busy, or idle while it asked), `SessionFile` (sessions/<pid>.json read tolerantly, its `entrypoint` too), `Sessions` (the looks: `kill(pid, 0)`, then the status file, its going away once seen meaning the end), `Log` (read from where it stopped, partial lines held, rotated at 512 KB to `<log>.1`, read again at launch), `Board` (one profile's rows with an injected clock, each with its session's `entrypoint` from the look already made (`claude-desktop`: the app's own rule for a Finished notification); `arrived`, the rows to tell the person about: an id at a time not told before, at launch only those under 2 min old; the helper's pending marks of sessions gone an hour swept) |
 | `WaitingHooks.swift` | The hooks: `hooks` (Notification for its five ask kinds, UserPromptSubmit and PostToolBatch async; Stop, StopFailure and SessionEnd with a 1 s timeout), `helperScript` and `writeHelper` (zsh: its own time first, one line per event with one append, nothing printed, exit 0 always, nothing at all once the app's bundle is gone or the log is past `logCap`; a Stop with background tasks or session crons paused; a clear only for a session marked pending in `<log>.pending/` (marked before the line, refreshed by each wait; made at install, `preparePending` repairs it), never for a subagent's batch (an `agent_id` before `hook_event_name`), so most batches stop there; a Stop read up to 1 MB; the payload read by plutil for its named fields only), `command` (`[ -x '<helper>' ] && '<helper>' '<log>' <Event> '<app>'; exit 0`), `details` (the exact JSON added), `installed` (strictly), `planInstall`/`install` (refused below `minimumClaude`, 2.1.326, or with no version known; `claudeVersion(claude:folder:base:)` reads the app's own `claude`, not another install a session may run), `planRemove`/`remove` (exactly the entries naming that helper: whole groups, or entries one by one from a group someone edited; lists left empty pruned), and `hooksOff` (`disableAllHooks`, or `allowManagedHooksOnly` in an administrator's settings, its drop-ins, a device manager's profiles or the remote settings; those keys only). Two apps on one profile each keep their own entries, helper and log |
+| `WaitingAsk.swift` | `Waiting.Ask`, answering a permission prompt from an app's buttons, a piece of its own beside the shared hooks: the one PermissionRequest entry (`mark`, `command`, `details`, `isInstalled(folder:)`, `installed`, `planInstall`/`install(helper:ask:cap:folder:backup:claudeVersion:)`, `planRemove`/`remove(folder:backup:)`; its `timeout` always set to the cap + 15 s, `onFailure` unset; a copy by any app or version replaced, never doubled) and its zsh helper (`helperScript`, `writeHelper`) |
+| `WaitingAskChannel.swift` | The app's side of that channel, Foundation only: `Request`, `Decision`, `End`, `Ended`, `Update` and `Listener` (heartbeat, `start(every:queue:onChange:)`, `poll()`, `answer(id:_:)`, `stop()`) |
 | `Watch.swift` | `RecordStamp` and `SignInChangeWatch`: another account signed in to the folder since the last look (signing out isn't a change) |
 | `Runs.swift` | `ClaudeCommand`, `AuthRun` (renew's "Reply with OK." on Haiku, `claude auth logout`, the real runner), `SignInScript` (`claude auth login --claudeai --email` in Terminal; `Watch`, the files ClaudeSignIn follows; `write`, the owner-only file writer) |
 | `Authenticator.swift` | `Authenticator`: one folder's sign-in behind one type, with every tool in `AuthTools` (the stored sign-in reader, the runner, Terminal, the launch guard, the record reader, the environment); `RecordFile`, the bounded record read (`read`, `oauthAccount`) |
@@ -81,6 +83,56 @@ seat, a sign-in, a sign-out (a seat that was only not known isn't a change). Eve
 saw. `Authenticator.record()` reads through it when `AuthTools.reader` is set, and the watch through
 `SignInChangeWatch.look(_:folder:)`: one parse per write for the whole app. The watch's own question stays narrower
 (another account signed in; signing out isn't one).
+
+## Waiting on you: answering a permission prompt (`Waiting.Ask`)
+
+Only an app that shows Allow and Deny (cl_quick) uses this. It is a piece of its own: the shared Waiting hooks never name
+PermissionRequest, their install and removal never add or take out its entry, and cl_audit keeps its list view only
+("never answers for you") without any of it. Rows, reasons and the board are as they were.
+
+What Claude Code does (tried live, 2.1.326 to 2.1.335): a PermissionRequest hook gets the request as JSON (cwd, session_id,
+tool_name, tool_input, permission_mode, transcript_path, …; no tool_use_id) while the session draws its own dialog at once,
+so a hook that waits blocks nothing. No output leaves the dialog alone. `{"hookSpecificOutput":{"hookEventName":
+"PermissionRequest","decision":{"behavior":"allow"}}}` after a wait replaces it and the tool runs; `"deny"` with a `message`
+denies it. A person who answers in the terminal first doesn't cancel the hook: it runs until its `timeout` or claude's exit.
+
+**The entry.** One per Claude Code folder, whichever app or profile points at it: `install` takes out every entry whose
+command starts with `Ask.mark` and adds one, so an older or foreign copy is replaced and two answering entries never
+exist (which of two wins is undocumented). `timeout` is the helper's cap + 15 s (default 120 + 15; the cap is clamped to
+5...540), never the 600 s default; no `onFailure`, no `async`, no matcher. Same writer as the shared entries
+(`ClaudeSettings`: a backup, copyfile before the sync, never through a link, byte-identical back).
+
+**The channel.** The app's ask folder is owner only (0700) with `heartbeat`, `req/`, `ans/` and `end/` (files 0600):
+
+| File | Written by | Holds |
+| --- | --- | --- |
+| `heartbeat` | `Listener` | its pid; its modification time renewed every 3 s. "Listening" = younger than 10 s and the pid alive |
+| `req/<id>` | the helper, whole (temp file, rename) | a header line (`a1`, id, ms, the helper's pid, claude's pid, its tty, the cap) and then the hook's JSON as it came |
+| `ans/<id>` | `Listener.answer`, the first only | `allow` or `deny` |
+| `end/<id>` | the helper, before it removes its request | `answered`, `elsewhere`, `gone`, `timeout` or `ignored`; read once by `poll()` |
+
+**What the helper does.** Nobody listening (a missing or stale heartbeat, a dead pid, any folder or file that isn't a real
+owner-only one of this user's) means no output, at once (10 to 20 ms). Otherwise it writes the request and waits. It
+prints `allow` or the denial ("Denied from cl_quick") for an answer of exactly that word, and nothing for any other. It
+stops and prints nothing, leaving its mark, when claude is gone (`gone`), the heartbeat goes stale (`gone`), the person
+answered in the terminal (`elsewhere`: the transcript took a `"type":"user"` line past the request, which is a tool's result
+or a refusal and not a bookkeeping line, or the session's status file says busy or idle with a `statusUpdatedAt` more than
+1.5 s after the request, looked at every ~2 s), or its cap runs out (`timeout`). It removes its request and answer on every
+end, SIGTERM included. Not asked at all: input over 256 KB, an event that isn't PermissionRequest, a tool called
+AskUserQuestion. claude's pid is `CLAUDE_PID` when it names a live process, else the first ancestor that isn't a shell
+(`Request.claudePid`; `tty` from `ps`).
+
+**Trust.** The helper trusts a file only when it is a plain file of this user's, no link, small; the answer is exactly
+`allow` or `deny`; the deny words are fixed; nothing is logged; the tool's input is in `req/<id>` (0600, in a 0700 folder)
+and in the app's `Request.toolInput` only while the request is pending. An answer that arrives after a request ended is
+never delivered.
+
+**For the app.** `Listener(folder:)`, `start(every:queue:onChange:)` (or `poll()` on a timer of its own): an `Update` of the
+`Request`s waiting, the oldest first, and the `Ended` ones since the last look; `answer(id:_:)` (false: not pending, the
+helper gone, an answer already given); `stop()` on quit. `Request.toolInput` is the tool's input whole, as compact JSON
+text; `toolInputObject` parses it. To confirm live: that Claude Code ignores a hook's answer after the session moved on
+(the helper never sends one it knows is stale), that the status file says `waiting` during a dialog, and that no
+`"type":"user"` bookkeeping line is written to the transcript while a dialog is open.
 
 ## cl_quick fit
 
