@@ -97,12 +97,37 @@ extension Waiting.Ask.Request {
         return .make(toolInput)
     }
 
-    /// The tool's whole input, every field, pretty-printed with sorted keys, under the same rules: what Allow is for.
+    /// The tool's whole input, every field, under the same rules: what Allow is for. `summary` is the input on one line (a
+    /// line break inside a value is JSON's `\n`, so it is never a second line), `full` is pretty-printed with sorted keys;
+    /// `escaped` and `isCut` are the summary's, so `needsFullView` says the one line isn't the whole story.
     public var inputText: Waiting.Ask.Display {
         guard let o = toolInputObject,
-              let d = try? JSONSerialization.data(withJSONObject: o, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) else {
+              let pretty = try? JSONSerialization.data(withJSONObject: o, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) else {
             return .make(toolInput)
         }
-        return .make(String(decoding: d, as: UTF8.self))
+        // the one line is made from the parsed input again, never from the text as given (which may spell a character as a
+        // JSON escape the parse turns into the character itself)
+        let compact = (try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys, .withoutEscapingSlashes])).map { String(decoding: $0, as: UTF8.self) } ?? toolInput
+        let one = Waiting.Ask.Display.make(compact)
+        let full = Waiting.Ask.Display.make(String(decoding: pretty, as: UTF8.self)).full
+        return Waiting.Ask.Display(summary: one.summary, full: full, moreLines: 0, escaped: one.escaped, isCut: one.isCut)
+    }
+
+    /// The key `displayText` shows, when it shows one field and not the whole input.
+    var shownKey: String? {
+        let o = toolInputObject
+        return ["command", "file_path", "url", "path", "pattern"].first { o?[$0] is String }
+    }
+
+    /// The request can't be judged from what is shown first, so the whole of it must be viewable before Allow: the shown
+    /// text needs its full view (a second line, an escaped character, a cut), or the input has fields beyond the shown one
+    /// and `description` and `timeout` (a Write's content, an Edit's new_string, a Bash's dangerouslyDisableSandbox). The
+    /// app's rule: Allow is never offered while this is true and the full view (`inputText.full`, `displayText.full`)
+    /// hasn't been shown.
+    public var needsFullView: Bool {
+        if displayText.needsFullView || inputText.needsFullView { return true }
+        guard let o = toolInputObject else { return true }
+        guard let shown = shownKey else { return false }   // the whole input is the shown text
+        return !Set(o.keys).subtracting([shown, "description", "timeout"]).isEmpty
     }
 }
