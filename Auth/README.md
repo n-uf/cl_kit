@@ -28,7 +28,8 @@ transcripts); cl_quick took `AccountKey` and the process trail (`ProcessTrail`, 
 | `Waiting.swift` | `Waiting`, the sessions that wait for the person. `Event` (one log line: `w1`, ms, event, reason or `clear`, session, pid, attended, the folder escaped; under 512 bytes), `Row` (session, `Reason`: needsPermission, question, finished, paused, failed; `since`, the folder and its last name, pid, attended; `id` = session + reason), `State` (the pure reducer: one row per session, the reason its latest, an event older than the session's last clear ignored; `rows(now:look:)`, `settle`), `keeps` (an hour at most; the process gone; Claude Code's status set since the row began, by its `statusUpdatedAt` or else the file's time, saying another session, busy, or idle while it asked), `SessionFile` (sessions/<pid>.json read tolerantly, its `entrypoint` too), `Sessions` (the looks: `kill(pid, 0)`, then the status file, its going away once seen meaning the end), `Log` (read from where it stopped, partial lines held, rotated at 512 KB to `<log>.1`, read again at launch), `Board` (one profile's rows with an injected clock, each with its session's `entrypoint` from the look already made (`claude-desktop`: the app's own rule for a Finished notification); `arrived`, the rows to tell the person about: an id at a time not told before, at launch only those under 2 min old; the helper's pending marks of sessions gone an hour swept) |
 | `WaitingHooks.swift` | The hooks: `hooks` (Notification for its five ask kinds, UserPromptSubmit and PostToolBatch async; Stop, StopFailure and SessionEnd with a 1 s timeout), `helperScript` and `writeHelper` (zsh: its own time first, one line per event with one append, nothing printed, exit 0 always, nothing at all once the app's bundle is gone or the log is past `logCap`; a Stop with background tasks or session crons paused; a clear only for a session marked pending in `<log>.pending/` (marked before the line, refreshed by each wait; made at install, `preparePending` repairs it), never for a subagent's batch (an `agent_id` before `hook_event_name`), so most batches stop there; a Stop read up to 1 MB; the payload read by plutil for its named fields only), `command` (`[ -x '<helper>' ] && '<helper>' '<log>' <Event> '<app>'; exit 0`), `details` (the exact JSON added), `installed` (strictly), `planInstall`/`install` (refused below `minimumClaude`, 2.1.326, or with no version known; `claudeVersion(claude:folder:base:)` reads the app's own `claude`, not another install a session may run), `planRemove`/`remove` (exactly the entries naming that helper: whole groups, or entries one by one from a group someone edited; lists left empty pruned), and `hooksOff` (`disableAllHooks`, or `allowManagedHooksOnly` in an administrator's settings, its drop-ins, a device manager's profiles or the remote settings; those keys only). Two apps on one profile each keep their own entries, helper and log |
 | `WaitingAsk.swift` | `Waiting.Ask`, answering a permission prompt from an app's buttons, a piece of its own beside the shared hooks: the one PermissionRequest entry (`mark`, `command`, `details`, `isInstalled(folder:)`, `installed`, `planInstall`/`install(helper:ask:cap:folder:backup:claudeVersion:)`, `planRemove`/`remove(folder:backup:)`; its `timeout` always set to the cap + 15 s, `onFailure` unset; a copy by any app or version replaced, never doubled) and its zsh helper (`helperScript`, `writeHelper`) |
-| `WaitingAskChannel.swift` | The app's side of that channel, Foundation only: `Request`, `Decision`, `End`, `Ended`, `Update` and `Listener` (heartbeat, `start(every:queue:onChange:)`, `poll()`, `answer(id:_:)`, `stop()`) |
+| `WaitingAskChannel.swift` | The app's side of that channel, Foundation only: `Request` (with its `digest`), `Decision`, `End`, `Ended`, `Update` and `Listener` (heartbeat renewed from the main queue, `start(every:queue:beatQueue:onChange:)`, `poll()`, `answer(id:_:)` writing `allow <digest>` or `deny <digest>`, `stop()`) |
+| `WaitingAskDisplay.swift` | `Display` and `Request.displayText` / `inputText`: what a person is shown before Allow, with line breaks counted ("⏎ 3 more lines") and control, bidi and invisible characters shown as `⟦U+XXXX⟧`; `needsFullView` says the summary alone isn't enough |
 | `Watch.swift` | `RecordStamp` and `SignInChangeWatch`: another account signed in to the folder since the last look (signing out isn't a change) |
 | `Runs.swift` | `ClaudeCommand`, `AuthRun` (renew's "Reply with OK." on Haiku, `claude auth logout`, the real runner), `SignInScript` (`claude auth login --claudeai --email` in Terminal; `Watch`, the files ClaudeSignIn follows; `write`, the owner-only file writer) |
 | `Authenticator.swift` | `Authenticator`: one folder's sign-in behind one type, with every tool in `AuthTools` (the stored sign-in reader, the runner, Terminal, the launch guard, the record reader, the environment); `RecordFile`, the bounded record read (`read`, `oauthAccount`) |
@@ -86,7 +87,7 @@ saw. `Authenticator.record()` reads through it when `AuthTools.reader` is set, a
 
 ## Waiting on you: answering a permission prompt (`Waiting.Ask`)
 
-Only an app that shows Allow and Deny (cl_quick) uses this. It is a piece of its own: the shared Waiting hooks never name
+Only an app that shows Allow and Deny (cl_quick) uses this, for terminal CLI sessions only. It is a piece of its own: the shared Waiting hooks never name
 PermissionRequest, their install and removal never add or take out its entry, and cl_audit keeps its list view only
 ("never answers for you") without any of it. Rows, reasons and the board are as they were.
 
@@ -108,31 +109,60 @@ exist (which of two wins is undocumented). `timeout` is the helper's cap + 15 s 
 | --- | --- | --- |
 | `heartbeat` | `Listener` | its pid; its modification time renewed every 3 s. "Listening" = younger than 10 s and the pid alive |
 | `req/<id>` | the helper, whole (temp file, rename) | a header line (`a1`, id, ms, the helper's pid, claude's pid, its tty, the cap) and then the hook's JSON as it came |
-| `ans/<id>` | `Listener.answer`, the first only | `allow` or `deny` |
+| `ans/<id>` | `Listener.answer`, the first only | `allow <digest>` or `deny <digest>`: the word, a space, and the SHA-256 (64 lowercase hex) of `req/<id>` exactly as the listener read it (`Request.digest`) |
 | `end/<id>` | the helper, before it removes its request | `answered`, `elsewhere`, `gone`, `timeout` or `ignored`; read once by `poll()` |
 
+**Which sessions.** Only the terminal CLI, on a terminal. The helper asks only when the entrypoint is `cli`
+(`CLAUDE_CODE_ENTRYPOINT`, else `entrypoint` in `<folder>/sessions/<claude pid>.json`, the field `Waiting.SessionFile`
+already reads) and claude has a tty. The desktop app's Code tab, `claude -p` and SDK runs were never tried live and could
+stall to the cap, so they are deliberately out until they are tried: for them the helper prints nothing at once and Claude
+Code's own dialog stays. Not asked at all either: input over 256 KB, an event that isn't PermissionRequest, a tool called
+AskUserQuestion or ExitPlanMode (a question and a plan, not plain permissions; not tried live), a tool name with a control
+character or over 200 bytes. claude's pid is `CLAUDE_PID` when it names a live process, else the first ancestor that isn't a
+shell (`Request.claudePid`; `tty` from `ps`).
+
 **What the helper does.** Nobody listening (a missing or stale heartbeat, a dead pid, any folder or file that isn't a real
-owner-only one of this user's) means no output, at once (10 to 20 ms). Otherwise it writes the request and waits. It
-prints `allow` or the denial ("Denied from cl_quick") for an answer of exactly that word, and nothing for any other. It
-stops and prints nothing, leaving its mark, when claude is gone (`gone`), the heartbeat goes stale (`gone`), the person
-answered in the terminal (`elsewhere`: the transcript took a `"type":"user"` line past the request, which is a tool's result
-or a refusal and not a bookkeeping line, or the session's status file says busy or idle with a `statusUpdatedAt` more than
-1.5 s after the request, looked at every ~2 s), or its cap runs out (`timeout`). It removes its request and answer on every
-end, SIGTERM included. Not asked at all: input over 256 KB, an event that isn't PermissionRequest, a tool called
-AskUserQuestion. claude's pid is `CLAUDE_PID` when it names a live process, else the first ancestor that isn't a shell
-(`Request.claudePid`; `tty` from `ps`).
+owner-only one of this user's) means no output, at once (10 to 20 ms). Otherwise it writes the request, keeps the SHA-256 of
+exactly the file it published, and waits. It prints `allow` or the denial ("Denied from cl_quick") only for `allow <digest>`
+or `deny <digest>` with that digest, and nothing for any other answer (`ignored`): a request rewritten after it was
+published, an answer for another file, a word without the digest. It stops and prints nothing, leaving its mark, when claude
+is gone (`gone`), the heartbeat goes stale (`gone`), the person answered in the terminal (`elsewhere`), or its cap runs
+out (`timeout`). Before any decision is printed it looks once more (claude, the heartbeat, the session), so a stale allow
+isn't printed. It removes its request and answer on every end, SIGTERM included; signals are ignored from the moment an
+answer is read, so the mark and the output can't disagree.
 
-**Trust.** The helper trusts a file only when it is a plain file of this user's, no link, small; the answer is exactly
-`allow` or `deny`; the deny words are fixed; nothing is logged; the tool's input is in `req/<id>` (0600, in a 0700 folder)
-and in the app's `Request.toolInput` only while the request is pending. An answer that arrives after a request ended is
-never delivered.
+**How it sees the person answer in the terminal.** The session's status file is the main signal and is looked at every
+0.3 s without a fork unless its text changed to `busy` or `idle` (live, 2.1.335: caught about 1.5 s after the answer, while
+the transcript lags 4 to 6 s): busy or idle with a `statusUpdatedAt` more than 1.5 s after the request ends it. The
+transcript is only a hint, and only its new complete lines are read, from where the last read ended (a half-written line is
+read again whole): a `tool_result` line ends it; a plain user line does only once the status isn't `waiting`, because
+parallel tools and subagents write user lines too. Claude Code gives the hook no `tool_use_id`, so no line can be tied to
+this request's own tool; that is why the status file leads.
 
-**For the app.** `Listener(folder:)`, `start(every:queue:onChange:)` (or `poll()` on a timer of its own): an `Update` of the
-`Request`s waiting, the oldest first, and the `Ended` ones since the last look; `answer(id:_:)` (false: not pending, the
-helper gone, an answer already given); `stop()` on quit. `Request.toolInput` is the tool's input whole, as compact JSON
-text; `toolInputObject` parses it. To confirm live: that Claude Code ignores a hook's answer after the session moved on
-(the helper never sends one it knows is stale), that the status file says `waiting` during a dialog, and that no
-`"type":"user"` bookkeeping line is written to the transcript while a dialog is open.
+**Trust.** Processes running as the same user are trusted, and deliberately: such a process can already edit the person's
+settings.json and hooks, run the tools, or press the keys, so the ask channel can't be made safe against it and doesn't try.
+What it does hold: the folders and files are owner only and the helper trusts a file only when it is a plain file of this
+user's, no link, small; the answer must carry the digest of the request the app showed, so an Allow can't land on a
+request that was swapped after it was drawn; the deny words are fixed; nothing is logged; the tool's input is in `req/<id>`
+(0600, in a 0700 folder) and in the app's `Request.toolInput` only while the request is pending; an answer that arrives
+after a request ended is never delivered. A recycled process id is covered only by the heartbeat's 10 s window (the helper
+checks a pid with `kill -0`, and the app does too): a helper or claude whose pid was reused within that window can be
+mistaken for the living one; after it the heartbeat is stale and nothing is asked.
+
+**Showing a request (the rule).** The app never offers Allow on a view that isn't the whole text. `Request.displayText` (the
+command, else the file, url, path or pattern, else the input) and `Request.inputText` (every field, pretty-printed) are
+`Display` values: the first line is the `summary`, and further lines are counted, not hidden ("⏎ 3 more lines"); every control,
+bidi, invisible or format character and odd space is replaced by its code (`⟦U+202E⟧`); a summary is cut at 160 characters.
+When `needsFullView` is true (a second line, an escaped character or a cut) the app shows `full` (and `inputText.full`) and
+enables Allow only once it can be seen. A summary alone is never enough.
+
+**For the app.** `Listener(folder:)`, `start(every:queue:beatQueue:onChange:)` (or `poll()` on a timer of its own): an
+`Update` of the `Request`s waiting, the oldest first, and the `Ended` ones since the last look; `answer(id:_:)` (false: not
+pending, the helper gone, an answer already given, the request file changed since it was read); `stop()` on quit. The
+heartbeat is renewed on the main queue (`beatQueue`), so an app whose main thread hangs goes stale and the helper stops asking;
+pass another queue only where there is no main run loop. `Request.toolInput` is the tool's input whole, as compact JSON text;
+`toolInputObject` parses it. Still to confirm live: that Claude Code ignores a hook's answer after the session moved on (the
+helper never sends one it knows is stale), and how a desktop Code tab, `claude -p` and an SDK run behave before they are let in.
 
 ## cl_quick fit
 

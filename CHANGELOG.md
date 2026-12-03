@@ -29,27 +29,42 @@ only: it never installs, removes or reads any of this.
   - The helper (zsh, `helperScript`): with nobody listening it prints nothing at once (a heartbeat file in the app's ask
     folder, fresh within 10 s and naming a live pid; the ask folder, `req/`, `ans/`, `end/` and the heartbeat each a real
     owner-only folder or file of this user, never a link); otherwise it writes the request whole (`req/<id>`: a header
-    line, then the hook's JSON as it came) and waits for `ans/<id>`: `allow` prints the allow decision, `deny` prints a
-    denial with the fixed words "Denied from cl_quick", anything else prints nothing. It stops and prints nothing when
-    claude is gone, the app stops beating, the transcript took a user line past the request or the session's status file
-    says busy or idle since a moment after it (the person answered in the terminal), or its cap runs out (120 s unless the
-    install says otherwise). It removes its request and answer on every end, SIGTERM, HUP and INT included, leaving a
-    one-word mark in `end/` first. It prints only the decision, drops stderr, logs nothing; the tool's input is in the
-    request file (0600) until the helper ends. Input over 256 KB, another event, and a tool called AskUserQuestion (a
-    question: an allow would run it without the answers) are never asked.
+    line, then the hook's JSON as it came) and waits for `ans/<id>`: `allow <digest>` prints the allow decision, `deny
+    <digest>` prints a denial with the fixed words "Denied from cl_quick", anything else prints nothing. The digest is
+    the SHA-256 (hex) of the request file the helper published, so an answer is for what the app showed (a request
+    rewritten after publishing gets no decision). Only terminal CLI sessions are asked: the entrypoint (`cli`, from
+    `CLAUDE_CODE_ENTRYPOINT`, else the session's status file) and a tty are required; the desktop app's Code tab,
+    `claude -p` and SDK runs were never tried live and are deliberately out. It stops and prints nothing when claude is
+    gone, the app stops beating, the session's status file says busy or idle since a moment after the request (the
+    person answered in the terminal: the main signal, looked at every 0.3 s without a fork), a `tool_result` line or,
+    once the status isn't waiting, a user line was written to the transcript (a hint: only new complete lines are
+    read), or its cap runs out (120 s unless the install says otherwise). Before a decision is printed it looks once
+    more. It removes its request and answer on every end, SIGTERM, HUP and INT included (signals are ignored from the
+    moment an answer is read), leaving a one-word mark in `end/` first. It prints only the decision, drops stderr, logs
+    nothing; the tool's input is in the request file (0600) until the helper ends. Input over 256 KB, another event,
+    AskUserQuestion and ExitPlanMode (a question and a plan, not tried live), and a tool name with a control character
+    are never asked.
   - Not known without a live session: whether a hook's answer after the session moved on is ignored by Claude Code (the
-    helper never sends one it knows is stale); whether the status file says `waiting` during a dialog; whether Claude
-    Code's transcript gets a bookkeeping line of type `user` while a dialog is open.
+    helper never sends one it knows is stale). Tried live (Claude Code 2.1.335): `CLAUDE_PID` is set, the status file
+    goes waiting then busy or idle, no user line is written to the transcript during a dialog, a terminal answer shows in
+    the status file after about 1.5 s and in the transcript after 4 to 6 s.
 - **`Waiting.Ask.Listener` and its value types (Auth/WaitingAskChannel.swift): the app's side, Foundation only.**
   - `Request` (id, session, cwd, tool, the tool's whole input as compact JSON text, permission mode, transcript, claude's
     pid and tty, the helper's pid, time, cap, `expires`; `parse`), `Decision` (`allow`, `deny`), `End` (`answered`,
     `elsewhere`, `gone`, `timedOut`, `ignored`), `Ended`, `Update` (the requests waiting, the oldest first, and the ones
     that ended since the last look).
-  - `Listener(folder:)`: `start(every:queue:onChange:)` makes the folder owner only, begins the heartbeat (its pid, 0600,
-    renewed every 3 s) and feeds `onChange` when the requests change or one ended; `stop()` takes the heartbeat away;
-    `poll()` is the cheap pull; `answer(id:_:)` writes the answer, the first one only, for a request still waiting.
-    A request whose file vanished without a word, whose helper died, or that has run 30 s past its cap ends as `gone`.
-- **Checks.** A new suite, `ask` (285 checks), in `Checks/run.sh` and CI: the entry (once, replaced never doubled, its
+  - `Listener(folder:)`: `start(every:queue:beatQueue:onChange:)` makes the folder owner only, begins the heartbeat (its
+    pid, 0600, renewed every 3 s on the main queue, so a hung app goes stale) and feeds `onChange` when the requests
+    change or one ended; `stop()` takes the heartbeat away (a stopped flag under the lock: a renewal already queued does
+    nothing after it); `poll()` is the cheap pull; `answer(id:_:)` writes `allow <digest>` or `deny <digest>`, the first
+    one only, for a request still waiting and whose file still hashes to `Request.digest`. A request whose file
+    vanished without a word, whose helper died, or that has run 30 s past its cap ends as `gone`.
+- **`Waiting.Ask.Display` (Auth/WaitingAskDisplay.swift): what a person is shown before Allow.** `Request.displayText`
+  (the command, else the file, url, path or pattern, else the input) and `Request.inputText` (every field) as `Display`:
+  a summary line, further lines counted ("⏎ 3 more lines"), every control, bidi, invisible or format character and odd
+  space shown as `⟦U+XXXX⟧`, a cut flagged; `needsFullView` says the summary alone isn't enough. The rule for the app:
+  Allow is never offered on a view that isn't the whole text.
+- **Checks.** A new suite, `ask` (387 checks), in `Checks/run.sh` and CI: the entry (once, replaced never doubled, its
   timeout, byte for byte back), the shared entries beside it in both orders, nobody listening (timed, a dozen ways), allow,
   deny, garbage answers, every early exit, SIGTERM, claude's pid, `Request.parse` and the listener. Silent and headless.
   Internal: `Waiting.removals(matching:events:in:)`, the removal walk the shared entries already used, for any entries a
