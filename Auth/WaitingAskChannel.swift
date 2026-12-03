@@ -24,7 +24,7 @@ extension Waiting.Ask {
     public enum Decision: String, Equatable { case allow, deny }
 
     /// How a request ended.
-    public enum End: String, Equatable {
+    public enum End: String, Equatable, CaseIterable {
         /// An answer was delivered to Claude Code (allow or deny, whichever it was).
         case answered
         /// The person answered in the terminal (or the session went on by itself): the buttons are useless.
@@ -241,7 +241,8 @@ extension Waiting.Ask {
                 let p = endsDir + "/" + name
                 guard Self.validID(name) else { if t.timeIntervalSince(mtime) > 60 { unlink(p) }; continue }
                 let word = Waiting.Ask.read(p, max: 16).map { String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) }
-                unlink(p)
+                // the mark read, it goes; so does whatever the helper left of its request (it removes those itself after its mark)
+                unlink(p); unlink(requestsDir + "/" + name); unlink(answersDir + "/" + name)
                 known[name] = nil
                 seen.insert(name)
                 ended.append(Ended(id: name, end: word.flatMap(End.init(rawValue:)) ?? .gone))
