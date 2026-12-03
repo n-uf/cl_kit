@@ -119,14 +119,32 @@ public enum SignInScript {
     }
 
     /// Writes a file that holds an address or a command: made new, owner only (`mode`: 0700 for a script that runs, 0600 for
-    /// one that is only read) from the start, never through a link; one left from before is removed first (removeItem doesn't
-    /// follow a link at the end). False when it couldn't be.
+    /// one that is only read) from the start, never through a link. It is written whole to a temp file of its own in the
+    /// same folder (O_CREAT | O_EXCL | O_NOFOLLOW, then fchmod) and renamed into place, so a reader (a hook firing) sees the
+    /// old file or the new one, never a half-written one, and two writers never share a file; a link at the end is replaced,
+    /// never followed. A process that already runs the old file keeps its inode. Nothing is written when the file is
+    /// already there with exactly these bytes, this owner, this mode and no other name. False when it couldn't be.
     public static func write(_ data: Data, to url: URL, mode: mode_t = 0o700) -> Bool {
-        try? FileManager.default.removeItem(at: url)
-        let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode)
+        if isSame(data, at: url.path, mode: mode) { return true }
+        let tmp = (url.deletingLastPathComponent().path as NSString)
+            .appendingPathComponent(".\(url.lastPathComponent).\(getpid()).\(UUID().uuidString.prefix(8)).tmp")
+        let fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode)
         guard fd >= 0 else { return false }
         let h = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        return fchmod(fd, mode) == 0 && (try? h.write(contentsOf: data)) != nil && (try? h.close()) != nil
+        guard fchmod(fd, mode) == 0, (try? h.write(contentsOf: data)) != nil, (try? h.close()) != nil,
+              rename(tmp, url.path) == 0 else { unlink(tmp); return false }
+        return true
+    }
+
+    /// The file at `path` is a plain file of this user, with this mode, no other name, and exactly these bytes.
+    private static func isSame(_ data: Data, at path: String, mode: mode_t) -> Bool {
+        var st = stat()
+        guard lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_uid == geteuid(), st.st_nlink == 1,
+              (st.st_mode & 0o7777) == mode, Int(st.st_size) == data.count else { return false }
+        let fd = open(path, O_RDONLY | O_NOFOLLOW)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        return ((try? FileHandle(fileDescriptor: fd, closeOnDealloc: false).readToEnd()) ?? Data()) == data
     }
 
     public static let doneWords = "Done. The new sign-in is picked up by itself within seconds."
