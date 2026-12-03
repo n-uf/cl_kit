@@ -3,7 +3,7 @@
 All notable changes to cl_kit are listed here, newest first. Calendar versions, `YY.M.R`, tagged `vYY.M.R` (see README ▸
 Versions and release).
 
-## 26.12.0 (not yet released)
+## 26.12.0
 
 Answering a permission prompt from an app's buttons (cl_quick's "Waiting on you" list: Allow and Deny on a permission
 row), the kit's part: one PermissionRequest hook entry, its helper, and the app's side of the channel. Additions only;
