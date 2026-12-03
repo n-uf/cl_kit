@@ -148,10 +148,42 @@ do {
     } catch { check(false, "entry: refused \(error)") }
 
     // the caps
-    for (cap, want) in [(1, 20), (5, 20), (120, 135), (540, 555), (9999, 555), (-4, 20)] {
+    for (cap, want) in [(1, 20), (5, 20), (120, 135), (540, 555), (900, 915), (901, 915), (5000, 915), (9999, 915), (-4, 20), (0, 3600)] {
         let c = profile(".claude-ask-cap")
         _ = try? Waiting.Ask.install(helper: helper, ask: home + "/a", cap: cap, folder: c, backup: nil, claudeVersion: version)
         check((ours(json(ClaudeSettings(folder: c).path)).first?["timeout"] as? Int) == want, "cap \(cap): timeout \(want)")
+        check(Waiting.Ask.timeout(cap: cap) == want, "cap \(cap): Ask.timeout \(want)")
+    }
+    // no deadline: cap 0 stays 0, the entry's timeout is 3600 (finite), the command passes 0; the rest is brought into 5...900
+    do {
+        check(Waiting.Ask.noDeadline == 0 && Waiting.Ask.noDeadlineTimeout == 3600 && Waiting.Ask.capRange == 5...900, "noDeadline is 0, its timeout 3600, the range 5...900")
+        check(Waiting.Ask.clamp(0) == 0 && Waiting.Ask.clamp(5000) == 900 && Waiting.Ask.clamp(900) == 900 && Waiting.Ask.clamp(901) == 900
+              && Waiting.Ask.clamp(5) == 5 && Waiting.Ask.clamp(1) == 5 && Waiting.Ask.clamp(-1) == 5 && Waiting.Ask.clamp(Int.min) == 5 && Waiting.Ask.clamp(Int.max) == 900,
+              "clamp: 0 stays 0, a negative one is 5 (never 0), the top is 900")
+        check(Waiting.Ask.defaultCap == 120 && Waiting.Ask.margin == 15, "the default cap is still 120, the margin 15")
+        let c = profile(".claude-ask-nodeadline")
+        let ask = home + "/a"
+        do {
+            try Waiting.Ask.install(helper: helper, ask: ask, cap: Waiting.Ask.noDeadline, folder: c, backup: nil, claudeVersion: version)
+            let e = ours(json(ClaudeSettings(folder: c).path)).first ?? [:]
+            check((e["timeout"] as? Int) == 3600 && (e["command"] as? String)?.hasSuffix(" 0; exit 0") == true && e["async"] == nil && e["onFailure"] == nil,
+                  "cap 0: timeout 3600, the command passes 0: \(String(describing: e["timeout"]))")
+            check(Waiting.Ask.isInstalled(folder: c) && Waiting.Ask.installed(helper: helper, ask: ask, cap: 0, folder: c)
+                  && !Waiting.Ask.installed(helper: helper, ask: ask, folder: c) && !Waiting.Ask.installed(helper: helper, ask: ask, cap: 900, folder: c),
+                  "installed with cap 0: that entry exactly, not the default's nor 900's")
+            check(try Waiting.Ask.planInstall(helper: helper, ask: ask, cap: 0, folder: c, claudeVersion: version).isEmpty, "installing cap 0 again changes nothing")
+            // and a change of cap either way replaces the one entry
+            try Waiting.Ask.install(helper: helper, ask: ask, folder: c, backup: nil, claudeVersion: version)
+            check(ours(json(ClaudeSettings(folder: c).path)).count == 1 && Waiting.Ask.installed(helper: helper, ask: ask, folder: c)
+                  && (ours(json(ClaudeSettings(folder: c).path)).first?["timeout"] as? Int) == 135, "from cap 0 to the default: one entry, timeout 135")
+            let d = Waiting.Ask.details(helper: helper, ask: ask, folder: c, cap: 0)
+            let de = ours(parseJSON(d)).first
+            check((de?["timeout"] as? Int) == 3600 && (de?["command"] as? String)?.hasSuffix(" 0; exit 0") == true, "Details for cap 0 shows timeout 3600 and the 0")
+        } catch { check(false, "cap 0: refused \(error)") }
+        check(Waiting.Ask.command(helper: "/h", ask: "/a", folder: "/f", cap: 0) == ": cl_kit_ask; [ -x '/h' ] && '/h' '/a' '/f' 0; exit 0", "command(cap: 0) passes a plain 0")
+        check(Waiting.Ask.command(helper: "/h", ask: "/a", folder: "/f", cap: 900) == ": cl_kit_ask; [ -x '/h' ] && '/h' '/a' '/f' 900; exit 0", "command(cap: 900) passes 900")
+        check(Waiting.Ask.command(helper: "/h", ask: "/a", folder: "/f", cap: 5000).hasSuffix(" 900; exit 0"), "command(cap: 5000) passes 900")
+        check(Waiting.Ask.command(helper: "/h", ask: "/a", folder: "/f", cap: -3).hasSuffix(" 5; exit 0"), "command(cap: -3) passes 5, never 0")
     }
 
     // a copy by hand: marked, async, no timeout, inside a group of the person's; and a second marked entry elsewhere
@@ -746,6 +778,90 @@ do {
         c.signal(SIGKILL)
     }
 
+    // ---- a cap of 0: no deadline; ends only by its real signals
+    // a deadline that would have ended a short cap long ago passes, and the helper still waits and still delivers an answer
+    for (word, body) in [("allow", allowJSON), ("deny", denyJSON)] {
+        let a = newAsk(), c = fakeClaude()
+        let h = askHelper(a, input: perm(), claude: c.pid, cap: 0)
+        if let id = a.waitRequest() {
+            check(header(a, id)[6] == "0", "cap 0: the header's cap field is 0: \(header(a, id))")
+            check(Waiting.Ask.Request.parse(bytes(a.req + "/" + id) ?? Data()).map { $0.cap == 0 && !$0.hasDeadline && $0.expires == .distantFuture } == true,
+                  "cap 0: the published request parses, with no deadline")
+            // 5 s is past a 2 s cap (what `early("the cap runs out")` shows ends) and past the 1.5 s margins
+            let end = now() + 5
+            while now() < end && h.running { a.beat(); pause(0.02) }
+            check(h.running && a.requests() == [id] && names(a.end).isEmpty, "cap 0 (\(word)): still waiting well past a short cap, request in place, no mark")
+            reply(a, id, word)
+            let r = h.finish(5, tick: a.beat)
+            check(r?.status == 0 && r?.out == body, "cap 0: an answer with the right digest is delivered (\(word)): \(r?.out ?? "still running")")
+            check(names(a.end) == [id] && text(a.end + "/" + id) == "answered\n" && a.requests().isEmpty && names(a.ans).isEmpty, "cap 0 (\(word)): the mark says answered, request and answer gone")
+        } else { check(false, "cap 0 (\(word)): no request"); h.signal(SIGKILL) }
+        c.signal(SIGKILL)
+    }
+    // a wrong digest at cap 0 prints nothing and ends ignored, as at any cap
+    do {
+        let a = newAsk(), c = fakeClaude()
+        let h = askHelper(a, input: perm(), claude: c.pid, cap: 0)
+        if let id = a.waitRequest() {
+            write(a.ans + "/" + id, "allow \(String(repeating: "0", count: 64))\n")
+            let r = h.finish(5, tick: a.beat)
+            check(r?.status == 0 && r?.out == "" && text(a.end + "/" + id) == "ignored\n", "cap 0: an answer with another digest prints nothing: ignored")
+        } else { check(false, "cap 0 digest: no request"); h.signal(SIGKILL) }
+        c.signal(SIGKILL)
+    }
+    // the app goes: its pid dies, or its heartbeat is taken away or stops. The helper ends within the heartbeat window and prints nothing
+    early("cap 0: the app's pid gone", end: "gone", within: 4, cap: 0, beats: false, trigger: { a, _, _, _ in
+        let dead = Proc("/usr/bin/true", []); _ = dead.finish(5); write(a.hb, "\(dead.pid)\n") })
+    early("cap 0: the heartbeat taken away", end: "gone", within: 4, cap: 0, beats: false, trigger: { a, _, _, _ in try? fm.removeItem(atPath: a.hb) })
+    early("cap 0: a stale heartbeat", end: "gone", within: 4, cap: 0, beats: false, trigger: { a, _, _, _ in setAge(a.hb, secondsAgo: 60) })
+    // the app simply stops beating (it hung or was killed): within the window (10 s fresh, a few more for the pass), no output
+    early("cap 0: the app stops beating", end: "gone", within: Double(Waiting.Ask.fresh) + 6, cap: 0, beats: false, trigger: { _, _, _, _ in })
+    early("cap 0: claude exits", end: "gone", within: 4, cap: 0, trigger: { _, c, _, _ in c.signal(SIGKILL) })
+    early("cap 0: the person answers in the terminal (a tool result in the transcript)", end: "elsewhere", cap: 0, trigger: { _, _, _, tp in
+        pause(0.5)
+        if let h = FileHandle(forWritingAtPath: tp) { h.seekToEndOfFile(); h.write(Data((#"{"parentUuid":"a","type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"ok"}]}}"# + "\n").utf8)); try? h.close() }
+    })
+    early("cap 0: the session's own status turns busy", end: "elsewhere", within: 8, cap: 0, folder: home + "/cf-status0", prepare: { _, _, _ in
+        try? fm.removeItem(atPath: home + "/cf-status0"); mkdir(home + "/cf-status0/sessions", 0o755) },
+        trigger: { _, c, _, _ in
+            write(home + "/cf-status0/sessions/\(c.pid).json", #"{"sessionId":"sess-1","status":"waiting","statusUpdatedAt":\#(Int(now() * 1000))}"#)
+            pause(0.8)
+            write(home + "/cf-status0/sessions/\(c.pid).json", #"{"sessionId":"sess-1","status":"idle","statusUpdatedAt":\#(Int((now() + 5) * 1000))}"#)
+        })
+    // SIGTERM (Claude Code's own on No or Esc): prompt, nothing printed, the request removed, a mark left
+    for sig in [SIGTERM, SIGHUP] {
+        let a = newAsk(), c = fakeClaude()
+        let h = askHelper(a, input: perm(), claude: c.pid, cap: 0)
+        guard let id = a.waitRequest() else { check(false, "cap 0 signal \(sig): no request"); h.signal(SIGKILL); c.signal(SIGKILL); continue }
+        let t0 = now()
+        h.signal(sig)
+        let r = h.finish(3, tick: a.beat)
+        check(r?.status == 0 && r?.out == "" && now() - t0 < 2, "cap 0, signal \(sig): exit 0, nothing printed, promptly (\(Int((now() - t0) * 1000)) ms; \(r?.out ?? "still running"))")
+        check(a.requests().isEmpty && names(a.ans).isEmpty && names(a.end) == [id] && text(a.end + "/" + id) == "gone\n", "cap 0, signal \(sig): request and answer gone, the mark says gone")
+        c.signal(SIGKILL)
+    }
+    // an old, missing or garbled cap argument is the default 120 in the header, never "no deadline"
+    for (what, arg) in [("a word", "abc"), ("empty", ""), ("a negative number", "-1"), ("00", "00"), ("+0", "+0"), ("901", "901"), ("0 and more", "0x")] {
+        let a = newAsk(), c = fakeClaude()
+        let h = Proc(helper, [a.dir, home + "/cf-none", arg], input: perm(), env: ["CLAUDE_PID": String(c.pid), "CLAUDE_CODE_ENTRYPOINT": "cli"])
+        if let id = a.waitRequest() { check(header(a, id)[6] == "120", "a cap argument that is \(what): the default 120 in the header, not 0: \(header(a, id))") }
+        else { check(false, "cap argument \(what): no request") }
+        h.signal(SIGTERM); _ = h.finish(5); c.signal(SIGKILL)
+    }
+    do {   // and a missing argument
+        let a = newAsk(), c = fakeClaude()
+        let h = Proc(helper, [a.dir, home + "/cf-none"], input: perm(), env: ["CLAUDE_PID": String(c.pid), "CLAUDE_CODE_ENTRYPOINT": "cli"])
+        if let id = a.waitRequest() { check(header(a, id)[6] == "120", "no cap argument: 120 in the header") } else { check(false, "no cap argument: no request") }
+        h.signal(SIGTERM); _ = h.finish(5); c.signal(SIGKILL)
+    }
+    // the cap's top: 900 is taken as it is, 901 is not
+    do {
+        let a = newAsk(), c = fakeClaude()
+        let h = askHelper(a, input: perm(), claude: c.pid, cap: 900)
+        if let id = a.waitRequest() { check(header(a, id)[6] == "900", "cap 900 reaches the header as 900") } else { check(false, "cap 900: no request") }
+        h.signal(SIGTERM); _ = h.finish(5); c.signal(SIGKILL)
+    }
+
     // ---- claude's pid: CLAUDE_PID, else the first ancestor that isn't a shell
     // The parent is `time` (a program that isn't a shell) on a pseudo-terminal made by `script`, and the helper runs under it
     // through `sh -c`, as Claude Code runs a hook; its input comes from a file, the pty's own being a terminal.
@@ -824,7 +940,24 @@ do {
         bad("a header with six fields", parts.dropLast().joined(separator: "\t") + "\n" + body)
         bad("another version", with(0, "a2")); bad("an id with a slash", with(1, "../x")); bad("an empty id", with(1, ""))
         bad("a time of 0", with(2, "0")); bad("a helper pid of 0", with(3, "0")); bad("a claude pid of text", with(4, "x"))
-        bad("a tty with a space", with(5, "tty 1")); bad("a cap of 0", with(6, "0")); bad("a cap over 900", with(6, "901"))
+        bad("a tty with a space", with(5, "tty 1")); bad("a cap over 900", with(6, "901"))
+        // a cap: 0 only as an explicit `0` (no deadline); every other spelling, and what was refused before, still is
+        let zero = Waiting.Ask.Request.parse(Data(with(6, "0").utf8))
+        check(zero?.cap == 0 && zero?.hasDeadline == false && zero?.expires == .distantFuture && zero?.id == id && zero?.tool == "Bash",
+              "an explicit cap of 0 is accepted: no deadline, expires distantFuture, the rest as parsed")
+        check(zero?.digest == Waiting.Ask.Request.sha256(Data(with(6, "0").utf8)), "a cap of 0: the digest of its own bytes")
+        for (what, v) in [("empty", ""), ("a word", "abc"), ("negative", "-1"), ("minus zero", "-0"), ("plus zero", "+0"), ("00", "00"), ("0 with a space", "0 "),
+                          (" 0", " 0"), ("0.0", "0.0"), ("0x0", "0x0"), ("over 900", "901"), ("far over 900", "5000"), ("a huge number", "99999999999999999999"), ("a negative huge number", "-99999999999999999999")] {
+            bad("a cap that is \(what)", with(6, v))
+        }
+        for v in ["1", "5", "33", "120", "540", "900"] {
+            check(Waiting.Ask.Request.parse(Data(with(6, v).utf8)).map { $0.cap == Int(v) && $0.hasDeadline && $0.expires == $0.time.addingTimeInterval(TimeInterval(v)!) } == true,
+                  "a cap of \(v): accepted as before, with its deadline")
+        }
+        check(Waiting.Ask.Request(id: "x", session: "s", tool: "t", claudePid: 1, helperPid: 2, time: Date(timeIntervalSince1970: 1000)).cap == 120
+              && Waiting.Ask.Request(id: "x", session: "s", tool: "t", claudePid: 1, helperPid: 2, time: Date(timeIntervalSince1970: 1000)).expires == Date(timeIntervalSince1970: 1120),
+              "a request made by hand with no cap: 120, expiring 120 s on")
+        bad("a header with the cap field missing (six fields)", parts.dropLast().joined(separator: "\t") + "\n" + body)
         bad("no newline", hd); bad("no payload", hd + "\n"); bad("a payload that isn't JSON", hd + "\n{nope")
         bad("another event", hd + "\n" + body.replacingOccurrences(of: "PermissionRequest", with: "PreToolUse"))
         bad("a session id with a slash", hd + "\n" + body.replacingOccurrences(of: "sess-1", with: "se/ss"))
@@ -1014,6 +1147,49 @@ do {
     clock = clock.addingTimeInterval(41)
     u = l.poll()
     check(u.ended == [Waiting.Ask.Ended(id: "e1", end: .gone)] && !exists(dir + "/req/e1"), "a request 30 s past its cap: gone, removed")
+    // the rule's edges, unchanged for a cap above 0: pending up to cap + 30 s, gone after; a long cap the same
+    put("e2", helper: 4004, cap: 10); put("e3", helper: 4004, cap: 900); _ = l.poll()
+    clock = clock.addingTimeInterval(39)
+    u = l.poll()
+    check(u.ended.isEmpty && Set(u.requests.map(\.id)) == ["e2", "e3"], "cap 10 at 39 s: still pending (the rule is cap + 30 s)")
+    clock = clock.addingTimeInterval(2)
+    u = l.poll()
+    check(u.ended == [Waiting.Ask.Ended(id: "e2", end: .gone)] && u.requests.map(\.id) == ["e3"] && !exists(dir + "/req/e2"), "cap 10 at 41 s: gone; cap 900 stays")
+    clock = clock.addingTimeInterval(900 + 30 - 41 - 1)
+    u = l.poll()
+    check(u.ended.isEmpty && u.requests.map(\.id) == ["e3"], "cap 900 just inside cap + 30 s: pending")
+    clock = clock.addingTimeInterval(2)
+    u = l.poll()
+    check(u.ended == [Waiting.Ask.Ended(id: "e3", end: .gone)], "cap 900 past cap + 30 s: gone")
+    // no deadline (cap 0): never gone by time, a day or a year on, while its helper lives; gone once the helper is
+    put("n1", helper: 4004, cap: 0); _ = l.poll()
+    check(l.poll().requests.map(\.id) == ["n1"] && l.poll().requests.first?.cap == 0, "a request with cap 0 is pending")
+    for secs: Double in [100, 3600, 86_400, 31_536_000] {
+        clock = clock.addingTimeInterval(secs)
+        u = l.poll()
+        check(u.ended.isEmpty && u.requests.map(\.id) == ["n1"] && exists(dir + "/req/n1"), "cap 0 \(Int(secs)) s later: still pending, never gone by time")
+    }
+    check(l.answer(id: "n1", .allow) && text(dir + "/ans/n1").hasPrefix("allow "), "a request with no deadline still takes its answer long after")
+    try? fm.removeItem(atPath: dir + "/ans/n1")
+    living.remove(4004)
+    u = l.poll()
+    check(u.ended == [Waiting.Ask.Ended(id: "n1", end: .gone)] && u.requests.isEmpty && !exists(dir + "/req/n1"), "cap 0 with a dead helper pid: gone, removed")
+    // cap 0 vanished with no word, and with an end word from its helper: as for any request
+    living.insert(4004)
+    put("n2", helper: 4004, cap: 0); _ = l.poll(); try? fm.removeItem(atPath: dir + "/req/n2")
+    check(l.poll().ended == [Waiting.Ask.Ended(id: "n2", end: .gone)], "cap 0 vanished with no word: gone")
+    put("n3", helper: 4004, cap: 0); _ = l.poll(); write(dir + "/end/n3", "elsewhere\n")
+    check(l.poll().ended == [Waiting.Ask.Ended(id: "n3", end: .elsewhere)], "cap 0 with an end word: the word")
+    // an old, missing or garbled cap in a request file is never "no deadline": it is not a request at all
+    for (what, v) in [("empty", ""), ("a word", "x"), ("-1", "-1"), ("00", "00"), ("901", "901")] {
+        let ms = Int64(clock.timeIntervalSince1970 * 1000)
+        write(dir + "/req/g1", "a1\tg1\t\(ms)\t4004\t5001\tttys001\t\(v)\n" + payloadJSON(["hook_event_name": "PermissionRequest", "session_id": "s-g", "tool_name": "Edit"]))
+        check(l.poll().requests.isEmpty, "the listener: a request file with a cap that is \(what) is not shown")
+        try? fm.removeItem(atPath: dir + "/req/g1")
+    }
+    clock = Date()   // back to the real time: the files written next are young again
+    _ = l.poll()
+    living.insert(4001)
     // malformed, odd names, sweeps
     write(dir + "/req/bad1", "garbage"); write(dir + "/req/bad name", "x"); write(dir + "/req/.t-old", "x"); write(dir + "/req/.t-new", "x")
     write(dir + "/ans/old-answer", "allow\n"); write(dir + "/ans/.a-old", "x"); write(dir + "/end/.t-old", "x"); write(dir + "/end/bad name", "x")
