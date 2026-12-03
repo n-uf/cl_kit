@@ -3,6 +3,58 @@
 All notable changes to cl_kit are listed here, newest first. Calendar versions, `YY.M.R`, tagged `vYY.M.R` (see README ▸
 Versions and release).
 
+## 26.12.0 (not yet released)
+
+Answering a permission prompt from an app's buttons (cl_quick's "Waiting on you" list: Allow and Deny on a permission
+row), the kit's part: one PermissionRequest hook entry, its helper, and the app's side of the channel. Additions only;
+`Waiting.Row`, `Waiting.Reason`, the `Board` and the shared hook entries are unchanged, and cl_audit's list stays view
+only: it never installs, removes or reads any of this.
+
+- **`Waiting.Ask` (Auth/WaitingAsk.swift): the entry and its helper.** A piece of its own, beside the shared Waiting
+  entries and not part of them.
+  - One PermissionRequest entry per Claude Code folder, however many apps or profiles point at it. It is known by its
+    start (`Ask.mark`, `: cl_kit_ask;`), not by the helper's path, so `install` takes out every marked entry (an older
+    copy, another app's, one in a group the person edited) and adds exactly one; two entries that both answer would
+    leave open which one wins (undocumented), so the kit never makes two. `isInstalled(folder:)` is true only for exactly
+    one entry that can answer: a command, not async, a whole-second timeout.
+  - `install(helper:ask:cap:folder:backup:claudeVersion:)`, `remove(folder:backup:)`, `isInstalled(folder:)`,
+    `installed(helper:ask:cap:folder:)` (strict), `planInstall`, `planRemove`, `details`, `command`, `writeHelper`.
+    Only cl_quick calls install and remove. The shared hooks never name PermissionRequest and their removal takes only
+    entries naming their own helper, so cl_audit's install and turn-off neither add nor remove this entry (checked).
+    Install is refused below Claude Code 2.1.326 like the shared entries (`Waiting.Refusal.claudeTooOld`). Edited
+    through `ClaudeSettings`: a backup, copyfile before the sync, never through a link, the person's bytes kept, adding
+    then removing gives the file back byte for byte.
+  - The `timeout` is always set: the helper's wait plus 15 s (default cap 120, so 135; the cap is clamped to 5...540 at
+    install), never Claude Code's 600 s default. `onFailure` stays unset.
+  - The helper (zsh, `helperScript`): with nobody listening it prints nothing at once (a heartbeat file in the app's ask
+    folder, fresh within 10 s and naming a live pid; the ask folder, `req/`, `ans/`, `end/` and the heartbeat each a real
+    owner-only folder or file of this user, never a link); otherwise it writes the request whole (`req/<id>`: a header
+    line, then the hook's JSON as it came) and waits for `ans/<id>`: `allow` prints the allow decision, `deny` prints a
+    denial with the fixed words "Denied from cl_quick", anything else prints nothing. It stops and prints nothing when
+    claude is gone, the app stops beating, the transcript took a user line past the request or the session's status file
+    says busy or idle since a moment after it (the person answered in the terminal), or its cap runs out (120 s unless the
+    install says otherwise). It removes its request and answer on every end, SIGTERM, HUP and INT included, leaving a
+    one-word mark in `end/` first. It prints only the decision, drops stderr, logs nothing; the tool's input is in the
+    request file (0600) until the helper ends. Input over 256 KB, another event, and a tool called AskUserQuestion (a
+    question: an allow would run it without the answers) are never asked.
+  - Not known without a live session: whether a hook's answer after the session moved on is ignored by Claude Code (the
+    helper never sends one it knows is stale); whether the status file says `waiting` during a dialog; whether Claude
+    Code's transcript gets a bookkeeping line of type `user` while a dialog is open.
+- **`Waiting.Ask.Listener` and its value types (Auth/WaitingAskChannel.swift): the app's side, Foundation only.**
+  - `Request` (id, session, cwd, tool, the tool's whole input as compact JSON text, permission mode, transcript, claude's
+    pid and tty, the helper's pid, time, cap, `expires`; `parse`), `Decision` (`allow`, `deny`), `End` (`answered`,
+    `elsewhere`, `gone`, `timedOut`, `ignored`), `Ended`, `Update` (the requests waiting, the oldest first, and the ones
+    that ended since the last look).
+  - `Listener(folder:)`: `start(every:queue:onChange:)` makes the folder owner only, begins the heartbeat (its pid, 0600,
+    renewed every 3 s) and feeds `onChange` when the requests change or one ended; `stop()` takes the heartbeat away;
+    `poll()` is the cheap pull; `answer(id:_:)` writes the answer, the first one only, for a request still waiting.
+    A request whose file vanished without a word, whose helper died, or that has run 30 s past its cap ends as `gone`.
+- **Checks.** A new suite, `ask` (285 checks), in `Checks/run.sh` and CI: the entry (once, replaced never doubled, its
+  timeout, byte for byte back), the shared entries beside it in both orders, nobody listening (timed, a dozen ways), allow,
+  deny, garbage answers, every early exit, SIGTERM, claude's pid, `Request.parse` and the listener. Silent and headless.
+  Internal: `Waiting.removals(matching:events:in:)`, the removal walk the shared entries already used, for any entries a
+  predicate names.
+
 ## 26.11.12
 
 Waiting on you, in the kit for both apps (the operator, 2026-11-30: "Yes, build it"; the spec is cl_audit's
