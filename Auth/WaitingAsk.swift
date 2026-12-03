@@ -7,7 +7,8 @@
 // input while the session draws its own dialog at once, so a hook that waits blocks nothing. No output (exit 0) changes
 // nothing: the normal dialog stays. After a wait, `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":
 // {"behavior":"allow"}}}` stands in for the dialog and the tool runs; `"deny"` with a `message` denies it. A person who
-// answers in the terminal first isn't followed by the hook: it goes on until its timeout or until claude exits.
+// answers in the terminal first: a No or Esc sends the hook SIGTERM; a Yes sends it nothing, so left alone the hook goes on
+// until its timeout or until claude exits (the helper's `moved()` is what notices that answer: see below).
 //
 // So the helper answers only when somebody is there to ask, and leaves the moment its answer would be useless:
 //   - nobody listening (no fresh heartbeat of a live app in the app's ask folder): no output, at once;
@@ -15,8 +16,10 @@
 //     are the two decisions, anything else (or a malformed answer) prints nothing;
 //   - it stops and prints nothing when the app stops beating, claude exits, the person answered elsewhere (the transcript
 //     grew a user line past the request, or the session's own status file says busy or idle since), or its cap runs out
-//     (a cap of 0, `noDeadline`, has no deadline: only the other signals and SIGTERM end it, so the buttons stay as long as
-//     Claude Code's own dialog; the entry's `timeout` is then 3600, the last backstop);
+//     (a cap of 0, `noDeadline`, has no deadline of the app's: the other signals and SIGTERM end it, so the buttons stay as
+//     long as Claude Code's own dialog is open; SIGTERM is Claude Code's word for a No or Esc, while a Yes in the terminal
+//     sends nothing and is caught by `moved()`; as a last resort the helper itself ends at `noDeadlineHelperLimit`, before
+//     the entry's `timeout` of 3600);
 //   - it always removes its request and answer, SIGTERM included, and leaves a one-word mark (`answered`, `elsewhere`,
 //     `gone`, `timeout`, `ignored`) in `end/` for the app, which reads it once.
 // The channel's app side is in WaitingAskChannel.swift. There is exactly one entry per Claude Code folder, whichever app
@@ -39,13 +42,20 @@ extension Waiting {
         /// What an install may ask for (anything else is brought into it), besides `noDeadline`.
         public static let capRange = 5...900
         /// A cap of 0: no deadline. The helper then ends only on its real signals (the app stops beating, claude exits, the
-        /// person answered elsewhere, SIGTERM: Claude Code sends it when the dialog is closed), so the app's buttons stay
-        /// answerable exactly as long as Claude Code's own dialog is open. Never the default, always asked for.
+        /// person answered elsewhere, which `moved()` notices for a Yes in the terminal, or SIGTERM, which Claude Code sends
+        /// for a No or Esc), so the app's buttons stay answerable as long as Claude Code's own dialog is open. Only a
+        /// last-resort limit (`noDeadlineHelperLimit`) bounds it by time. Never the default, always asked for.
         public static let noDeadline = 0
         /// What Claude Code's `timeout` for the entry adds to the cap, in seconds: the helper ends first, by itself.
         public static let margin = 15
         /// Claude Code's `timeout` for an entry with no deadline: finite always, the last backstop, never unlimited.
         public static let noDeadlineTimeout = 3600
+        /// How long a helper with no deadline waits at most, in seconds: it ends (`timeout`) by itself before Claude Code's
+        /// backstop does.
+        public static let noDeadlineHelperLimit = noDeadlineTimeout - margin
+        /// How long past its time the listener keeps a request whose helper pid still looks alive, in seconds: a request
+        /// file left by a killed helper (SIGKILL, power loss) whose pid was reused is never an answerable phantom for long.
+        public static let staleGrace = 30
 
         /// The words of a denial, which Claude shows the model: fixed, plain, JSON-safe.
         public static let denyMessage = "Denied from cl_quick"
@@ -75,8 +85,8 @@ extension Waiting {
         /// with `req/`, `ans/` and `end/` in it and a `heartbeat` file (its pid, touched every few seconds); the helper
         /// checks each is a real owner-only folder or file of this user (never a link, never another user's) before it
         /// trusts it. The request file `req/<id>` is one header line (`a1`, id, time in ms, the helper's pid, claude's pid,
-        /// its tty, the cap, tab-separated; a cap of 0 means no deadline) and then the hook's JSON as it came; claude's pid is CLAUDE_PID, else the first
-        /// ancestor that isn't a shell. Asked only for a session of the terminal CLI: its entrypoint (CLAUDE_CODE_ENTRYPOINT,
+        /// its tty, the cap, tab-separated; a cap of 0 means no deadline) and then the hook's JSON as it came; claude's pid
+        /// is CLAUDE_PID, else the first ancestor that isn't a shell. Asked only for a session of the terminal CLI: its entrypoint (CLAUDE_CODE_ENTRYPOINT,
         /// else `entrypoint` in `<claude folder>/sessions/<pid>.json`) must be `cli` and claude must have a tty; the
         /// desktop app's Code tab, `claude -p` (told by claude's own arguments: `-p` or `--print` as a separate word) and
         /// SDK runs were never tried live and are deliberately out. A tool called
@@ -104,8 +114,8 @@ extension Waiting {
             typeset -A s
             ask=${1-} folder=${2-} cap=${3-}
             [[ $ask == /* ]] || bail
-            # 0: no deadline (an explicit 0 only); anything else that isn't 1 to 900 is the default
-            [[ $cap == (0|<1-900>) ]] || cap=120
+            # 0: no deadline (an explicit 0 only); anything else that isn't 1 to 900 is the default. Written plainly (007: 7).
+            [[ $cap == (0|<1-900>) ]] && cap=$(( 10#$cap )) || cap=120
             dir_ok() { local -A d; zstat -L -H d -- $1 && (( (d[mode] & 8#170000) == 8#040000 && d[uid] == EUID && (d[mode] & 8#077) == 0 )) }
             file_ok() { zstat -L -H s -- $1 && (( (s[mode] & 8#170000) == 8#100000 && s[uid] == EUID && s[size] <= $2 )) }
             # somebody listening: a heartbeat of this user's, fresh, naming a live process
@@ -232,7 +242,8 @@ extension Waiting {
               fi
               return 1
             }
-            deadline=$(( ms + cap * 1000 ))
+            # a cap of 0 has no deadline of the app's, only the last-resort limit, which ends it before Claude Code's own timeout
+            deadline=$(( ms + (cap > 0 ? cap : \#(noDeadlineHelperLimit)) * 1000 ))
             while :; do
               # the session is gone, or the app: nothing to answer
               kill -0 $claude || { end=gone; break }
@@ -256,7 +267,7 @@ extension Waiting {
                 fi
                 break
               fi
-              (( cap > 0 && EPOCHREALTIME * 1000 >= deadline )) && { end=timeout; break }
+              (( EPOCHREALTIME * 1000 >= deadline )) && { end=timeout; break }
               zselect -t 30
             done
             trap '' TERM HUP INT

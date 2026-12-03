@@ -78,8 +78,15 @@ extension Waiting.Ask {
         /// When the helper stops waiting; `Date.distantFuture` for a request with no deadline (`cap` 0).
         public var expires: Date { hasDeadline ? time.addingTimeInterval(TimeInterval(cap)) : .distantFuture }
 
-        /// False for a request with no deadline (`cap` 0): it ends by its signals, never by time.
+        /// False for a request with no deadline (`cap` 0): the app shows none and it ends by its signals.
         public var hasDeadline: Bool { cap != Waiting.Ask.noDeadline }
+
+        /// When the listener stops trusting a helper pid that still looks alive: `staleGrace` s past `expires`, and for a
+        /// request with no deadline past the helper's own last-resort limit (the entry's `timeout`, 3600 s) instead, so a
+        /// request file left by a killed helper whose pid was reused is never an answerable phantom for long.
+        public var staleAfter: Date {
+            time.addingTimeInterval(TimeInterval((hasDeadline ? cap : Waiting.Ask.noDeadlineTimeout) + Waiting.Ask.staleGrace))
+        }
 
         /// The folder's last name, as a row shows it.
         public var folder: String {
@@ -98,14 +105,15 @@ extension Waiting.Ask {
         public static let maxFile = Waiting.Ask.maxInput + (16 << 10)
 
         /// The file's text: a header line (`a1`, id, time in ms, the helper's pid, claude's pid, its tty, the cap, tab-
-        /// separated), then the hook's JSON as it came. nil: not such a request (wrong shape, an event that isn't
+        /// separated; the cap exactly as plain digits, 0 to 900, never signed, padded or spelled another way, and 0 means
+        /// no deadline), then the hook's JSON as it came. nil: not such a request (wrong shape, an event that isn't
         /// PermissionRequest, a session id or tool name that isn't plain, a tool input that isn't an object).
         public static func parse(_ data: Data) -> Request? {
             guard data.count <= maxFile, let nl = data.firstIndex(of: 0x0A),
                   let header = String(data: data[data.startIndex..<nl], encoding: .utf8) else { return nil }
             let f = header.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
             guard f.count == 7, f[0] == "a1", Listener.validID(f[1]), let ms = Int64(f[2]), ms > 0,
-                  let helper = Int32(f[3]), helper > 0, let claude = Int32(f[4]), claude > 0, let cap = Int(f[6]), f[6] == "0" || (1...900).contains(cap),
+                  let helper = Int32(f[3]), helper > 0, let claude = Int32(f[4]), claude > 0, let cap = Int(f[6]), String(cap) == f[6], (0...900).contains(cap),
                   f[5].count <= 32, f[5].unicodeScalars.allSatisfy({ $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "/") })
             else { return nil }
             guard let o = (try? JSONSerialization.jsonObject(with: data[data.index(after: nl)...])) as? [String: Any],
@@ -296,12 +304,12 @@ extension Waiting.Ask {
                 if let data = Waiting.Ask.read(p, max: Request.maxFile), let r = Request.parse(data), r.id == name { known[name] = r }
                 else if t.timeIntervalSince(mtime) > 60 { unlink(p) }
             }
-            // a request that was there and is gone with no word, or whose helper died or has run past its cap (a request
-            // with no deadline, cap 0, never by time)
+            // a request that was there and is gone with no word, or whose helper died or has run past its cap plus 30 s (one
+            // with no deadline, cap 0: past the helper's last-resort limit plus 30 s, `Request.staleAfter`)
             let listed = Set(names.map(\.0))
             for (id, r) in known {
                 let vanished = !listed.contains(id)
-                let dead = !alive(r.helperPid) || (r.hasDeadline && t > r.expires.addingTimeInterval(30))
+                let dead = !alive(r.helperPid) || t > r.staleAfter
                 guard vanished || dead else { continue }
                 // a helper ending now has its end mark (written first): the next look reads it
                 var st = stat()
