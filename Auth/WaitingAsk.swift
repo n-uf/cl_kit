@@ -14,7 +14,9 @@
 //   - otherwise it writes the request into the ask folder and waits for an answer file with its id: `allow` and `deny`
 //     are the two decisions, anything else (or a malformed answer) prints nothing;
 //   - it stops and prints nothing when the app stops beating, claude exits, the person answered elsewhere (the transcript
-//     grew a user line past the request, or the session's own status file says busy or idle since), or its cap runs out;
+//     grew a user line past the request, or the session's own status file says busy or idle since), or its cap runs out
+//     (a cap of 0, `noDeadline`, has no deadline: only the other signals and SIGTERM end it, so the buttons stay as long as
+//     Claude Code's own dialog; the entry's `timeout` is then 3600, the last backstop);
 //   - it always removes its request and answer, SIGTERM included, and leaves a one-word mark (`answered`, `elsewhere`,
 //     `gone`, `timeout`, `ignored`) in `end/` for the app, which reads it once.
 // The channel's app side is in WaitingAskChannel.swift. There is exactly one entry per Claude Code folder, whichever app
@@ -32,12 +34,18 @@ extension Waiting {
         /// The hook event the entry is under.
         public static let event = "PermissionRequest"
 
-        /// How long the helper waits for an answer, in seconds, unless the install says otherwise.
+        /// How long the helper waits for an answer, in seconds, unless the install says otherwise (0: no deadline).
         public static let defaultCap = 120
-        /// What an install may ask for (anything else is brought into it).
-        public static let capRange = 5...540
+        /// What an install may ask for (anything else is brought into it), besides `noDeadline`.
+        public static let capRange = 5...900
+        /// A cap of 0: no deadline. The helper then ends only on its real signals (the app stops beating, claude exits, the
+        /// person answered elsewhere, SIGTERM: Claude Code sends it when the dialog is closed), so the app's buttons stay
+        /// answerable exactly as long as Claude Code's own dialog is open. Never the default, always asked for.
+        public static let noDeadline = 0
         /// What Claude Code's `timeout` for the entry adds to the cap, in seconds: the helper ends first, by itself.
         public static let margin = 15
+        /// Claude Code's `timeout` for an entry with no deadline: finite always, the last backstop, never unlimited.
+        public static let noDeadlineTimeout = 3600
 
         /// The words of a denial, which Claude shows the model: fixed, plain, JSON-safe.
         public static let denyMessage = "Denied from cl_quick"
@@ -50,9 +58,16 @@ extension Waiting {
         public static let fresh = 10
 
         /// Claude Code's `timeout` for an entry with this cap: always set, never the 600 s default.
-        public static func timeout(cap: Int) -> Int { clamp(cap) + margin }
+        /// For `noDeadline` it is `noDeadlineTimeout` (3600), for any other cap the cap, clamped, plus `margin`.
+        public static func timeout(cap: Int) -> Int {
+            let c = clamp(cap)
+            return c == noDeadline ? noDeadlineTimeout : c + margin
+        }
 
-        public static func clamp(_ cap: Int) -> Int { Swift.min(Swift.max(cap, capRange.lowerBound), capRange.upperBound) }
+        /// `noDeadline` (0) stays 0; any other cap is brought into `capRange` (a negative one included: never into 0).
+        public static func clamp(_ cap: Int) -> Int {
+            cap == noDeadline ? noDeadline : Swift.min(Swift.max(cap, capRange.lowerBound), capRange.upperBound)
+        }
 
         // MARK: the helper
 
@@ -60,7 +75,7 @@ extension Waiting {
         /// with `req/`, `ans/` and `end/` in it and a `heartbeat` file (its pid, touched every few seconds); the helper
         /// checks each is a real owner-only folder or file of this user (never a link, never another user's) before it
         /// trusts it. The request file `req/<id>` is one header line (`a1`, id, time in ms, the helper's pid, claude's pid,
-        /// its tty, the cap, tab-separated) and then the hook's JSON as it came; claude's pid is CLAUDE_PID, else the first
+        /// its tty, the cap, tab-separated; a cap of 0 means no deadline) and then the hook's JSON as it came; claude's pid is CLAUDE_PID, else the first
         /// ancestor that isn't a shell. Asked only for a session of the terminal CLI: its entrypoint (CLAUDE_CODE_ENTRYPOINT,
         /// else `entrypoint` in `<claude folder>/sessions/<pid>.json`) must be `cli` and claude must have a tty; the
         /// desktop app's Code tab, `claude -p` (told by claude's own arguments: `-p` or `--print` as a separate word) and
@@ -89,7 +104,8 @@ extension Waiting {
             typeset -A s
             ask=${1-} folder=${2-} cap=${3-}
             [[ $ask == /* ]] || bail
-            [[ $cap == <1-900> ]] || cap=120
+            # 0: no deadline (an explicit 0 only); anything else that isn't 1 to 900 is the default
+            [[ $cap == (0|<1-900>) ]] || cap=120
             dir_ok() { local -A d; zstat -L -H d -- $1 && (( (d[mode] & 8#170000) == 8#040000 && d[uid] == EUID && (d[mode] & 8#077) == 0 )) }
             file_ok() { zstat -L -H s -- $1 && (( (s[mode] & 8#170000) == 8#100000 && s[uid] == EUID && s[size] <= $2 )) }
             # somebody listening: a heartbeat of this user's, fresh, naming a live process
@@ -240,7 +256,7 @@ extension Waiting {
                 fi
                 break
               fi
-              (( EPOCHREALTIME * 1000 >= deadline )) && { end=timeout; break }
+              (( cap > 0 && EPOCHREALTIME * 1000 >= deadline )) && { end=timeout; break }
               zselect -t 30
             done
             trap '' TERM HUP INT
@@ -257,7 +273,8 @@ extension Waiting {
 
         // MARK: the entry
 
-        /// The command of the entry: marked, the helper only while it is there to run, and a success always.
+        /// The command of the entry: marked, the helper only while it is there to run, and a success always. The cap is
+        /// passed clamped (`clamp`): 0 stays 0, no deadline.
         public static func command(helper: String, ask: String, folder: String, cap: Int = defaultCap) -> String {
             "\(mark) [ -x \(SignInScript.q(helper)) ] && \(SignInScript.q(helper)) \(SignInScript.q(ask)) \(SignInScript.q(folder)) \(clamp(cap)); exit 0"
         }
