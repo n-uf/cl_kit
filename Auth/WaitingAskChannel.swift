@@ -57,7 +57,7 @@ extension Waiting.Ask {
         /// The helper's own pid: while it lives, an answer can still be delivered.
         public var helperPid: Int32
         public var time: Date
-        /// The most the helper waits, in seconds.
+        /// The most the helper waits, in seconds; 0: no deadline.
         public var cap: Int
         /// The SHA-256, in lowercase hex, of the request file as it was read: what an answer is bound to.
         public var digest: String
@@ -75,8 +75,11 @@ extension Waiting.Ask {
             SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         }
 
-        /// When the helper stops waiting.
-        public var expires: Date { time.addingTimeInterval(TimeInterval(cap)) }
+        /// When the helper stops waiting; `Date.distantFuture` for a request with no deadline (`cap` 0).
+        public var expires: Date { hasDeadline ? time.addingTimeInterval(TimeInterval(cap)) : .distantFuture }
+
+        /// False for a request with no deadline (`cap` 0): it ends by its signals, never by time.
+        public var hasDeadline: Bool { cap != Waiting.Ask.noDeadline }
 
         /// The folder's last name, as a row shows it.
         public var folder: String {
@@ -102,7 +105,7 @@ extension Waiting.Ask {
                   let header = String(data: data[data.startIndex..<nl], encoding: .utf8) else { return nil }
             let f = header.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
             guard f.count == 7, f[0] == "a1", Listener.validID(f[1]), let ms = Int64(f[2]), ms > 0,
-                  let helper = Int32(f[3]), helper > 0, let claude = Int32(f[4]), claude > 0, let cap = Int(f[6]), (1...900).contains(cap),
+                  let helper = Int32(f[3]), helper > 0, let claude = Int32(f[4]), claude > 0, let cap = Int(f[6]), f[6] == "0" || (1...900).contains(cap),
                   f[5].count <= 32, f[5].unicodeScalars.allSatisfy({ $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "/") })
             else { return nil }
             guard let o = (try? JSONSerialization.jsonObject(with: data[data.index(after: nl)...])) as? [String: Any],
@@ -293,11 +296,12 @@ extension Waiting.Ask {
                 if let data = Waiting.Ask.read(p, max: Request.maxFile), let r = Request.parse(data), r.id == name { known[name] = r }
                 else if t.timeIntervalSince(mtime) > 60 { unlink(p) }
             }
-            // a request that was there and is gone with no word, or whose helper died or has run past its cap
+            // a request that was there and is gone with no word, or whose helper died or has run past its cap (a request
+            // with no deadline, cap 0, never by time)
             let listed = Set(names.map(\.0))
             for (id, r) in known {
                 let vanished = !listed.contains(id)
-                let dead = !alive(r.helperPid) || t > r.expires.addingTimeInterval(30)
+                let dead = !alive(r.helperPid) || (r.hasDeadline && t > r.expires.addingTimeInterval(30))
                 guard vanished || dead else { continue }
                 // a helper ending now has its end mark (written first): the next look reads it
                 var st = stat()
