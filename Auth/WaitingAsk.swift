@@ -63,7 +63,8 @@ extension Waiting {
         /// its tty, the cap, tab-separated) and then the hook's JSON as it came; claude's pid is CLAUDE_PID, else the first
         /// ancestor that isn't a shell. Asked only for a session of the terminal CLI: its entrypoint (CLAUDE_CODE_ENTRYPOINT,
         /// else `entrypoint` in `<claude folder>/sessions/<pid>.json`) must be `cli` and claude must have a tty; the
-        /// desktop app's Code tab, `claude -p` and SDK runs were never tried live and are deliberately out. A tool called
+        /// desktop app's Code tab, `claude -p` (told by claude's own arguments: `-p` or `--print` as a separate word) and
+        /// SDK runs were never tried live and are deliberately out. A tool called
         /// AskUserQuestion or ExitPlanMode (a question, a plan: not plain permissions, not tried live), a tool name with a
         /// control character or over 200 bytes, and input over 256 KB are never asked.
         /// The answer is `ans/<id>`: `allow <digest>` or `deny <digest>`, the digest the SHA-256 (hex) of the request file
@@ -129,6 +130,9 @@ extension Waiting {
             [[ -z $ep && -n $folder ]] && file_ok $folder/sessions/$claude.json 65536 &&
               ep=$(print -rn -- $(<$folder/sessions/$claude.json) | /usr/bin/plutil -extract entrypoint raw -o - -)
             [[ $ep == cli && -n $tty ]] || exit 0
+            # not `claude -p` / `--print` (a one-shot run from a terminal: never tried live), by claude's own arguments
+            args=" $(/bin/ps -o args= -p $claude) "
+            [[ $args == *' -p '* || $args == *' --print '* ]] && exit 0
             (( ms = EPOCHREALTIME * 1000 ))
             self=$$ id=$ms-$self-$RANDOM
             req=$ask/req/$id ans=$ask/ans/$id mark=$ask/end/$id end=gone out=
@@ -145,40 +149,70 @@ extension Waiting {
             }
             trap cleanup EXIT
             trap 'exit 0' TERM HUP INT
-            # the request appears whole or not at all, and the helper keeps the digest of exactly what it published: an
-            # answer is for that file (what the app read), not for one rewritten after
-            { print -r -- a1$'\t'$id$'\t'$ms$'\t'$self$'\t'$claude$'\t'$tty$'\t'$cap; print -rn -- $payload } >| $ask/req/.t$id || exit 0
-            digest=$(/usr/bin/shasum -a 256 < $ask/req/.t$id); digest=${digest%% *}
+            # the request appears whole or not at all, and the helper keeps the digest of exactly the bytes it wrote: hashed
+            # from memory, never from the file read back, so a file rewritten after it was written (before the hash or
+            # after the rename) can't be one an answer matches
+            hdr=a1$'\t'$id$'\t'$ms$'\t'$self$'\t'$claude$'\t'$tty$'\t'$cap
+            body() { print -r -- $hdr; print -rn -- $payload }
+            body >| $ask/req/.t$id || exit 0
+            digest=$(body | /usr/bin/shasum -a 256); digest=${digest%% *}
             [[ $digest =~ '^[0-9a-f]{64}$' ]] || exit 0
             zf_mv -f $ask/req/.t$id $req || exit 0
             published=1
             # the session went on without this request: 0 when it did. The session's status file is the signal (every
-            # pass, no fork unless its text changed to busy or idle): busy or idle, set a moment after the request. The
-            # transcript is a hint: a tool's result in it, or a user line once the status isn't waiting. Only the new
-            # complete lines are read, from where the last read ended (a partly written line is read again, whole).
-            # Claude Code gives the hook no tool_use_id, so nothing here can be matched to this request's own tool.
+            # pass, no fork unless its text changed to busy or idle). Once `waiting` has been seen, any change from it to
+            # busy or idle ends the request, whatever statusUpdatedAt says (a terminal answer within 1.5 s of the dialog
+            # included); while it has not been seen, busy or idle counts only when set more than 1.5 s after the request.
+            # The transcript is a hint: a tool_result line or a user line, either only once the status isn't waiting (a
+            # tool_result with no status file at all counts; parallel tools and subagents write both while the dialog is
+            # open). Only new complete lines are read, from where the last read ended (a partly written line is read again,
+            # whole; a chunk of 4 MB with no line end is scanned and skipped to the next one); a pass where the size hasn't
+            # changed since the last read reads nothing. Claude Code gives the hook no tool_use_id, so nothing here can be
+            # matched to this request's own tool.
             jprev= sthint= up=
+            typeset -i seen=0 tlast=0 tskip=0
+            hinted() {
+              if [[ $1 =~ '"type": ?"tool_result"' ]]; then [[ $sthint != waiting ]] && return 0; fi
+              [[ $1 =~ '"type": ?"user"' && -n $sthint && $sthint != waiting ]] && return 0
+              return 1
+            }
             moved() {
-              local j st chunk partial complete
+              local j st chunk partial complete lead n
               if [[ -n $folder ]] && file_ok $folder/sessions/$claude.json 65536; then
                 j=$(<$folder/sessions/$claude.json)
                 if [[ $j != $jprev ]]; then
                   jprev=$j sthint=
                   [[ $j =~ '"status": ?"([a-z]+)"' ]] && sthint=$match[1]
+                  [[ $sthint == waiting ]] && seen=1
                   if [[ $sthint == (busy|idle) ]]; then
+                    (( seen )) && return 0
                     st=$(print -rn -- $j | /usr/bin/plutil -extract status raw -o - -)
                     up=$(print -rn -- $j | /usr/bin/plutil -extract statusUpdatedAt raw -o - -)
                     [[ $st == (busy|idle) && $up == <-> ]] && (( up > ms + 1500 )) && return 0
                   fi
                 fi
               fi
-              if [[ -n $tp ]] && zstat -L -H s -- $tp && (( s[size] > tscan )); then
+              if [[ -n $tp ]] && zstat -L -H s -- $tp && (( s[size] > tscan && s[size] != tlast )); then
+                tlast=$s[size]
                 chunk=$(/usr/bin/tail -c +$(( tscan + 1 )) -- $tp | head -c 4194304; print -n x); chunk=${chunk%x}
+                n=${#chunk}
+                if (( tskip )); then
+                  # inside a line that was too long to hold: on to the one after its end
+                  if [[ $chunk == *$'\n'* ]]; then
+                    lead=${chunk%%$'\n'*}; (( tscan += ${#lead} + 1 )); chunk=${chunk[$(( ${#lead} + 2 )),-1]}; n=${#chunk}; tskip=0
+                  else
+                    (( tscan += n )); return 1
+                  fi
+                fi
                 partial=${chunk##*$'\n'}
                 complete=${chunk%"$partial"}
+                if [[ $chunk != *$'\n'* && $n -ge 4194304 ]]; then
+                  # a full chunk with no line end: scanned as it is, passed over, and the rest of that line skipped
+                  hinted $chunk && return 0
+                  (( tscan += n )); tskip=1; return 1
+                fi
                 (( tscan += ${#chunk} - ${#partial} ))
-                [[ $complete =~ '"type": ?"tool_result"' ]] && return 0
-                [[ $complete =~ '"type": ?"user"' && -n $sthint && $sthint != waiting ]] && return 0
+                hinted $complete && return 0
               fi
               return 1
             }
