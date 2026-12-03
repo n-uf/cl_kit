@@ -4,11 +4,13 @@
 //
 // The ask folder is the app's own, owner only (0700), made by `Listener.start` (a link or a file in the way of any of its
 // parts is replaced by a real folder), and everything in it is owner only (0600):
-//   heartbeat   the listener's pid and a modification time it renews every `Listener.beat` seconds. "Listening" is that
-//               file fresh (`Ask.fresh`, 10 s) and its pid alive: a quit app takes it away; a crashed or hung one stops
-//               renewing it, and the helper stops asking within seconds, so a button never waits for nobody.
+//   heartbeat   the listener's pid and a modification time it renews every `Listener.beat` seconds, from the main queue.
+//               "Listening" is that file fresh (`Ask.fresh`, 10 s) and its pid alive: a quit app takes it away; a crashed
+//               or hung one stops renewing it, and the helper stops asking within seconds, so a button never waits for nobody.
 //   req/<id>    one request, written whole by the helper (header line, then the hook's JSON), removed when it ends.
-//   ans/<id>    the answer, `allow` or `deny`, put there by `answer(id:_:)`, the first one only.
+//   ans/<id>    the answer, `allow <digest>` or `deny <digest>`, put there by `answer(id:_:)`, the first one only. The digest
+//               is the SHA-256 (hex) of `req/<id>` as this listener read it: the helper keeps the one of the file it
+//               published and prints a decision only for a match, so an answer is for what the app showed.
 //   end/<id>    a word the helper leaves when a request ends (`End`): read once by `poll()` and taken away.
 // The helper never reads a file here it didn't verify: a plain file, this user's, no link, a small one.
 //
@@ -18,6 +20,7 @@
 // and in `req/<id>` only while it is pending.
 
 import Foundation
+import CryptoKit
 
 extension Waiting.Ask {
     /// What the person chose.
@@ -56,12 +59,20 @@ extension Waiting.Ask {
         public var time: Date
         /// The most the helper waits, in seconds.
         public var cap: Int
+        /// The SHA-256, in lowercase hex, of the request file as it was read: what an answer is bound to.
+        public var digest: String
 
         public init(id: String, session: String, cwd: String = "", tool: String, toolInput: String = "{}", permissionMode: String? = nil,
-                    transcript: String? = nil, claudePid: Int32, tty: String? = nil, helperPid: Int32, time: Date, cap: Int = Waiting.Ask.defaultCap) {
+                    transcript: String? = nil, claudePid: Int32, tty: String? = nil, helperPid: Int32, time: Date, cap: Int = Waiting.Ask.defaultCap,
+                    digest: String = "") {
             self.id = id; self.session = session; self.cwd = cwd; self.tool = tool; self.toolInput = toolInput
             self.permissionMode = permissionMode; self.transcript = transcript; self.claudePid = claudePid; self.tty = tty
-            self.helperPid = helperPid; self.time = time; self.cap = cap
+            self.helperPid = helperPid; self.time = time; self.cap = cap; self.digest = digest
+        }
+
+        /// The SHA-256 of some bytes, lowercase hex (what the helper's `shasum -a 256` prints).
+        public static func sha256(_ data: Data) -> String {
+            SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         }
 
         /// When the helper stops waiting.
@@ -110,7 +121,7 @@ extension Waiting.Ask {
             return Request(id: f[1], session: session, cwd: o["cwd"] as? String ?? "", tool: tool, toolInput: input,
                            permissionMode: o["permission_mode"] as? String, transcript: o["transcript_path"] as? String,
                            claudePid: claude, tty: f[5].isEmpty ? nil : f[5], helperPid: helper,
-                           time: Date(timeIntervalSince1970: Double(ms) / 1000), cap: cap)
+                           time: Date(timeIntervalSince1970: Double(ms) / 1000), cap: cap, digest: sha256(data))
         }
     }
 
@@ -142,6 +153,10 @@ extension Waiting.Ask {
         var timer: DispatchSourceTimer?
         var last: Update?
         var lastBeat: Date?
+        /// Set by `stop()` under the lock: nothing beats after it, whatever was already queued.
+        var stopped = true
+        /// A renewal is queued on `beatQueue` and hasn't run (a hung queue gets one, not one a second).
+        var beatQueued = false
 
         public init(folder: String, alive: @escaping (Int32) -> Bool = Waiting.isAlive, now: @escaping () -> Date = Date.init) {
             self.folder = folder; self.alive = alive; self.now = now
@@ -165,15 +180,24 @@ extension Waiting.Ask {
         /// the timer: every `every` seconds it renews the heartbeat when it is due, looks, and tells `onChange` (on `queue`)
         /// whenever the requests changed or one ended. False when the folder couldn't be made or the heartbeat couldn't be
         /// written; nothing then listens.
+        ///
+        /// The heartbeat is renewed on `beatQueue`, the main queue by default, on purpose: it says "this app can show the
+        /// buttons right now", and an app whose main thread hangs can't. Renewed from the timer's own queue it would go
+        /// on beating for a frozen window, and the helper would ask for answers nobody can give; renewed from the main
+        /// queue it goes stale within `Waiting.Ask.fresh` seconds and the helper stops asking. Pass another queue only where
+        /// there is no main run loop (a command-line tool, a check).
         @discardableResult
-        public func start(every: TimeInterval = 1, queue: DispatchQueue = .main, onChange: @escaping (Update) -> Void) -> Bool {
+        public func start(every: TimeInterval = 1, queue: DispatchQueue = .main, beatQueue: DispatchQueue = .main,
+                          onChange: @escaping (Update) -> Void) -> Bool {
             stop()
-            guard prepare(), beat(force: true) else { return false }
+            guard prepare() else { return false }
+            lock.lock(); stopped = false; lock.unlock()
+            guard beat(force: true) else { lock.lock(); stopped = true; lock.unlock(); return false }
             let t = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "ClaudeAuth.Waiting.Ask.Listener"))
             t.schedule(deadline: .now(), repeating: every)
             t.setEventHandler { [weak self] in
                 guard let self else { return }
-                self.beatIfDue()
+                self.queueBeat(on: beatQueue)
                 let u = self.poll()
                 self.lock.lock()
                 let changed = u != self.last || !u.ended.isEmpty
@@ -188,8 +212,11 @@ extension Waiting.Ask {
 
         /// Stops the timer and takes the heartbeat away (only if it is this process's): nobody listens from here on.
         public func stop() {
-            lock.lock(); let t = timer; timer = nil; lock.unlock()
-            t?.cancel()
+            // under the lock, the same one a renewal takes: a renewal already queued finds `stopped` and does nothing, so
+            // it can't write the heartbeat again after this has taken it away
+            lock.lock(); defer { lock.unlock() }
+            stopped = true
+            timer?.cancel(); timer = nil
             if let d = Waiting.Ask.read(heartbeat, max: 16), String(decoding: d, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == String(getpid()) {
                 unlink(heartbeat)
             }
@@ -201,15 +228,27 @@ extension Waiting.Ask {
             return [folder, requestsDir, answersDir, endsDir].allSatisfy(Waiting.Ask.ensureDir)
         }
 
-        func beatIfDue() {
+        /// Asks `queue` to renew the heartbeat when it is due (once at a time, never after `stop()`).
+        func queueBeat(on queue: DispatchQueue) {
+            lock.lock()
             let t = now()
-            if let l = lastBeat, t.timeIntervalSince(l) < Self.beat, t >= l { return }
-            _ = beat(force: false)
+            if stopped || beatQueued { lock.unlock(); return }
+            if let l = lastBeat, t.timeIntervalSince(l) < Self.beat, t >= l { lock.unlock(); return }
+            beatQueued = true
+            lock.unlock()
+            queue.async { [weak self] in
+                guard let self else { return }
+                self.lock.lock(); self.beatQueued = false; self.lock.unlock()
+                _ = self.beat(force: false)
+            }
         }
 
         /// Renews the heartbeat: its time touched, or the file written new (its pid, owner only, through a temp file and a
-        /// rename) when it isn't there, isn't this user's plain file, or `force`.
+        /// rename) when it isn't there, isn't this user's plain file, or `force`. Nothing once `stop()` has run; the lock is
+        /// held throughout, so `stop()` unlinks either before it or after it, never between.
         func beat(force: Bool) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            guard !stopped else { return false }
             lastBeat = now()
             var st = stat()
             if !force, lstat(heartbeat, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_uid == geteuid(), utimes(heartbeat, nil) == 0 { return true }
@@ -278,17 +317,21 @@ extension Waiting.Ask {
         // MARK: answering
 
         /// Writes the answer for a request still waiting: the first one only (a second call, a request that ended, one
-        /// the helper has gone from or one never seen by `poll()` is refused). False when it wasn't written. The helper
-        /// prints it as Claude Code's decision; its end (`answered`) comes through `poll()`.
+        /// the helper has gone from, one never seen by `poll()`, or a request file that changed since it was read is
+        /// refused). False when it wasn't written. The answer is `allow <digest>` or `deny <digest>`, the digest being the
+        /// request's (`Request.digest`, the SHA-256 of the file as read, checked again here against the file now): the
+        /// helper prints Claude Code's decision only when it matches the request it published. Its end (`answered`) comes
+        /// through `poll()`.
         @discardableResult
         public func answer(id: String, _ decision: Decision) -> Bool {
             guard Self.validID(id) else { return false }
             lock.lock(); defer { lock.unlock() }
-            guard let r = known[id], alive(r.helperPid) else { return false }
+            guard let r = known[id], alive(r.helperPid), r.digest.count == 64 else { return false }
             var st = stat()
-            guard lstat(requestsDir + "/" + id, &st) == 0, lstat(endsDir + "/" + id, &st) != 0 else { return false }
+            guard lstat(requestsDir + "/" + id, &st) == 0, lstat(endsDir + "/" + id, &st) != 0,
+                  let now = Waiting.Ask.read(requestsDir + "/" + id, max: Request.maxFile), Request.sha256(now) == r.digest else { return false }
             let tmp = answersDir + "/.a-\(id)-\(UUID().uuidString.prefix(8))"
-            let body = Array((decision.rawValue + "\n").utf8)
+            let body = Array((decision.rawValue + " " + r.digest + "\n").utf8)
             let fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
             guard fd >= 0 else { return false }
             let ok = fchmod(fd, 0o600) == 0 && Darwin.write(fd, body, body.count) == body.count
