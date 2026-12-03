@@ -8,27 +8,36 @@ Versions and release).
 - **`Waiting.Ask`: a cap of 0 means no deadline** (Auth/WaitingAsk.swift, WaitingAskChannel.swift, the ask suite). An app
   that wants its Allow and Deny buttons answerable exactly as long as Claude Code's own dialog is open (a live try timed out
   at 120 s while the person was still reading) asks for `cap: 0`; every non-zero cap behaves as before.
-  - API: `Ask.noDeadline` (0) and `Ask.noDeadlineTimeout` (3600) added; `install(cap: Ask.noDeadline)` and
-    `command(cap: 0)` produce it; `Request.hasDeadline` added. `clamp(0) == 0`; any other cap is still brought into
-    `capRange`, now `5...900` (was `5...540`), a negative one to 5, never to 0. The default cap stays 120.
-  - Cap 0, the helper: no deadline check. It ends only on its real signals: the app's heartbeat goes stale or its pid is
-    gone (within the 10 s heartbeat window, `gone`), claude is gone (`gone`), the person answered elsewhere (`elsewhere`),
-    and SIGTERM (Claude Code sends it when the dialog is closed with No or Esc; request removed, mark left). It never
-    ends as `timeout`. An answer with the right digest is delivered as before. The helper takes `0` only as an explicit
-    `0`; an old, missing or garbled cap argument (anything that isn't `0` or 1 to 900) is still the default 120.
+  - API: `Ask.noDeadline` (0), `Ask.noDeadlineTimeout` (3600), `Ask.noDeadlineHelperLimit` (3585) and `Ask.staleGrace`
+    (30) added; `install(cap: Ask.noDeadline)` and `command(cap: 0)` produce it; `Request.hasDeadline` and
+    `Request.staleAfter` added. `clamp(0) == 0`; any other cap is still brought into `capRange`, now `5...900` (was
+    `5...540`), a negative one to 5, never to 0. The default cap stays 120.
+  - Cap 0, the helper: no deadline of the app's. It ends on its real signals: the app's heartbeat goes stale or its pid is
+    gone (within the 10 s heartbeat window, `gone`), claude is gone (`gone`), the person answered in the terminal
+    (`elsewhere`: a Yes sends the hook no signal, `moved()` notices it by the session's status file or the transcript),
+    and SIGTERM (Claude Code sends it for a No or Esc; request removed, mark left). As a last resort it ends by itself
+    after 3585 s (`timeout`), inside the entry's `timeout`. An answer with the right digest is delivered as before. The
+    helper takes `0` only as an explicit `0`; an old, missing or garbled cap argument (anything that isn't `0` or 1 to
+    900) is still the default 120. It writes the cap into the header as plain digits (`007` as `7`).
   - Cap 0, the entry's `timeout`: 3600 (finite, the last backstop, never unlimited). Any other cap: the clamped cap + 15 s,
     so 900 gives 915.
-  - Cap 0, the request header: the cap field is `0`. `Request.parse` accepts 0 only as the explicit text `0` (not `+0`,
-    `00`, `-0`, an empty or a missing field; over 900 and negative values are refused as before). `Request.expires` is
-    `Date.distantFuture` for it, and `Listener.poll()` no longer applies the "30 s past the cap" rule to it; it still ends
-    a request whose helper pid is dead, or that vanished. For cap > 0 `expires` and the 30 s rule are unchanged.
+  - Cap 0, the request header: the cap field is `0`. `Request.parse` is now strict about the cap for every value: it must
+    be plain digits exactly as `String(cap)` writes them, 0 to 900 (so no `+5`, `033`, `+0`, `00`, `-0`, spaces, an empty
+    or a missing field; over 900 and negative values are refused as before). `Request.expires` is `Date.distantFuture`
+    for cap 0 (the app shows no deadline). `Listener.poll()` ends a request whose helper pid is dead or that vanished, and
+    one whose pid still looks alive past `Request.staleAfter`: the cap + 30 s as before for cap > 0, and 3600 + 30 s for
+    cap 0, so a request file left by a killed helper (SIGKILL, power loss) whose pid was reused can't stay an answerable
+    phantom.
   - cl_audit uses the `Board`, its reader and `Listener` paths of Waiting but never `Ask`; nothing there changes. The
     shared entries, `Waiting.Row` and the `Board` are untouched.
-  - Checks: the ask suite gains the explicit 0 in `parse` (and the refused spellings), the unchanged expiry and dead rule
-    for cap > 0, cap 0 never expiring by time while a dead helper still ends it, the helper at cap 0 (still waiting past
-    a deadline that would have ended a short cap, the answer still delivered, the app gone ending it within the heartbeat
-    window with no output, SIGTERM ending it promptly, a garbled cap argument still the default), and the entry's timeout
-    for cap 0, 900 and 5000.
+  - Docs: where the header and README said a person's terminal answer isn't followed by the hook, they now say what was
+    tried live (2.1.335): No or Esc sends the hook SIGTERM, a Yes sends nothing and `moved()` is the signal for it.
+  - Checks: the ask suite gains the explicit 0 in `parse` (and the refused spellings, padded and signed ones for any cap),
+    the unchanged expiry and dead rule for cap > 0, cap 0 pending at 100 s and one hour, gone past 3630 s and with a dead
+    helper pid, `staleAfter`, the helper at cap 0 (still waiting past a deadline that would have ended a short cap, the
+    answer still delivered, the app gone ending it within the heartbeat window with no output, SIGTERM ending it promptly,
+    a garbled cap argument still the default, a padded one written plainly, the 3585 s limit in the script), and the
+    entry's timeout for cap 0, 900 and 5000.
 
 ## 26.12.0
 
