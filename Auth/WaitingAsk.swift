@@ -61,9 +61,15 @@ extension Waiting {
         /// checks each is a real owner-only folder or file of this user (never a link, never another user's) before it
         /// trusts it. The request file `req/<id>` is one header line (`a1`, id, time in ms, the helper's pid, claude's pid,
         /// its tty, the cap, tab-separated) and then the hook's JSON as it came; claude's pid is CLAUDE_PID, else the first
-        /// ancestor that isn't a shell. A tool called AskUserQuestion is a question, not a permission, and is never asked.
-        /// The answer is `ans/<id>`, `allow` or `deny`. Prints a decision or nothing; exits 0 always; kept nowhere: not
-        /// logged, the tool's input only in the request file until the helper ends.
+        /// ancestor that isn't a shell. Asked only for a session of the terminal CLI: its entrypoint (CLAUDE_CODE_ENTRYPOINT,
+        /// else `entrypoint` in `<claude folder>/sessions/<pid>.json`) must be `cli` and claude must have a tty; the
+        /// desktop app's Code tab, `claude -p` and SDK runs were never tried live and are deliberately out. A tool called
+        /// AskUserQuestion or ExitPlanMode (a question, a plan: not plain permissions, not tried live), a tool name with a
+        /// control character or over 200 bytes, and input over 256 KB are never asked.
+        /// The answer is `ans/<id>`: `allow <digest>` or `deny <digest>`, the digest the SHA-256 (hex) of the request file
+        /// the helper published; anything else (no digest, another one, any other word) prints nothing. Prints a decision
+        /// or nothing; exits 0 always; kept nowhere: not logged, the tool's input only in the request file until the
+        /// helper ends.
         public static let helperScript = #"""
             #!/bin/zsh -f
             # Ask: answers one Claude Code permission request from an app's buttons, or leaves it to the normal dialog. It
@@ -93,15 +99,19 @@ extension Waiting {
               pid=$(<$ask/heartbeat); [[ $pid == <1-> ]] && kill -0 $pid
             }
             dir_ok $ask && dir_ok $ask/req && dir_ok $ask/ans && dir_ok $ask/end && beating || bail
+            # the terminal CLI only (the entrypoint Claude Code names; another one named: nothing, at once)
+            ep=${CLAUDE_CODE_ENTRYPOINT-}
+            [[ -z $ep || $ep == cli ]] || bail
             payload=$(head -c \#(maxInput + 1)); cat >/dev/null
             (( ${#payload} <= \#(maxInput) )) || exit 0
             field() { print -rn -- $payload | /usr/bin/plutil -extract $1 raw -o - - }
             [[ $(field hook_event_name) == PermissionRequest ]] || exit 0
             tool=$(field tool_name)
-            [[ -n $tool && $tool != AskUserQuestion ]] || exit 0
+            [[ -n $tool && ${#tool} -le 200 && $tool != *[[:cntrl:]]* && $tool != (AskUserQuestion|ExitPlanMode) ]] || exit 0
             # the transcript's size now: what is written past it is the session going on
             tp=$(field transcript_path); tsize=0
             if [[ $tp == /* && $tp != *$'\n'* ]] && file_ok $tp 1099511627776; then tsize=$s[size]; else tp=; fi
+            tscan=$tsize
             # claude: CLAUDE_PID, else the first ancestor that isn't a shell; its tty is the session's terminal
             claude=${CLAUDE_PID-}; claude=${claude//[^0-9]/}; claude=${claude[1,10]}
             if [[ -z $claude ]] || ! kill -0 $claude; then
@@ -114,11 +124,19 @@ extension Waiting {
             fi
             [[ $claude == <1-> ]] || exit 0
             tty=$(/bin/ps -o tty= -p $claude); tty=${tty//[^A-Za-z0-9\/]/}
+            # a session of the terminal CLI, on a terminal: the entrypoint from the environment, else the session's own
+            # status file; anything else (the desktop app, -p, the SDK) is out until tried live
+            [[ -z $ep && -n $folder ]] && file_ok $folder/sessions/$claude.json 65536 &&
+              ep=$(print -rn -- $(<$folder/sessions/$claude.json) | /usr/bin/plutil -extract entrypoint raw -o - -)
+            [[ $ep == cli && -n $tty ]] || exit 0
             (( ms = EPOCHREALTIME * 1000 ))
             self=$$ id=$ms-$self-$RANDOM
             req=$ask/req/$id ans=$ask/ans/$id mark=$ask/end/$id end=gone out=
+            typeset -i cleaned=0
             cleanup() {
-              trap - EXIT TERM HUP INT
+              (( cleaned++ )) && return
+              trap '' TERM HUP INT
+              trap - EXIT
               zf_rm -f -- $ask/req/.t$id
               if (( published )); then
                 print -r -- $end >| $ask/end/.t$id && zf_mv -f $ask/end/.t$id $mark
@@ -127,42 +145,71 @@ extension Waiting {
             }
             trap cleanup EXIT
             trap 'exit 0' TERM HUP INT
-            # the request appears whole or not at all
+            # the request appears whole or not at all, and the helper keeps the digest of exactly what it published: an
+            # answer is for that file (what the app read), not for one rewritten after
             { print -r -- a1$'\t'$id$'\t'$ms$'\t'$self$'\t'$claude$'\t'$tty$'\t'$cap; print -rn -- $payload } >| $ask/req/.t$id || exit 0
+            digest=$(/usr/bin/shasum -a 256 < $ask/req/.t$id); digest=${digest%% *}
+            [[ $digest =~ '^[0-9a-f]{64}$' ]] || exit 0
             zf_mv -f $ask/req/.t$id $req || exit 0
             published=1
-            deadline=$(( ms + cap * 1000 )) tseen=$tsize sseen= i=0
+            # the session went on without this request: 0 when it did. The session's status file is the signal (every
+            # pass, no fork unless its text changed to busy or idle): busy or idle, set a moment after the request. The
+            # transcript is a hint: a tool's result in it, or a user line once the status isn't waiting. Only the new
+            # complete lines are read, from where the last read ended (a partly written line is read again, whole).
+            # Claude Code gives the hook no tool_use_id, so nothing here can be matched to this request's own tool.
+            jprev= sthint= up=
+            moved() {
+              local j st chunk partial complete
+              if [[ -n $folder ]] && file_ok $folder/sessions/$claude.json 65536; then
+                j=$(<$folder/sessions/$claude.json)
+                if [[ $j != $jprev ]]; then
+                  jprev=$j sthint=
+                  [[ $j =~ '"status": ?"([a-z]+)"' ]] && sthint=$match[1]
+                  if [[ $sthint == (busy|idle) ]]; then
+                    st=$(print -rn -- $j | /usr/bin/plutil -extract status raw -o - -)
+                    up=$(print -rn -- $j | /usr/bin/plutil -extract statusUpdatedAt raw -o - -)
+                    [[ $st == (busy|idle) && $up == <-> ]] && (( up > ms + 1500 )) && return 0
+                  fi
+                fi
+              fi
+              if [[ -n $tp ]] && zstat -L -H s -- $tp && (( s[size] > tscan )); then
+                chunk=$(/usr/bin/tail -c +$(( tscan + 1 )) -- $tp | head -c 4194304; print -n x); chunk=${chunk%x}
+                partial=${chunk##*$'\n'}
+                complete=${chunk%"$partial"}
+                (( tscan += ${#chunk} - ${#partial} ))
+                [[ $complete =~ '"type": ?"tool_result"' ]] && return 0
+                [[ $complete =~ '"type": ?"user"' && -n $sthint && $sthint != waiting ]] && return 0
+              fi
+              return 1
+            }
+            deadline=$(( ms + cap * 1000 ))
             while :; do
               # the session is gone, or the app: nothing to answer
               kill -0 $claude || { end=gone; break }
               beating || { end=gone; break }
-              # answered elsewhere: the transcript took a user line past the request (the tool's result, or a refusal)
-              if [[ -n $tp ]] && zstat -L -H s -- $tp && (( s[size] > tseen )); then
-                tseen=$s[size]
-                chunk=$(/usr/bin/tail -c +$(( tsize + 1 )) -- $tp | head -c 1048576)
-                [[ $chunk =~ '"type": ?"user"' ]] && { end=elsewhere; break }
-              fi
-              # ... or the session's own status says busy or idle, set a moment after the request (looked at every ~2 s,
-              # and only for a file that changed)
-              if [[ -n $folder && $(( i++ % 7 )) == 0 ]] && file_ok $folder/sessions/$claude.json 65536 && [[ $s[mtime]:$s[size] != $sseen ]]; then
-                sseen=$s[mtime]:$s[size]
-                j=$(<$folder/sessions/$claude.json)
-                st=$(print -rn -- $j | /usr/bin/plutil -extract status raw -o - -)
-                up=$(print -rn -- $j | /usr/bin/plutil -extract statusUpdatedAt raw -o - -)
-                [[ $st == (busy|idle) && $up == <-> ]] && (( up > ms + 1500 )) && { end=elsewhere; break }
-              fi
+              moved && { end=elsewhere; break }
               if [[ -e $ans || -L $ans ]]; then
-                a=; file_ok $ans 16 && a=$(<$ans)
+                # from here the end and the output agree: no signal changes one without the other
+                trap '' TERM HUP INT
+                a=; file_ok $ans 80 && a=$(<$ans)
                 case $a in
-                  allow) end=answered; out='{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}' ;;
-                  deny) end=answered; out='{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"\#(denyMessage)"}}}' ;;
+                  "allow $digest") end=answered; out='{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}' ;;
+                  "deny $digest") end=answered; out='{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"\#(denyMessage)"}}}' ;;
                   *) end=ignored ;;
                 esac
+                # a decision goes to a session still waiting: once more before it is printed, the session and the app
+                if [[ -n $out ]]; then
+                  if ! kill -0 $claude; then end=gone out=
+                  elif ! beating; then end=gone out=
+                  elif moved; then end=elsewhere out=
+                  fi
+                fi
                 break
               fi
               (( EPOCHREALTIME * 1000 >= deadline )) && { end=timeout; break }
               zselect -t 30
             done
+            trap '' TERM HUP INT
             cleanup
             [[ -n $out ]] && print -rn -- $out
             exit 0
