@@ -194,8 +194,10 @@ Not tried live: a typed answer, several choices, several questions in one call, 
 - **The answer form** (`ans/<id>`, `Waiting.Ask.answerForm(digest:answers:)`): `answer <digest>`, then one line for each
   question in the order of `tool_input.questions`, each the answer as UTF-8 in base64 (standard alphabet, padded, no line
   breaks). The digest is the request's, as for allow and deny. Limits: 1 to 4 answers (`maxQuestions`), each at most 2000
-  bytes (`maxAnswerBytes`), not empty or blank, no control character (an answer is one line: a typed answer with a line
-  break is refused, not changed), the file at most 16 KB (`maxAnswerFile`; `allow` and `deny` are as short as ever, anything longer than them is ignored).
+  bytes (`maxAnswerBytes`), not empty or blank (white space and format characters such as a zero-width space count as
+  blank), no control character and no U+FEFF (an answer is one line: a typed answer with a line break is refused, not
+  changed), the file at most 16 KB (`maxAnswerFile`) for this form. `allow` and `deny` read at most 80 bytes of the file, as
+  before: `allow <digest>` with anything long after it is ignored.
   For a question `allow` and `deny` are ignored (`ignored`), and for any other tool the answer form is.
 - **What the helper prints**: `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow",
   "updatedInput":<the tool's input as it came, plus "answers">}}}`. It is built by `/usr/bin/osascript -l JavaScript`
@@ -204,7 +206,8 @@ Not tried live: a typed answer, several choices, several questions in one call, 
   the app's; every question needs an answer; two questions with one text, a count that differs, a line that isn't base64 or
   UTF-8, or a tool input of another shape print nothing (`ignored`), and Claude Code's dialog stays usable in the terminal.
   The output is plain ASCII (every non-ASCII character as a `\uXXXX` escape), so the locale can't spoil it. A build that
-  hangs is stopped after 15 s. A copy of the request is kept next to it only while the build runs and is removed at every end.
+  hangs is stopped after 15 s at most, and never past the time left before Claude Code's timeout for the entry (less a
+  second), and only if the process is still that osascript. A copy of the request is kept next to it only while the build runs and is removed at every end.
 - **Every guard is the same**: the digest of exactly the bytes the helper wrote, the second look at claude, the heartbeat
   and `moved()` before anything is printed, the cleanup and its mark, the heartbeat, the cap (cap 0: no deadline). The
   answer is built with the signals live, so a No or Esc in the terminal in the middle of it ends the request as before.
@@ -215,15 +218,29 @@ Not tried live: a typed answer, several choices, several questions in one call, 
   a Yes-style answer in the terminal would be noticed, a few seconds late.
 - **For the app**: `Request.isQuestion`, `Request.questions` (text, header, options with label and description,
   `multiSelect`, in the order the answers go; nil for a question that can't be answered: none or over four, a repeated
-  or empty text, an option with no label), `Question.answer(choosing:)` (the label, or the labels joined with `, ` in the
-  order of the options; refuses an unknown label, a repeat, none, or two for a single choice), `Question.answer(typed:)`,
-  and `Listener.answer(id:answers:)` (one answer per question; refused, nothing written, for a permission, a count that
-  differs or an answer `answerForm` refuses; and `answer(id:_:)` is refused for a question).
-- **Questions are listed only when a caller asks.** `Listener(folder:includesQuestions:)` is off by default: `poll()` and
-  the `Update` of a listener built the old way hold permission requests only, as before. Such a listener leaves a question's
-  file alone, never lists or answers it, and takes its end mark without a word. The helper asks a question whenever an app
-  listens, so an app that doesn't list questions leaves them to Claude Code's own dialog (the request just waits there
-  until the session moves on). `Request.parse` is a parser of one file and reads a question like any other request.
+  or empty text, an option with no label or a label another option of it has), `Question.answer(choosing:)` (the label, or
+  the labels joined with `, ` in the order of the options; refuses an unknown label, a repeat, none, or two for a single
+  choice), `Question.answer(typed:)`, and `Listener.answer(id:answers:)` (one answer per question; refused, nothing
+  written, for a permission, a count that differs or an answer `answerForm` refuses; and `answer(id:_:)` is refused for a
+  question). **An app draws a question only through `Question.displayText` and `displayHeader` and an option only through
+  `Option.displayLabel` and `displayDescription`** (`Display` values: control, bidi, invisible and format characters shown
+  as `⟦U+XXXX⟧`, a line break counted, never hidden), never `text`, `header`, `label` or `description` as they came, so
+  what the model wrote can't change what the person reads. The answer sent is still the label as it came.
+- **Questions are asked, and listed, only when a caller opts in; an old-style app is exactly as before.**
+  `Listener(folder:includesQuestions:)` is off by default.
+  - The helper's side: a started listener that includes questions writes `<ask>/questions`, a stamp like the heartbeat (its
+    pid, owner only, renewed in the same beat). The helper keeps its old early exit for AskUserQuestion (no output, at once)
+    unless that stamp is a plain owner-only file of this user's, fresh (`Ask.fresh`, 10 s), naming a live pid and the
+    heartbeat's own pid. An app that doesn't include questions has no stamp, so for it the helper does what it did before
+    questions existed, byte for byte.
+  - What removes the stamp: `stop()` (only a stamp holding this pid), the start of a listener that doesn't include
+    questions (whatever wrote it), and time: an app that quit, crashed or hung stops renewing it and it is dead within 10 s.
+    While a question waits the helper looks at the stamp with the heartbeat, and once more before it prints: if it has gone,
+    the request ends (`gone`), nothing is printed and the dialog stays.
+  - The reader's side: `poll()` and the `Update` of a listener built the old way hold permission requests only. Such a
+    listener leaves a question's file alone, never lists or answers it, and takes its end mark without a word; a helper killed
+    in the middle of one leaves a file that listener sweeps once the helper's pid is gone. `Request.parse` is a parser of one
+    file and reads a question like any other request.
 
 ## cl_quick fit
 
