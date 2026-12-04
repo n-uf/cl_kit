@@ -334,15 +334,19 @@ func fakeClaude(tty: Bool = true, command: [String] = ["/bin/sleep", "300"]) -> 
 var askN = 0
 struct Ask {
     let dir: String
+    /// An app that takes questions: it renews the `questions` stamp with its heartbeat, as a listener that includes them does.
+    var questions = true
     var req: String { dir + "/req" }
     var ans: String { dir + "/ans" }
     var end: String { dir + "/end" }
     var hb: String { dir + "/heartbeat" }
+    var qs: String { dir + "/questions" }
     /// The heartbeat renewed the way the listener does it: a new file renamed over the old, so there is never a moment without one.
     func beat() {
         let t = dir + "/.hb-tmp"
         write(t, "\(getpid())\n")
         rename(t, hb)
+        if questions { let q = dir + "/.q-tmp"; write(q, "\(getpid())\n"); rename(q, self.qs) }
     }
     func requests() -> [String] { names(req).filter { !$0.hasPrefix(".") } }
     func waitRequest(_ s: Double = 5) -> String? {
@@ -352,9 +356,9 @@ struct Ask {
     }
 }
 /// A listening ask folder in the throwaway home (the heartbeat is this process's own pid, alive for as long as the suite).
-func newAsk() -> Ask {
+func newAsk(questions: Bool = true) -> Ask {   // an app that takes questions by default; `questions: false` is an old-style one
     askN += 1
-    let a = Ask(dir: home + "/ask-\(askN)")
+    let a = Ask(dir: home + "/ask-\(askN)", questions: questions)
     try? fm.removeItem(atPath: a.dir)
     for d in [a.dir, a.req, a.ans, a.end] { mkdir(d) }
     a.beat()
@@ -534,7 +538,9 @@ do {
     for (what, body) in [("a word that isn't one", "maybe {D}\n"), ("capitals", "ALLOW {D}\n"), ("a space first", " allow {D}\n"), ("a second word", "allow deny {D}\n"),
                          ("no digest", "allow\n"), ("deny without a digest", "deny\n"), ("a digest only", "{D}\n"), ("another digest", "allow \(zeros)\n"),
                          ("a digest in capitals", "allow {DU}\n"), ("a digest with a tail", "allow {D}x\n"), ("tabs", "allow\t{D}\n"),
-                         ("empty", ""), ("a long file", String(repeating: "allow {D}\n", count: 20)), ("JSON", #"{"behavior":"allow"}"#)] {
+                         ("empty", ""), ("a long file", String(repeating: "allow {D}\n", count: 20)), ("JSON", #"{"behavior":"allow"}"#),
+                         ("allow and the digest, then 200 line breaks (over 80 bytes, the limit of this form)", "allow {D}" + String(repeating: "\n", count: 200)),
+                         ("deny and the digest, then 200 spaces", "deny {D}" + String(repeating: " ", count: 200))] {
         answerCase("garbage, \(what)", body, want: "", end: "ignored")
     }
     answerCase("an answer that is a link", "allow {D}\n", want: "", end: "ignored", link: true)
@@ -1285,6 +1291,9 @@ do {
         guard let r else { return }
         check(r.out == "" && r.end == "ignored", "\(what): nothing printed, ignored: \(r.out) \(r.end)")
     }
+    // Not tested: the build's time limit (`buildLimit`, 15 s, bounded by the time left before Claude Code's timeout). The helper
+    // calls osascript by its absolute path, so no hung stand-in can be put in front of it without changing the helper or the
+    // system; the watchdog is read, not run.
     check(Waiting.Ask.helperScript.contains("/usr/bin/osascript") && !Waiting.Ask.helperScript.contains("python"), "the JSON is built by a system tool, never python")
 
     // ---- single question, one choice
@@ -1327,6 +1336,20 @@ do {
     // an answer at the limit goes through
     let big = String(repeating: "x", count: Waiting.Ask.maxAnswerBytes)
     okAnswer("an answer of exactly the limit", qrun("limit", input: questionInput(q1), body: { form($0, [big]) }), qs: q1, answers: ["Which database should the API use?": big])
+    // extra fields of the tool input (a metadata object, a null, a boolean, a nested array, numbers) are kept unchanged, and an
+    // `answers` the model supplied is replaced by the person's answers alone
+    do {
+        let qsx = [qd("Which?", ["a", "b"]), qd("And?", ["c"])]
+        let extras: [String: Any] = ["metadata": ["source": "plan", "n": [1, 2.5, ["deep": NSNull(), "ok": true]]], "nothing": NSNull(), "flag": false, "on": true,
+                                     "nested": [[1, 2], [], [["x": "y"]]], "count": 3, "ratio": 0.25, "text": "é \"q\" \\ /",
+                                     "answers": ["Which?": "the model's own", "Invented?": "x"]]
+        var input = extras; input["questions"] = qsx
+        let r = qrun("extras", input: perm(["tool_name": "AskUserQuestion", "tool_input": input]), body: { form($0, ["b", "typed, with comma"]) })
+        let ui = (((parseJSON(r?.out ?? "")?["hookSpecificOutput"] as? [String: Any])?["decision"]) as? [String: Any])?["updatedInput"] as? [String: Any]
+        var want = input; want["answers"] = ["Which?": "b", "And?": "typed, with comma"]
+        check(r?.end == "answered" && ui != nil && same(ui, roundtrip(want)), "extra fields kept unchanged, answers only the person's (no 'Invented?', no model text): \(r?.out ?? "")")
+        check(!(r?.out ?? "").contains("the model's own") && !(r?.out ?? "").contains("Invented"), "the model's own answers are gone")
+    }
     // the helper's own tool input is still whole in the request file (the secret stays out of the output unless the question holds it)
     // ---- what is ignored: nothing printed, the mark says ignored
     let zerosD = String(repeating: "0", count: 64)
@@ -1433,13 +1456,25 @@ do {
         let a = newAsk(), c = fakeClaude()
         let h = askHelper(a, input: questionInput(q1), claude: c.pid)
         if let id = a.waitRequest() {
-            write(a.ans + "/" + id, form(digestOf(a, id), ["SQLite"]))
+            // the answer is read, the request's copy `ans/.p-<id>` written and the build started: only then the TERM, so it
+            // lands in the build (the helper's signals are live until it is done), never before or after it
+            let build = "MIDBUILD-\(UUID().uuidString)"
+            write(a.ans + "/" + id, form(digestOf(a, id), [build]))
+            let t = now() + 5
+            while !exists(a.ans + "/.p-" + id), h.running, now() < t { pause(0.001) }
+            check(exists(a.ans + "/.p-" + id), "the copy of the request for the build appeared")
             h.signal(SIGTERM)
             let r = h.finish(10, tick: a.beat)
-            // either the TERM came before the answer was read (gone) or after it was delivered (answered): never both, never a stray file
-            let end = text(a.end + "/" + id)
-            check(r?.status == 0 && ((end == "gone\n" && r?.out == "") || (end == "answered\n" && r?.out.hasPrefix("{\"hookSpecificOutput\"") == true))
-                  && names(a.ans).isEmpty && a.requests().isEmpty, "SIGTERM around an answer: the mark and the output agree, nothing left: \(end)")
+            check(r?.status == 0 && r?.out == "" && text(a.end + "/" + id) == "gone\n" && names(a.ans).isEmpty && a.requests().isEmpty,
+                  "SIGTERM in the middle of the build: gone, nothing printed, request, answer and copies gone: \(r?.out ?? "running") \(text(a.end + "/" + id))")
+            // and no osascript of this build left (told apart by its base64 argument, which is the only place the word is)
+            var left = true
+            let until = now() + 3
+            while left, now() < until {
+                left = !(Proc("/usr/bin/pgrep", ["-f", b64(build)]).finish(3)?.out ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                if left { pause(0.05) }
+            }
+            check(!left, "SIGTERM in the middle of the build: no osascript left")
         } else { check(false, "question term mid-build: no request"); h.signal(SIGKILL) }
         c.signal(SIGKILL)
     }
@@ -1455,6 +1490,114 @@ do {
         c.signal(SIGKILL)
     }
 
+    // ---- the opt-in: the helper asks a question only of an app whose `questions` stamp passes; otherwise it is as before
+    do {
+        func notAsked(_ what: String, _ a: Ask, setup: () -> Void = {}) {
+            setup()
+            let c = fakeClaude(), t = now()
+            let r = askHelper(a, input: questionInput(q1), claude: c.pid).finish(5)
+            check(r?.status == 0 && r?.out == "" && a.requests().isEmpty && names(a.end).isEmpty && names(a.ans).isEmpty && now() - t < 3,
+                  "\(what): a question is not asked: no output, no request, no mark, no wait")
+            c.signal(SIGKILL)
+        }
+        notAsked("an old-style app (no questions stamp)", newAsk(questions: false))
+        do {
+            let stale = newAsk(); try? fm.removeItem(atPath: stale.qs); write(stale.qs, "\(getpid())\n"); setAge(stale.qs, secondsAgo: 60)
+            notAsked("a questions stamp a minute old (aged)", stale)
+        }
+        for (what, body) in [("another pid than the heartbeat's", "1\n"), ("a pid that is gone", "999999\n"), ("not a pid", "yes\n"), ("too large", String(repeating: "1", count: 40))] {
+            var a = newAsk(questions: false); a.questions = false
+            try? fm.removeItem(atPath: a.qs); write(a.qs, body)
+            notAsked("a questions stamp with \(what)", a)
+        }
+        do {
+            var a = newAsk(questions: false); a.questions = false
+            try? fm.removeItem(atPath: a.qs); write(home + "/q-target", "\(getpid())\n"); try? fm.createSymbolicLink(atPath: a.qs, withDestinationPath: home + "/q-target")
+            notAsked("a questions stamp that is a link", a)
+        }
+        // a permission is asked with or without the stamp, as before
+        do {
+            let a = newAsk(questions: false), c = fakeClaude()
+            let h = askHelper(a, input: perm(), claude: c.pid)
+            if let id = a.waitRequest() { reply(a, id, "deny"); check(h.finish(5, tick: a.beat)?.out == denyJSON, "a permission is asked of an app with no questions stamp") }
+            else { check(false, "permission without stamp: no request"); h.signal(SIGKILL) }
+            c.signal(SIGKILL)
+        }
+        // the stamp going away (or stale) while a question waits: gone, nothing printed, the dialog stays
+        let changes: [(String, (Ask) -> Void)] = [("taken away", { a in _ = try? fm.removeItem(atPath: a.qs) }), ("stale", { a in setAge(a.qs, secondsAgo: 60) })]
+        for (what, change) in changes {
+            var a = newAsk(); let c = fakeClaude()
+            let h = askHelper(a, input: questionInput(q1), claude: c.pid)
+            if let id = a.waitRequest() {
+                a.questions = false   // the app stops renewing it, still beats
+                change(a)
+                let r = h.finish(8, tick: a.beat)
+                check(r?.out == "" && text(a.end + "/" + id) == "gone\n" && a.requests().isEmpty && names(a.ans).isEmpty, "the questions stamp \(what) while a question waits: gone, nothing printed")
+            } else { check(false, "stamp \(what): no request"); h.signal(SIGKILL) }
+            c.signal(SIGKILL)
+        }
+        // ...and one that goes in the moment an answer is waiting is looked at once more before it is printed
+        do {
+            var a = newAsk(); let c = fakeClaude()
+            let h = askHelper(a, input: questionInput(q1), claude: c.pid)
+            if let id = a.waitRequest() {
+                a.questions = false
+                try? fm.removeItem(atPath: a.qs)
+                write(a.ans + "/" + id, form(digestOf(a, id), ["SQLite"]))
+                let r = h.finish(8, tick: a.beat)
+                check(r?.out == "" && text(a.end + "/" + id) == "gone\n", "an answer with the stamp gone: not delivered")
+            } else { check(false, "stamp at answer: no request"); h.signal(SIGKILL) }
+            c.signal(SIGKILL)
+        }
+        // the listener writes and takes away the stamp
+        do {
+            let dir = home + "/listener-stamp"
+            try? fm.removeItem(atPath: dir)
+            let q = DispatchQueue(label: "check-stamp-beat")
+            let want = Waiting.Ask.Listener(folder: dir, includesQuestions: true)
+            check(want.start(every: 0.05, beatQueue: q, onChange: { _ in }), "a listener that includes questions started")
+            check(text(dir + "/questions") == "\(getpid())\n" && mode(dir + "/questions") == 0o600 && text(dir + "/heartbeat") == text(dir + "/questions"), "its stamp: this pid, the heartbeat's, owner only")
+            setAge(dir + "/questions", secondsAgo: 3600); setAge(dir + "/heartbeat", secondsAgo: 3600)
+            pause(Waiting.Ask.Listener.beat + 1)
+            func age(_ p: String) -> Double { ((try? fm.attributesOfItem(atPath: p))?[.modificationDate] as? Date).map { now() - $0.timeIntervalSince1970 } ?? .infinity }
+            check(age(dir + "/questions") < 5 && age(dir + "/heartbeat") < 5, "the stamp is renewed with the heartbeat")
+            want.stop()
+            check(!exists(dir + "/questions") && !exists(dir + "/heartbeat"), "stop takes the stamp and the heartbeat away")
+            // one left by another process isn't this one's to take away
+            write(dir + "/questions", "1\n"); want.stop()
+            check(text(dir + "/questions") == "1\n", "stop leaves a stamp that isn't this process's")
+            // a listener that doesn't include questions removes a stamp when it starts
+            let plain = Waiting.Ask.Listener(folder: dir)
+            check(plain.start(every: 0.05, beatQueue: q, onChange: { _ in }) && !exists(dir + "/questions"), "a listener that doesn't include questions takes any stamp away when it starts")
+            pause(Waiting.Ask.Listener.beat + 1)
+            check(!exists(dir + "/questions"), "…and never writes one")
+            plain.stop()
+        }
+        // a real app, end to end: the helper asks a question of it only because it opted in
+        do {
+            let dir = home + "/listener-e2e"
+            try? fm.removeItem(atPath: dir)
+            let q = DispatchQueue(label: "check-e2e-beat")
+            for opt in [false, true] {
+                let l = Waiting.Ask.Listener(folder: dir, includesQuestions: opt)
+                _ = l.start(every: 0.05, beatQueue: q, onChange: { _ in })
+                let c = fakeClaude()
+                let h = Proc(helper, [dir, home + "/cf-none", "20"], input: questionInput(q1), env: ["CLAUDE_PID": String(c.pid), "CLAUDE_CODE_ENTRYPOINT": "cli"])
+                if opt {
+                    var id: String?
+                    let end = now() + 6; while now() < end, id == nil { id = names(dir + "/req").first { !$0.hasPrefix(".") }; pause(0.02) }
+                    check(id != nil, "an app that includes questions: the question is asked")
+                    h.signal(SIGKILL)
+                } else {
+                    let r = h.finish(5)
+                    check(r?.status == 0 && r?.out == "" && names(dir + "/req").isEmpty, "an app that doesn't include questions: the question is not asked")
+                }
+                c.signal(SIGKILL); l.stop()
+                for d in ["req", "end", "ans"] { for n in names(dir + "/" + d) { try? fm.removeItem(atPath: dir + "/" + d + "/" + n) } }
+            }
+        }
+    }
+
     // ---- the Swift API: the answer form, the questions, the choices
     do {
         let d = String(repeating: "ab", count: 32)
@@ -1467,6 +1610,38 @@ do {
             check(Waiting.Ask.answerForm(digest: d, answers: ["ok", a]) == nil && !Waiting.Ask.validAnswer(a), "answerForm refuses \(what)")
         }
         check(Waiting.Ask.validAnswer("Postgres, SQLite") && Waiting.Ask.validAnswer("日本語 😀 \"q\" \\"), "validAnswer takes labels, quotes, unicode")
+        check(Waiting.Ask.validAnswer("👨\u{200D}👩\u{200D}👧 family") && Waiting.Ask.validAnswer("a\u{200B}b"), "validAnswer takes a zero-width joiner or space inside text")
+        for (what, a) in [("only a zero-width space", "\u{200B}"), ("only format characters and spaces", " \u{200B}\u{200D}\u{202E} "), ("a leading BOM", "\u{FEFF}Postgres"),
+                          ("a BOM inside", "Post\u{FEFF}gres"), ("only a BOM", "\u{FEFF}"), ("only a no-break space", "\u{00A0}")] {
+            check(!Waiting.Ask.validAnswer(a) && Waiting.Ask.answerForm(digest: d, answers: [a]) == nil, "validAnswer refuses \(what)")
+        }
+        // the helper agrees with those (nothing printed, ignored), and a joiner inside text goes through
+        ignored("a leading BOM, by the helper", qrun("bom", input: questionInput(q1), body: { form($0, ["\u{FEFF}Postgres"]) }))
+        ignored("only a zero-width space, by the helper", qrun("zwsp", input: questionInput(q1), body: { form($0, ["\u{200B}"]) }))
+        ignored("only format characters and spaces, by the helper", qrun("fmt", input: questionInput(q1), body: { form($0, [" \u{200B}\u{200D} "]) }))
+        ignored("a BOM inside, by the helper", qrun("bom inside", input: questionInput(q1), body: { form($0, ["Post\u{FEFF}gres"]) }))
+        okAnswer("a joiner inside text, by the helper", qrun("zwj", input: questionInput(q1), body: { form($0, ["👨\u{200D}👩 x"]) }), qs: q1, answers: ["Which database should the API use?": "👨\u{200D}👩 x"])
+        // the display of a question and its options: control, bidi and invisible characters shown as codes
+        do {
+            let evil = Q(text: "Delete \u{202E}txt.exe?", header: "He\u{200B}ad", options: [.init(label: "Yes\u{202E}", description: "line one\nline two"), .init(label: "No")])
+            check(evil.displayText.summary == "Delete ⟦U+202E⟧txt.exe?" && evil.displayText.escaped && evil.displayText.needsFullView, "displayText: a bidi override shown as its code")
+            check(evil.displayHeader.summary == "He⟦U+200B⟧ad" && evil.displayHeader.escaped, "displayHeader: a zero-width space shown as its code")
+            check(evil.options[0].displayLabel.summary == "Yes⟦U+202E⟧" && evil.options[0].displayLabel.needsFullView && !evil.options[1].displayLabel.needsFullView, "displayLabel: escaped; a plain label needs nothing")
+            check(evil.options[0].displayDescription.moreLines == 1 && evil.options[0].displayDescription.summary == "line one ⏎ 1 more line", "displayDescription: a line break counted, not hidden")
+            check(evil.options[0].label == "Yes\u{202E}" && evil.answer(choosing: ["Yes\u{202E}"]) == "Yes\u{202E}", "the answer is still the label as it came")
+            let plainQ = Q(text: "Which?", options: [.init(label: "A")])
+            check(!plainQ.displayText.needsFullView && plainQ.displayText.summary == "Which?" && plainQ.displayHeader.summary == "", "a plain question needs no full view")
+        }
+        // repeated option labels: not an answerable question
+        do {
+            func parseL(_ labels: [String]) -> [Waiting.Ask.Request.Question]? {
+                let body = "a1\tq1\t1000\t4001\t5001\tttys001\t120\n" + payloadJSON(["hook_event_name": "PermissionRequest", "session_id": "s", "tool_name": "AskUserQuestion", "tool_input": ["questions": [qd("L?", labels)]]])
+                return Waiting.Ask.Request.parse(Data(body.utf8))?.questions
+            }
+            check(parseL(["a", "b"]) != nil && parseL(["a", "b", "a"]) == nil && parseL(["x", "x"]) == nil, "questions: a repeated option label makes it nil")
+            let dup = Q(text: "L?", options: [.init(label: "a"), .init(label: "a")], multiSelect: true)
+            check(dup.answer(choosing: ["a"]) == nil, "answer(choosing:) refuses options with a repeated label (built by hand)")
+        }
         for (what, dg) in [("a short digest", String(d.dropLast())), ("capitals", d.uppercased()), ("not hex", String(repeating: "g", count: 64)), ("empty", "")] {
             check(Waiting.Ask.answerForm(digest: dg, answers: ["a"]) == nil, "answerForm refuses \(what)")
         }
@@ -1536,7 +1711,8 @@ do {
         } else { check(false, "listener permission: no request"); h2.signal(SIGKILL) }
         c2.signal(SIGKILL)
 
-        // the default listener: a question that ends without a word of its own is swept; its end mark is taken silently
+        // the default listener (reached here with a stamp the real default listener never writes): a question it doesn't list
+        // ends by the helper's own mark, and that end mark is taken without a word
         let a3 = newAsk(), c3 = fakeClaude()
         let l3 = Waiting.Ask.Listener(folder: a3.dir)
         let h3 = askHelper(a3, input: questionInput(qs), claude: c3.pid)
@@ -1548,6 +1724,20 @@ do {
             check(u3.ended.isEmpty && u3.requests.isEmpty && names(a3.end).isEmpty && !exists(a3.req + "/" + id3), "a default listener: the end of an unlisted question is taken without a word")
         } else { check(false, "listener hidden: no request"); h3.signal(SIGKILL) }
         c3.signal(SIGKILL)
+
+        // a helper killed in the middle of an unlisted question (no end mark, its file left): the default listener sweeps it
+        // once the helper's pid is gone, without a word
+        let a4 = newAsk(), c4 = fakeClaude()
+        let l4 = Waiting.Ask.Listener(folder: a4.dir)
+        let h4 = askHelper(a4, input: questionInput(qs), claude: c4.pid)
+        if let id4 = a4.waitRequest() {
+            check(l4.poll().requests.isEmpty && exists(a4.req + "/" + id4), "(a killed helper) the question is unlisted and its file is there")
+            h4.signal(SIGKILL); _ = h4.finish(5)
+            let u4 = l4.poll()
+            check(u4.ended.isEmpty && u4.requests.isEmpty && !exists(a4.req + "/" + id4) && names(a4.end).isEmpty, "a helper killed mid-question: the unlisted request is swept, nothing told")
+            check(l4.poll() == Waiting.Ask.Update(requests: [], ended: []), "…and it stays swept")
+        } else { check(false, "listener sweep: no request"); h4.signal(SIGKILL) }
+        c4.signal(SIGKILL)
     }
 }
 
