@@ -3,7 +3,7 @@
 All notable changes to cl_kit are listed here, newest first. Calendar versions, `YY.M.R`, tagged `vYY.M.R` (see README ▸
 Versions and release).
 
-## Unreleased
+## 26.12.1
 
 - **`Waiting.Ask`: a cap of 0 means no deadline** (Auth/WaitingAsk.swift, WaitingAskChannel.swift, the ask suite). An app
   that wants its Allow and Deny buttons answerable exactly as long as Claude Code's own dialog is open (a live try timed out
