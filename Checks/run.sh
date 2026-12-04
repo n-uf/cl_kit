@@ -18,8 +18,9 @@
 #   ask           answering a permission prompt from an app (Auth/WaitingAsk*.swift), compiled against ClaudeAuth: the one
 #                 PermissionRequest entry (once per folder, replaced never doubled, its timeout set, the shared Waiting
 #                 entries neither adding nor removing it), the helper run with zsh and a stand-in claude (nobody listening:
-#                 nothing at once; allow, deny, garbage; early exits on a stale heartbeat, claude gone, the person answering
-#                 in the terminal, the cap; cleanup on SIGTERM), and the app's listener. Silent and headless
+#                 nothing at once; allow, deny, garbage; a question (AskUserQuestion) answered with the answer form; early exits
+#                 on a stale heartbeat, claude gone, the person answering in the terminal, the cap; cleanup on SIGTERM), and
+#                 the app's listener (questions only on opt-in). Silent and headless
 #   claudesignin  ClaudeSignIn (Auth/ClaudeSignIn.swift) against a stand-in Terminal and a stand-in `claude auth login`
 #                 (Checks/claudesignin/bin), Terminal's preferences in memory. Lints first: no Keychain, no real Terminal
 #                 preferences
