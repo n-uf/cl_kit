@@ -101,11 +101,14 @@ extension Waiting {
             return ([answerWord + " " + digest] + answers.map { Data($0.utf8).base64EncodedString() }).joined(separator: "\n") + "\n"
         }
 
-        /// One answer the helper would take: not empty or only white space, at most `maxAnswerBytes` bytes, no control
-        /// character (the C0 and C1 ones and DEL).
+        /// One answer the helper would take: at most `maxAnswerBytes` bytes; not empty, and not only white space and format
+        /// characters (zero-width and bidi marks: they show nothing); no control character (the C0 and C1 ones and DEL) and
+        /// no U+FEFF (a byte order mark, which a text decoder drops without a word).
         public static func validAnswer(_ a: String) -> Bool {
-            a.utf8.count <= maxAnswerBytes && !a.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && !a.unicodeScalars.contains { $0.properties.generalCategory == .control }
+            let s = a.unicodeScalars
+            return a.utf8.count <= maxAnswerBytes
+                && !s.contains { $0.properties.generalCategory == .control || $0.value == 0xFEFF }
+                && s.contains { !$0.properties.isWhitespace && $0.properties.generalCategory != .format }
         }
 
         /// Claude Code's `timeout` for an entry with this cap: always set, never the 600 s default.
@@ -168,12 +171,17 @@ extension Waiting {
             dir_ok() { local -A d; zstat -L -H d -- $1 && (( (d[mode] & 8#170000) == 8#040000 && d[uid] == EUID && (d[mode] & 8#077) == 0 )) }
             file_ok() { zstat -L -H s -- $1 && (( (s[mode] & 8#170000) == 8#100000 && s[uid] == EUID && s[size] <= $2 )) }
             # somebody listening: a heartbeat of this user's, fresh, naming a live process
-            beating() {
+            stamp() {
               local pid
-              file_ok $ask/heartbeat 16 || return 1
+              file_ok $1 16 || return 1
               (( EPOCHSECONDS - s[mtime] <= \#(fresh) && s[mtime] - EPOCHSECONDS <= \#(fresh) )) || return 1
-              pid=$(<$ask/heartbeat); [[ $pid == <1-> ]] && kill -0 $pid
+              pid=$(<$1); [[ $pid == <1-> ]] && kill -0 $pid
             }
+            beating() { stamp $ask/heartbeat }
+            # the app takes questions: its `questions` file is a stamp like the heartbeat (fresh, a live pid) and names the
+            # heartbeat's own pid. An app that doesn't opt in (or that stopped, or quit, or hung) has none that passes, and a
+            # question is then left to Claude Code's dialog, as before this form existed.
+            asking() { stamp $ask/questions && [[ $(<$ask/questions) == $(<$ask/heartbeat) ]] }
             dir_ok $ask && dir_ok $ask/req && dir_ok $ask/ans && dir_ok $ask/end && beating || bail
             # the terminal CLI only (the entrypoint Claude Code names; another one named: nothing, at once)
             ep=${CLAUDE_CODE_ENTRYPOINT-}
@@ -184,6 +192,8 @@ extension Waiting {
             [[ $(field hook_event_name) == PermissionRequest ]] || exit 0
             tool=$(field tool_name)
             [[ -n $tool && ${#tool} -le 200 && $tool != *[[:cntrl:]]* && $tool != ExitPlanMode ]] || exit 0
+            # a question only for an app that said it takes them: nothing at once otherwise
+            [[ $tool == AskUserQuestion ]] && { asking || exit 0 }
             # the transcript's size now: what is written past it is the session going on
             tp=$(field transcript_path); tsize=0
             if [[ $tp == /* && $tp != *$'\n'* ]] && file_ok $tp 1099511627776; then tsize=$s[size]; else tp=; fi
@@ -324,13 +334,14 @@ extension Waiting {
                   seen.push(q.question);
                   var nd = $.NSData.alloc.initWithBase64EncodedStringOptions(argv[i], 0);
                   if (nd.isNil() || nd.length > \#(maxAnswerBytes)) return "";
+                  if (argv[i].indexOf("77u/") === 0) return "";   // a leading BOM, which NSString would drop without a word
                   var a = ObjC.unwrap($.NSString.alloc.initWithDataEncoding(nd, 4));
-                  if (typeof a !== "string" || a.trim().length === 0 || /[\u0000-\u001f\u007f-\u009f]/.test(a)) return "";
+                  if (typeof a !== "string" || /^[\s\p{Cf}]*$/u.test(a) || a.indexOf(String.fromCharCode(65279)) >= 0 || /[\u0000-\u001f\u007f-\u009f]/.test(a)) return "";
                   Object.defineProperty(answers, q.question, {value: a, enumerable: true, writable: true, configurable: true});
                 }
                 Object.defineProperty(input, "answers", {value: answers, enumerable: true, writable: true, configurable: true});
                 var o = {hookSpecificOutput: {hookEventName: "PermissionRequest", decision: {behavior: "allow", updatedInput: input}}};
-                return JSON.stringify(o).replace(/[\u007f-￿]/g, function (c) { return "\\u" + ("0000" + c.charCodeAt(0).toString(16)).slice(-4); });
+                return JSON.stringify(o).replace(new RegExp("[\\x7f-" + String.fromCharCode(65535) + "]", "g"), function (c) { return "\\u" + ("0000" + c.charCodeAt(0).toString(16)).slice(-4); });
               } catch (e) { return ""; }
             }'
             # the answer for a question, in `out` (empty: nothing to print); 0 when there is one
@@ -344,10 +355,16 @@ extension Waiting {
               [[ $lines[1] == "answer $digest" ]] || return 1
               shift lines
               for l in "${lines[@]}"; do [[ $l =~ '^[A-Za-z0-9+/=]+$' ]] || return 1; done
+              # the build waits at most `buildLimit` s, and never past the time left before Claude Code's own timeout for the
+              # entry (the helper's deadline plus the margin), less a second to print in
+              typeset -F left=$(( (deadline + \#(margin) * 1000 - EPOCHREALTIME * 1000) / 1000 - 1 ))
+              (( left >= 1 )) || return 1
+              (( left > \#(buildLimit) )) && left=\#(buildLimit)
               print -rn -- $payload >| $jsin || return 1
               /usr/bin/osascript -l JavaScript -e "$js" -- "${lines[@]}" <$jsin >| $jsout 2>/dev/null &
               jp=$!
-              ( zselect -t \#(buildLimit * 100); kill -9 $jp ) &
+              # the watchdog kills it only if that pid is still the osascript this started
+              ( zselect -t $(( int(left * 100) )); [[ $(/bin/ps -o args= -p $jp) == '/usr/bin/osascript '* ]] && kill -9 $jp ) &
               wp=$!
               wait $jp; rc=$?
               kill -9 $wp; wait $wp
@@ -363,6 +380,8 @@ extension Waiting {
               # the session is gone, or the app: nothing to answer
               kill -0 $claude || { end=gone; break }
               beating || { end=gone; break }
+              # a question the app stopped taking (it stopped opting in, quit or hung) is left to Claude Code's dialog
+              [[ $tool == AskUserQuestion ]] && ! asking && { end=gone; break }
               moved && { end=elsewhere; break }
               if [[ -e $ans || -L $ans ]]; then
                 a=
@@ -376,7 +395,7 @@ extension Waiting {
                 else
                   # from here the end and the output agree: no signal changes one without the other
                   trap '' TERM HUP INT
-                  file_ok $ans \#(maxAnswerFile) && a=$(<$ans)
+                  file_ok $ans 80 && a=$(<$ans)
                   case $a in
                     "allow $digest") end=answered; out='{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}' ;;
                     "deny $digest") end=answered; out='{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"\#(denyMessage)"}}}' ;;
@@ -387,6 +406,7 @@ extension Waiting {
                 if [[ -n $out ]]; then
                   if ! kill -0 $claude; then end=gone out=
                   elif ! beating; then end=gone out=
+                  elif [[ $tool == AskUserQuestion ]] && ! asking; then end=gone out=
                   elif moved; then end=elsewhere out=
                   fi
                 fi

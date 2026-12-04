@@ -22,7 +22,11 @@
 //
 // A question (AskUserQuestion) is listed only for a listener that asks for it (`Listener(includesQuestions: true)`): by
 // default `poll()` and `Update` hold permission requests only, as before the helper asked questions, so a caller that
-// doesn't show them never sees one. `Request.parse` is a parser of one file and reads a question like any request.
+// doesn't show them never sees one, and the helper never asks one of it: the opt-in is a stamp file, `questions` (the
+// heartbeat's pid, renewed with it), that only a started listener that includes questions writes, and the helper's old early
+// exit for AskUserQuestion stays unless that stamp is fresh and names the heartbeat's own pid. `stop()` takes it away, a
+// started listener that doesn't include questions takes it away, and one left behind (a crash, a hang) is dead within
+// `Waiting.Ask.fresh` seconds. `Request.parse` is a parser of one file and reads a question like any request.
 
 import Foundation
 import CryptoKit
@@ -119,6 +123,12 @@ extension Waiting.Ask {
                 public var label: String
                 public var description: String
                 public init(label: String, description: String = "") { self.label = label; self.description = description }
+
+                /// What to draw for the label and the description: the text made safe (`Display`: control, bidi, invisible
+                /// and format characters shown as `⟦U+XXXX⟧`, a line break counted not hidden). An app shows these, never
+                /// `label` or `description` as they came; the answer itself is still the label as it came.
+                public var displayLabel: Display { Display.make(label) }
+                public var displayDescription: Display { Display.make(description) }
             }
             /// The question's text: the key of its answer.
             public var text: String
@@ -132,12 +142,18 @@ extension Waiting.Ask {
                 self.text = text; self.header = header; self.options = options; self.multiSelect = multiSelect
             }
 
+            /// The question's text and its header as an app draws them: made safe by `Display`, so a bidi or invisible
+            /// character in what the model wrote can't change what the person reads. `text` and `header` as they came are
+            /// never drawn.
+            public var displayText: Display { Display.make(text) }
+            public var displayHeader: Display { Display.make(header) }
+
             /// The answer for these chosen options (by label): the label, or the labels joined with ", " in the order of
-            /// the options shown. nil when none is chosen, a label isn't one of the options, a label repeats, or a
-            /// question that isn't `multiSelect` gets more than one.
+            /// the options shown. nil when none is chosen, a label isn't one of the options, a label repeats (in the
+            /// choice or among the options), or a question that isn't `multiSelect` gets more than one.
             public func answer(choosing labels: [String]) -> String? {
                 let known = options.map(\.label)
-                guard !labels.isEmpty, Set(labels).count == labels.count, labels.allSatisfy(known.contains),
+                guard !labels.isEmpty, Set(labels).count == labels.count, Set(known).count == known.count, labels.allSatisfy(known.contains),
                       multiSelect || labels.count == 1 else { return nil }
                 let joined = known.filter(labels.contains).joined(separator: ", ")
                 return Waiting.Ask.validAnswer(joined) ? joined : nil
@@ -149,7 +165,7 @@ extension Waiting.Ask {
 
         /// The questions of an AskUserQuestion, in the order the answer lines follow. nil: not a question, or one that
         /// can't be answered (no questions or more than `Waiting.Ask.maxQuestions`, a question with no text or a text another
-        /// question has, an option with no label).
+        /// question has, an option with no label or a label another option of it has).
         public var questions: [Question]? {
             guard isQuestion, let raw = toolInputObject?["questions"] as? [[String: Any]],
                   (1...Waiting.Ask.maxQuestions).contains(raw.count) else { return nil }
@@ -158,7 +174,7 @@ extension Waiting.Ask {
                 guard let text = q["question"] as? String, !text.isEmpty, !out.contains(where: { $0.text == text }) else { return nil }
                 var options: [Question.Option] = []
                 for o in (q["options"] as? [[String: Any]]) ?? [] {
-                    guard let label = o["label"] as? String, !label.isEmpty else { return nil }
+                    guard let label = o["label"] as? String, !label.isEmpty, !options.contains(where: { $0.label == label }) else { return nil }
                     options.append(.init(label: label, description: o["description"] as? String ?? ""))
                 }
                 out.append(Question(text: text, header: q["header"] as? String ?? "", options: options,
@@ -242,8 +258,8 @@ extension Waiting.Ask {
 
         /// `includesQuestions`: list a question (AskUserQuestion) as a request, to be answered with `answer(id:answers:)`.
         /// Leave it off (the default) to see permission requests only, exactly what a listener saw before questions were
-        /// asked; the helper asks a question whenever an app listens, and a listener that doesn't list it leaves it to
-        /// Claude Code's own dialog.
+        /// asked. It is also what the helper goes by: `start` writes the `questions` stamp only for a listener that includes
+        /// them (see `questionsStamp`), and without it the helper leaves a question to Claude Code's own dialog, as before.
         public init(folder: String, includesQuestions: Bool = false, alive: @escaping (Int32) -> Bool = Waiting.isAlive,
                     now: @escaping () -> Date = Date.init) {
             self.folder = folder; self.includesQuestions = includesQuestions; self.alive = alive; self.now = now
@@ -252,6 +268,11 @@ extension Waiting.Ask {
         deinit { stop() }
 
         var heartbeat: String { folder + "/heartbeat" }
+        /// The stamp that says "this app takes questions" (`includesQuestions`): the heartbeat's pid, renewed with it. The
+        /// helper asks a question only while it is fresh and names the heartbeat's own pid; a listener that doesn't include
+        /// questions takes it away when it starts, and every listener when it stops, so a stale stamp (a crash, a hang)
+        /// is dead within `Waiting.Ask.fresh` seconds and a question is never asked of an app that won't show it.
+        var questionsStamp: String { folder + "/questions" }
         var requestsDir: String { folder + "/req" }
         var answersDir: String { folder + "/ans" }
         var endsDir: String { folder + "/end" }
@@ -278,6 +299,8 @@ extension Waiting.Ask {
                           onChange: @escaping (Update) -> Void) -> Bool {
             stop()
             guard prepare() else { return false }
+            // a listener that doesn't take questions leaves no "takes questions" stamp behind, whoever wrote it
+            if !includesQuestions { unlink(questionsStamp) }
             lock.lock(); stopped = false; lock.unlock()
             guard beat(force: true) else { lock.lock(); stopped = true; lock.unlock(); return false }
             let t = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "ClaudeAuth.Waiting.Ask.Listener"))
@@ -304,8 +327,10 @@ extension Waiting.Ask {
             lock.lock(); defer { lock.unlock() }
             stopped = true
             timer?.cancel(); timer = nil
-            if let d = Waiting.Ask.read(heartbeat, max: 16), String(decoding: d, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == String(getpid()) {
-                unlink(heartbeat)
+            for p in [heartbeat, questionsStamp] {
+                if let d = Waiting.Ask.read(p, max: 16), String(decoding: d, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == String(getpid()) {
+                    unlink(p)
+                }
             }
         }
 
@@ -333,20 +358,30 @@ extension Waiting.Ask {
         /// Renews the heartbeat: its time touched, or the file written new (its pid, owner only, through a temp file and a
         /// rename) when it isn't there, isn't this user's plain file, or `force`. Nothing once `stop()` has run; the lock is
         /// held throughout, so `stop()` unlinks either before it or after it, never between.
+        /// A listener that includes questions renews its `questions` stamp the same way, in the same beat; when that can't
+        /// be written the beat still counts (permissions go on) and the helper asks no question.
         func beat(force: Bool) -> Bool {
             lock.lock(); defer { lock.unlock() }
             guard !stopped else { return false }
             lastBeat = now()
+            guard renew(heartbeat, force: force) else { return false }
+            if includesQuestions { _ = renew(questionsStamp, force: force) }
+            return true
+        }
+
+        /// One stamp (a file holding this pid, owner only) renewed: its time touched, or written new through a temp file and
+        /// a rename when it isn't there, isn't this user's plain file, or `force`. The lock is held by the caller.
+        private func renew(_ path: String, force: Bool) -> Bool {
             var st = stat()
-            if !force, lstat(heartbeat, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_uid == geteuid(), utimes(heartbeat, nil) == 0 { return true }
-            let tmp = folder + "/.heartbeat.\(getpid())"
+            if !force, lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_uid == geteuid(), utimes(path, nil) == 0 { return true }
+            let tmp = folder + "/." + (path as NSString).lastPathComponent + ".\(getpid())"
             unlink(tmp)
             let fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
             guard fd >= 0 else { return false }
             let body = Array("\(getpid())\n".utf8)
             let ok = fchmod(fd, 0o600) == 0 && Darwin.write(fd, body, body.count) == body.count
             close(fd)
-            guard ok, rename(tmp, heartbeat) == 0 else { unlink(tmp); return false }
+            guard ok, rename(tmp, path) == 0 else { unlink(tmp); return false }
             return true
         }
 
