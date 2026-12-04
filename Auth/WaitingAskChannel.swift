@@ -8,16 +8,21 @@
 //               "Listening" is that file fresh (`Ask.fresh`, 10 s) and its pid alive: a quit app takes it away; a crashed
 //               or hung one stops renewing it, and the helper stops asking within seconds, so a button never waits for nobody.
 //   req/<id>    one request, written whole by the helper (header line, then the hook's JSON), removed when it ends.
-//   ans/<id>    the answer, `allow <digest>` or `deny <digest>`, put there by `answer(id:_:)`, the first one only. The digest
-//               is the SHA-256 (hex) of `req/<id>` as this listener read it: the helper keeps the one of the file it
-//               published and prints a decision only for a match, so an answer is for what the app showed.
+//   ans/<id>    the answer, `allow <digest>` or `deny <digest>` for a permission (`answer(id:_:)`), or `answer <digest>` and one
+//               base64 line per question for a question (`answer(id:answers:)`), put there by the listener, the first one
+//               only. The digest is the SHA-256 (hex) of `req/<id>` as this listener read it: the helper keeps the one of
+//               the file it published and prints a decision only for a match, so an answer is for what the app showed.
 //   end/<id>    a word the helper leaves when a request ends (`End`): read once by `poll()` and taken away.
 // The helper never reads a file here it didn't verify: a plain file, this user's, no link, a small one.
 //
-// What an answer does: `allow` or `deny` printed by the helper as Claude Code's decision. A request that ended any other
-// way (the person answered in the terminal, the session went, the helper's cap ran out) is reported as `End`, and its
-// answer, if one comes late, is never delivered. Never logged or posted from here; a request's tool input is in memory
-// and in `req/<id>` only while it is pending.
+// What an answer does: `allow` or `deny` printed by the helper as Claude Code's decision, or, for a question, `allow` with
+// the questions' answers. A request that ended any other way (the person answered in the terminal, the session went, the
+// helper's cap ran out) is reported as `End`, and its answer, if one comes late, is never delivered. Never logged or posted
+// from here; a request's tool input is in memory and in `req/<id>` only while it is pending.
+//
+// A question (AskUserQuestion) is listed only for a listener that asks for it (`Listener(includesQuestions: true)`): by
+// default `poll()` and `Update` hold permission requests only, as before the helper asked questions, so a caller that
+// doesn't show them never sees one. `Request.parse` is a parser of one file and reads a question like any request.
 
 import Foundation
 import CryptoKit
@@ -101,6 +106,67 @@ extension Waiting.Ask {
             (try? JSONSerialization.jsonObject(with: Data(toolInput.utf8))) as? [String: Any]
         }
 
+        /// The tool that asks a question (`tool`).
+        public static let questionTool = "AskUserQuestion"
+
+        /// A question put to the person (the AskUserQuestion tool), not a permission: it is answered with
+        /// `Listener.answer(id:answers:)`, never with allow or deny.
+        public var isQuestion: Bool { tool == Self.questionTool }
+
+        /// One question of an AskUserQuestion, as the session shows it.
+        public struct Question: Equatable {
+            public struct Option: Equatable {
+                public var label: String
+                public var description: String
+                public init(label: String, description: String = "") { self.label = label; self.description = description }
+            }
+            /// The question's text: the key of its answer.
+            public var text: String
+            /// The short tag the session shows over it (may be empty).
+            public var header: String
+            public var options: [Option]
+            /// Several options may be chosen.
+            public var multiSelect: Bool
+
+            public init(text: String, header: String = "", options: [Option], multiSelect: Bool = false) {
+                self.text = text; self.header = header; self.options = options; self.multiSelect = multiSelect
+            }
+
+            /// The answer for these chosen options (by label): the label, or the labels joined with ", " in the order of
+            /// the options shown. nil when none is chosen, a label isn't one of the options, a label repeats, or a
+            /// question that isn't `multiSelect` gets more than one.
+            public func answer(choosing labels: [String]) -> String? {
+                let known = options.map(\.label)
+                guard !labels.isEmpty, Set(labels).count == labels.count, labels.allSatisfy(known.contains),
+                      multiSelect || labels.count == 1 else { return nil }
+                let joined = known.filter(labels.contains).joined(separator: ", ")
+                return Waiting.Ask.validAnswer(joined) ? joined : nil
+            }
+
+            /// The answer for a typed text: the text itself, when the helper would take it (`Waiting.Ask.validAnswer`).
+            public func answer(typed: String) -> String? { Waiting.Ask.validAnswer(typed) ? typed : nil }
+        }
+
+        /// The questions of an AskUserQuestion, in the order the answer lines follow. nil: not a question, or one that
+        /// can't be answered (no questions or more than `Waiting.Ask.maxQuestions`, a question with no text or a text another
+        /// question has, an option with no label).
+        public var questions: [Question]? {
+            guard isQuestion, let raw = toolInputObject?["questions"] as? [[String: Any]],
+                  (1...Waiting.Ask.maxQuestions).contains(raw.count) else { return nil }
+            var out: [Question] = []
+            for q in raw {
+                guard let text = q["question"] as? String, !text.isEmpty, !out.contains(where: { $0.text == text }) else { return nil }
+                var options: [Question.Option] = []
+                for o in (q["options"] as? [[String: Any]]) ?? [] {
+                    guard let label = o["label"] as? String, !label.isEmpty else { return nil }
+                    options.append(.init(label: label, description: o["description"] as? String ?? ""))
+                }
+                out.append(Question(text: text, header: q["header"] as? String ?? "", options: options,
+                                    multiSelect: (q["multiSelect"] as? Bool) ?? false))
+            }
+            return out
+        }
+
         /// The most a request file holds (the helper takes at most `Waiting.Ask.maxInput` of input).
         public static let maxFile = Waiting.Ask.maxInput + (16 << 10)
 
@@ -161,6 +227,11 @@ extension Waiting.Ask {
         let now: () -> Date
         let lock = NSLock()
         var known: [String: Request] = [:]
+        /// Whether `poll()` lists questions (AskUserQuestion) too. Off by default: an existing caller sees permissions only.
+        public let includesQuestions: Bool
+        /// Questions this listener found and doesn't list (`includesQuestions` off): left in place for the helper, never
+        /// shown, never answered, their end marks taken without a word.
+        var hidden: [String: Request] = [:]
         var timer: DispatchSourceTimer?
         var last: Update?
         var lastBeat: Date?
@@ -169,8 +240,13 @@ extension Waiting.Ask {
         /// A renewal is queued on `beatQueue` and hasn't run (a hung queue gets one, not one a second).
         var beatQueued = false
 
-        public init(folder: String, alive: @escaping (Int32) -> Bool = Waiting.isAlive, now: @escaping () -> Date = Date.init) {
-            self.folder = folder; self.alive = alive; self.now = now
+        /// `includesQuestions`: list a question (AskUserQuestion) as a request, to be answered with `answer(id:answers:)`.
+        /// Leave it off (the default) to see permission requests only, exactly what a listener saw before questions were
+        /// asked; the helper asks a question whenever an app listens, and a listener that doesn't list it leaves it to
+        /// Claude Code's own dialog.
+        public init(folder: String, includesQuestions: Bool = false, alive: @escaping (Int32) -> Bool = Waiting.isAlive,
+                    now: @escaping () -> Date = Date.init) {
+            self.folder = folder; self.includesQuestions = includesQuestions; self.alive = alive; self.now = now
         }
 
         deinit { stop() }
@@ -295,18 +371,29 @@ extension Waiting.Ask {
                 unlink(p); unlink(requestsDir + "/" + name); unlink(answersDir + "/" + name)
                 known[name] = nil
                 seen.insert(name)
+                // the end of a question this listener doesn't list is not told: it was never there for the caller
+                if hidden.removeValue(forKey: name) != nil { continue }
                 ended.append(Ended(id: name, end: word.flatMap(End.init(rawValue:)) ?? .gone))
             }
             for (name, mtime) in names {
                 let p = requestsDir + "/" + name
                 guard Self.validID(name) else { if t.timeIntervalSince(mtime) > 60 { unlink(p) }; continue }
-                if known[name] != nil || seen.contains(name) { continue }
-                if let data = Waiting.Ask.read(p, max: Request.maxFile), let r = Request.parse(data), r.id == name { known[name] = r }
+                if known[name] != nil || hidden[name] != nil || seen.contains(name) { continue }
+                if let data = Waiting.Ask.read(p, max: Request.maxFile), let r = Request.parse(data), r.id == name {
+                    if r.isQuestion && !includesQuestions { hidden[name] = r } else { known[name] = r }
+                }
                 else if t.timeIntervalSince(mtime) > 60 { unlink(p) }
+            }
+            // an unlisted question whose helper is gone without its end mark, or past its time, is swept like a stale one
+            let listed = Set(names.map(\.0))
+            for (id, r) in hidden where !listed.contains(id) || !alive(r.helperPid) || t > r.staleAfter {
+                var st = stat()
+                if lstat(endsDir + "/" + id, &st) == 0 { continue }
+                unlink(requestsDir + "/" + id); unlink(answersDir + "/" + id)
+                hidden[id] = nil
             }
             // a request that was there and is gone with no word, or whose helper died or has run past its cap plus 30 s (one
             // with no deadline, cap 0: past the helper's last-resort limit plus 30 s, `Request.staleAfter`)
-            let listed = Set(names.map(\.0))
             for (id, r) in known {
                 let vanished = !listed.contains(id)
                 let dead = !alive(r.helperPid) || t > r.staleAfter
@@ -333,17 +420,39 @@ extension Waiting.Ask {
         /// refused). False when it wasn't written. The answer is `allow <digest>` or `deny <digest>`, the digest being the
         /// request's (`Request.digest`, the SHA-256 of the file as read, checked again here against the file now): the
         /// helper prints Claude Code's decision only when it matches the request it published. Its end (`answered`) comes
-        /// through `poll()`.
+        /// through `poll()`. A question (`Request.isQuestion`) is refused here: it takes `answer(id:answers:)`, and the
+        /// helper would ignore an allow or deny for it.
         @discardableResult
         public func answer(id: String, _ decision: Decision) -> Bool {
+            deliver(id: id) { r in r.isQuestion ? nil : decision.rawValue + " " + r.digest + "\n" }
+        }
+
+        /// Writes the answer for a question still waiting (the same rules as `answer(id:_:)`: the first one only, a request
+        /// that ended or changed refused). `answers` is one answer for each of the request's `questions`, in that order
+        /// (`Question.answer(choosing:)` or `answer(typed:)` make them); the call is refused, and nothing written, for a
+        /// request that isn't a question or has no answerable `questions`, a count that differs, or an answer
+        /// `Waiting.Ask.answerForm` refuses (empty, a control character, too long). The file is `answer <digest>` and a
+        /// base64 line for each answer; the helper then prints Claude Code's allow with the questions' answers, keyed by
+        /// the question texts of the request itself, and Claude goes on with them. It can't be taken back. Its end
+        /// (`answered`) comes through `poll()`; `ignored` if the helper found the form malformed.
+        @discardableResult
+        public func answer(id: String, answers: [String]) -> Bool {
+            deliver(id: id) { r in
+                guard r.isQuestion, let qs = r.questions, qs.count == answers.count else { return nil }
+                return Waiting.Ask.answerForm(digest: r.digest, answers: answers)
+            }
+        }
+
+        /// The write of an answer file for a pending request: `form` gives its text from the request, nil to refuse.
+        private func deliver(id: String, form: (Request) -> String?) -> Bool {
             guard Self.validID(id) else { return false }
             lock.lock(); defer { lock.unlock() }
-            guard let r = known[id], alive(r.helperPid), r.digest.count == 64 else { return false }
+            guard let r = known[id], alive(r.helperPid), r.digest.count == 64, let text = form(r) else { return false }
             var st = stat()
             guard lstat(requestsDir + "/" + id, &st) == 0, lstat(endsDir + "/" + id, &st) != 0,
                   let now = Waiting.Ask.read(requestsDir + "/" + id, max: Request.maxFile), Request.sha256(now) == r.digest else { return false }
             let tmp = answersDir + "/.a-\(id)-\(UUID().uuidString.prefix(8))"
-            let body = Array((decision.rawValue + " " + r.digest + "\n").utf8)
+            let body = Array(text.utf8)
             let fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
             guard fd >= 0 else { return false }
             let ok = fchmod(fd, 0o600) == 0 && Darwin.write(fd, body, body.count) == body.count
