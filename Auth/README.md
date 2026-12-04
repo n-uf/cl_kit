@@ -206,8 +206,8 @@ Not tried live: a typed answer, several choices, several questions in one call, 
   the app's; every question needs an answer; two questions with one text, a count that differs, a line that isn't base64 or
   UTF-8, or a tool input of another shape print nothing (`ignored`), and Claude Code's dialog stays usable in the terminal.
   The output is plain ASCII (every non-ASCII character as a `\uXXXX` escape), so the locale can't spoil it. A build that
-  hangs is stopped after 15 s at most, and never past the time left before Claude Code's timeout for the entry (less a
-  second), and only if the process is still that osascript. A copy of the request is kept next to it only while the build runs and is removed at every end.
+  hangs is stopped after 15 s at most, and never past Claude Code's timeout for the entry counted from the helper's start
+  (less 3 s for what follows), and only if the process is our own child and still that osascript. A copy of the request is kept next to it only while the build runs and is removed at every end.
 - **Every guard is the same**: the digest of exactly the bytes the helper wrote, the second look at claude, the heartbeat
   and `moved()` before anything is printed, the cleanup and its mark, the heartbeat, the cap (cap 0: no deadline). The
   answer is built with the signals live, so a No or Esc in the terminal in the middle of it ends the request as before.

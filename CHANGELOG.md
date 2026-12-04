@@ -40,12 +40,15 @@ and one behaviour change: the helper now asks AskUserQuestion; ExitPlanMode (a p
     backslash or unicode in a question's text is safe), not by python3. The keys come from the request's own questions; a
     count that differs from the questions, a repeated question text, an empty or blank answer, a control character, a line
     that isn't base64 or UTF-8, or an answer over 2000 bytes prints nothing (`ignored`) and the dialog stays usable in the
-    terminal. The output is ASCII only (non-ASCII as `\uXXXX`), whatever the locale (the script itself is ASCII). A build that hangs is stopped after 15 s at most, never past the
-    time left before Claude Code's timeout for the entry (less a second), and only while the process is still that
-    osascript. The suite runs it for real: it stops the build's own osascript with SIGSTOP and checks that the helper ends
-    by itself within the limit, prints nothing, ends `ignored` and leaves no osascript. The build is watched by the helper's own
-    loop (every twentieth of a second, by the clock, not a second process and not a blocking `wait`), so a SIGTERM during
-    the build ends the request at once, and nothing signals a pid of a finished process.
+    terminal. The output is ASCII only (non-ASCII as `\uXXXX`), whatever the locale (the script itself is ASCII). A build that hangs is stopped after 15 s at most, never past
+    Claude Code's timeout for the entry counted from the helper's start (`t0`, taken before the startup's forks: the cap plus
+    15 s, or 3600 s with no deadline), less 3 s for the looks after the build (`buildSlack`). It is killed only while that pid
+    is our own child and still the osascript; a build that can't be killed is never waited for or used (`ignored`, the cleanup
+    tries again). The suite runs it for real: it stops the build's own osascript with SIGSTOP and checks that the helper
+    ends by itself at that moment, prints nothing, ends `ignored` and leaves no osascript. The build is watched by the
+    helper's own loop by the clock (every twentieth of a second; a `wait` can't time out), so the limit is exact and a
+    SIGTERM during the build, even before its pid is known, kills it and ends the request. With no deadline the helper's
+    last-resort limit of 3585 s also counts from `t0`.
   - Every guard is unchanged: the digest of exactly the written bytes, claude, the heartbeat and `moved()` looked at once
     more before anything is printed, cleanup and the end mark, the heartbeat, cap semantics (cap 0: no deadline). The answer is
     built with the signals live, so a No or Esc in the middle of it ends the request as before.
