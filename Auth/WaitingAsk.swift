@@ -89,6 +89,9 @@ extension Waiting {
         /// How long the helper waits for the tool that builds the JSON, in seconds, before it gives that answer up (nothing is
         /// printed, `ignored`).
         public static let buildLimit = 15
+        /// What the build leaves unused before Claude Code's own timeout for the entry (counted from the helper's start), in
+        /// seconds: room for the looks after the build and for the print.
+        public static let buildSlack = 3
 
         /// The text of an answer file for a question: `answer <digest>` and then, in the order of the request's questions
         /// (`Request.questions`), one line each with the answer as UTF-8 in base64 (standard alphabet, padded, no line
@@ -161,6 +164,9 @@ extension Waiting {
             zmodload -F zsh/stat b:zstat 2>/dev/null
             zmodload -F zsh/files b:zf_rm b:zf_mv 2>/dev/null || { zf_rm() { /bin/rm "$@" }; zf_mv() { /bin/mv "$@" } }
             (( $+builtins[zstat] && $+builtins[zselect] && $+EPOCHREALTIME )) || bail
+            # the moment this started: Claude Code's timeout for the entry runs from its spawn, so every "before the timeout"
+            # bound counts from here, not from `ms` (taken after the startup's forks, which a loaded machine slows)
+            typeset -F t0=$EPOCHREALTIME
             trap '' PIPE
             typeset -i ms published=0
             typeset -A s
@@ -223,13 +229,24 @@ extension Waiting {
             req=$ask/req/$id ans=$ask/ans/$id mark=$ask/end/$id end=gone out=
             # an answer to a question is built from a copy of the request (jsin) and left in jsout, both removed at the end
             jsin=$ask/ans/.p-$id jsout=$ask/ans/.o-$id jp=
-            typeset -i cleaned=0
+            typeset -i cleaned=0 building=0
+            # a process that is this shell's own child and the osascript of a build: the only kind that is ever killed
+            ours() {
+              local l
+              l=$(/bin/ps -o ppid=,args= -p $1)
+              l=${l#"${l%%[! ]*}"}
+              [[ $l == "$$ /usr/bin/osascript "* ]]
+            }
             cleanup() {
               (( cleaned++ )) && return
               trap '' TERM HUP INT
               trap - EXIT
-              # a build of an answer still running (a signal came in the middle of it): stopped, by its pid
-              [[ $jp == <1-> && $(/bin/ps -o args= -p $jp) == '/usr/bin/osascript '* ]] && kill -9 $jp
+              # a build of an answer still running (a signal came in the middle of it, even between its start and `jp`):
+              # stopped, by its pid
+              if (( building )); then
+                p=${jp:-$!}
+                [[ $p == <1-> ]] && ours $p && kill -9 $p
+              fi
               zf_rm -f -- $ask/req/.t$id
               if (( published )); then
                 print -r -- $end >| $ask/end/.t$id && zf_mv -f $ask/end/.t$id $mark
@@ -354,34 +371,39 @@ extension Waiting {
               [[ $lines[1] == "answer $digest" ]] || return 1
               shift lines
               for l in "${lines[@]}"; do [[ $l =~ '^[A-Za-z0-9+/=]+$' ]] || return 1; done
-              # the build waits at most `buildLimit` s, and never past the time left before Claude Code's own timeout for the
-              # entry (the helper's deadline plus the margin), less a second to print in
+              # the build waits at most `buildLimit` s, and never past Claude Code's own timeout for the entry counted from this
+              # helper's start (`t0`: the cap plus the margin, or `noDeadlineTimeout` with no deadline), less `buildSlack` s
+              # for the looks after it (`moved()` may fork plutil twice and tail) and the print
               # (times are epoch seconds as floats; no math function is used, none is loaded)
-              typeset -F tend=$(( EPOCHREALTIME + \#(buildLimit) )) tlast=$(( (deadline + \#(margin) * 1000) / 1000.0 - 1 ))
+              typeset -F tend=$(( EPOCHREALTIME + \#(buildLimit) )) tlast=$(( t0 + (cap > 0 ? cap + \#(margin) : \#(noDeadlineTimeout)) - \#(buildSlack) ))
               (( tend > tlast )) && tend=$tlast
               (( tend - EPOCHREALTIME >= 1 )) || return 1
               print -rn -- $payload >| $jsin || return 1
+              building=1
               /usr/bin/osascript -l JavaScript -e "$js" -- "${lines[@]}" <$jsin >| $jsout 2>/dev/null &
               jp=$!
-              # watched here, not by a `wait` (which a trapped signal may not interrupt) and not by a second process: every
-              # twentieth of a second the loop is back between commands, so a SIGTERM ends the request at once (its trap kills
-              # the build), and past the limit the build is killed, but only while that pid is still the osascript this started
+              # watched here, by the clock: a `wait` can't time out. Every twentieth of a second the loop is back between
+              # commands (a SIGTERM ends the request at once, its trap killing the build), and past the limit the build is
+              # killed, only while that pid is still our own osascript. A build that can't be killed is never waited for and
+              # never used: `jp` stays set and the cleanup tries once more.
               while kill -0 $jp; do
                 if (( EPOCHREALTIME >= tend )); then
-                  [[ $(/bin/ps -o args= -p $jp) == '/usr/bin/osascript '* ]] && kill -9 $jp
-                  break
+                  ours $jp && kill -9 $jp && { wait $jp; jp=; building=0 }
+                  return 1
                 fi
                 zselect -t 5
               done
               wait $jp; rc=$?
-              jp=
+              jp= building=0
               (( rc == 0 )) && file_ok $jsout 400000 || return 1
               r=$(<$jsout)
               [[ $r == '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow","updatedInput":{'*'}}}}' ]] || return 1
               out=$r
             }
             # a cap of 0 has no deadline of the app's, only the last-resort limit, which ends it before Claude Code's own timeout
-            deadline=$(( ms + (cap > 0 ? cap : \#(noDeadlineHelperLimit)) * 1000 ))
+            # (a cap's deadline counts from the request's own time, `ms`, which the app shows; with no deadline the last-resort
+            # limit counts from the helper's start, `t0`, so it ends before Claude Code's timeout whatever the startup took)
+            deadline=$(( cap > 0 ? ms + cap * 1000 : t0 * 1000 + \#(noDeadlineHelperLimit) * 1000 ))
             while :; do
               # the session is gone, or the app: nothing to answer
               kill -0 $claude || { end=gone; break }
