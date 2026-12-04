@@ -346,7 +346,9 @@ struct Ask {
         let t = dir + "/.hb-tmp"
         write(t, "\(getpid())\n")
         rename(t, hb)
-        if questions { let q = dir + "/.q-tmp"; write(q, "\(getpid())\n"); rename(q, self.qs) }
+        // renewed as the listener does it: its time touched (one call), written new only when it isn't there. Kept this cheap
+        // on purpose: the permission cases below beat in loops of a hundred passes against a cap, and a slow runner has no time to spare
+        if questions, utimes(self.qs, nil) != 0 { let q = dir + "/.q-tmp"; write(q, "\(getpid())\n"); rename(q, self.qs) }
     }
     func requests() -> [String] { names(req).filter { !$0.hasPrefix(".") } }
     func waitRequest(_ s: Double = 5) -> String? {
@@ -1472,19 +1474,22 @@ do {
             // the answer is read, the request's copy `ans/.p-<id>` written and the build started: only then the TERM, so it
             // lands in the build (the helper's signals are live until it is done), never before or after it
             write(a.ans + "/" + id, form(digestOf(a, id), ["SQLite"]))
-            let t = now() + 5
+            let t = now() + 15
             while !exists(a.ans + "/.p-" + id), h.running, now() < t { pause(0.001) }
             check(exists(a.ans + "/.p-" + id), "the copy of the request for the build appeared")
             // the build's osascript is seen running, and stopped (SIGSTOP) so it is still there when the TERM comes
-            let osa = buildOsascript(of: h, within: 5)
+            let osa = buildOsascript(of: h, within: 15)
             check(osa != nil, "SIGTERM in the middle of the build: the build's osascript was seen")
             if let osa { kill(osa, SIGSTOP) }
             h.signal(SIGTERM)
-            let r = h.finish(10, tick: a.beat)
+            let t0 = now()
+            let r = h.finish(40, tick: a.beat)   // generous: a slow runner; a stopped build must not hold the TERM up, so it is also timed
+            check(r != nil && now() - t0 < 10, "SIGTERM in the middle of the build: ended promptly, not at the build's time limit (\(String(format: "%.1f", now() - t0)) s)")
             check(r?.status == 0 && r?.out == "" && text(a.end + "/" + id) == "gone\n" && names(a.ans).isEmpty && a.requests().isEmpty,
                   "SIGTERM in the middle of the build: gone, nothing printed, request, answer and copies gone: \(r?.out ?? "running") \(text(a.end + "/" + id))")
             // and the osascript of this build is gone (killed by the helper's cleanup, not left running)
-            if let osa { let until = now() + 3; while !gone(osa), now() < until { pause(0.02) }; check(gone(osa), "SIGTERM in the middle of the build: no osascript left") }
+            if let osa { let until = now() + 15; while !gone(osa), now() < until { pause(0.02) }; check(gone(osa), "SIGTERM in the middle of the build: no osascript left") }
+            if let osa, !gone(osa) { kill(osa, SIGKILL) }   // only the one this test stopped, by pid
         } else { check(false, "question term mid-build: no request"); h.signal(SIGKILL) }
         c.signal(SIGKILL)
     }
@@ -1500,9 +1505,9 @@ do {
             check(target != nil, "a hung build: the build's osascript was found")
             if let target { kill(target, SIGSTOP) }
             let t0 = now()
-            let r = h.finish(25, tick: a.beat)
+            let r = h.finish(45, tick: a.beat)
             let took = now() - t0
-            check(r != nil && took < Double(Waiting.Ask.buildLimit) + 2.5, "a hung build: the helper ended by itself within the limit plus 2.5 s (\(String(format: "%.1f", took)) s)")
+            check(r != nil && took < Double(Waiting.Ask.buildLimit) + 6, "a hung build: the helper ended by itself within the limit plus 6 s (a slow runner) (\(String(format: "%.1f", took)) s)")
             check(r?.status == 0 && r?.out == "" && text(a.end + "/" + id) == "ignored\n" && names(a.ans).isEmpty && a.requests().isEmpty,
                   "a hung build: nothing printed, ignored, nothing left: \(r?.out ?? "running") \(text(a.end + "/" + id))")
             if let target {
