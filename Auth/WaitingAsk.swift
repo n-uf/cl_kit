@@ -356,19 +356,23 @@ extension Waiting {
               for l in "${lines[@]}"; do [[ $l =~ '^[A-Za-z0-9+/=]+$' ]] || return 1; done
               # the build waits at most `buildLimit` s, and never past the time left before Claude Code's own timeout for the
               # entry (the helper's deadline plus the margin), less a second to print in
-              # in hundredths of a second, whole numbers, no math function (none is loaded)
-              typeset -i cs=$(( (deadline + \#(margin) * 1000 - EPOCHREALTIME * 1000) / 10 - 100 ))
-              (( cs >= 100 )) || return 1
-              (( cs > \#(buildLimit * 100) )) && cs=\#(buildLimit * 100)
+              # (times are epoch seconds as floats; no math function is used, none is loaded)
+              typeset -F tend=$(( EPOCHREALTIME + \#(buildLimit) )) tlast=$(( (deadline + \#(margin) * 1000) / 1000.0 - 1 ))
+              (( tend > tlast )) && tend=$tlast
+              (( tend - EPOCHREALTIME >= 1 )) || return 1
               print -rn -- $payload >| $jsin || return 1
               /usr/bin/osascript -l JavaScript -e "$js" -- "${lines[@]}" <$jsin >| $jsout 2>/dev/null &
               jp=$!
-              # the watchdog looks every tenth of a second: it leaves by itself as soon as the build is over (the parent has
-              # waited for it, so the pid is gone), and past the limit it kills the build only while that pid is still the
-              # osascript this started. Nobody ever signals the watchdog, so no pid of a finished process is signalled.
-              ( typeset -i n=$cs
-                while (( n > 0 )) && kill -0 $jp; do zselect -t 10; (( n -= 10 )); done
-                (( n <= 0 )) && [[ $(/bin/ps -o args= -p $jp) == '/usr/bin/osascript '* ]] && kill -9 $jp ) >/dev/null 2>&1 &
+              # watched here, not by a `wait` (which a trapped signal may not interrupt) and not by a second process: every
+              # twentieth of a second the loop is back between commands, so a SIGTERM ends the request at once (its trap kills
+              # the build), and past the limit the build is killed, but only while that pid is still the osascript this started
+              while kill -0 $jp; do
+                if (( EPOCHREALTIME >= tend )); then
+                  [[ $(/bin/ps -o args= -p $jp) == '/usr/bin/osascript '* ]] && kill -9 $jp
+                  break
+                fi
+                zselect -t 5
+              done
               wait $jp; rc=$?
               jp=
               (( rc == 0 )) && file_ok $jsout 400000 || return 1
