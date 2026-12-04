@@ -1291,9 +1291,22 @@ do {
         guard let r else { return }
         check(r.out == "" && r.end == "ignored", "\(what): nothing printed, ignored: \(r.out) \(r.end)")
     }
-    // Not tested: the build's time limit (`buildLimit`, 15 s, bounded by the time left before Claude Code's timeout). The helper
-    // calls osascript by its absolute path, so no hung stand-in can be put in front of it without changing the helper or the
-    // system; the watchdog is read, not run.
+    /// The osascript the helper `h` started for a build, found among its children in a tight loop (it lives for a tenth of a
+    /// second or less, too short for any lookup by a program): nil if none is seen within `within` seconds.
+    func buildOsascript(of h: Proc, within: Double) -> Int32? {
+        func name(_ p: Int32) -> String { var b = [CChar](repeating: 0, count: 64); proc_name(p, &b, 64); return String(cString: b) }
+        let end = now() + within
+        var buf = [Int32](repeating: 0, count: 64)
+        while now() < end && h.running {
+            let n = proc_listchildpids(h.pid, &buf, Int32(buf.count * MemoryLayout<Int32>.size))
+            if n > 0, let p = buf.prefix(Int(n)).first(where: { name($0) == "osascript" }) { return p }
+        }
+        return nil
+    }
+    func gone(_ pid: Int32) -> Bool { kill(pid, 0) != 0 }
+    // The build's time limit (`buildLimit`, 15 s, bounded by the time left before Claude Code's timeout) is run for real, below
+    // ("a build that hangs"): the helper calls osascript by its absolute path, so a hung stand-in can't be put in front of it;
+    // the suite stops the real osascript of the build with SIGSTOP instead.
     check(Waiting.Ask.helperScript.contains("/usr/bin/osascript") && !Waiting.Ask.helperScript.contains("python"), "the JSON is built by a system tool, never python")
 
     // ---- single question, one choice
@@ -1458,24 +1471,46 @@ do {
         if let id = a.waitRequest() {
             // the answer is read, the request's copy `ans/.p-<id>` written and the build started: only then the TERM, so it
             // lands in the build (the helper's signals are live until it is done), never before or after it
-            let build = "MIDBUILD-\(UUID().uuidString)"
-            write(a.ans + "/" + id, form(digestOf(a, id), [build]))
+            write(a.ans + "/" + id, form(digestOf(a, id), ["SQLite"]))
             let t = now() + 5
             while !exists(a.ans + "/.p-" + id), h.running, now() < t { pause(0.001) }
             check(exists(a.ans + "/.p-" + id), "the copy of the request for the build appeared")
+            // the build's osascript is seen running, and stopped (SIGSTOP) so it is still there when the TERM comes
+            let osa = buildOsascript(of: h, within: 5)
+            check(osa != nil, "SIGTERM in the middle of the build: the build's osascript was seen")
+            if let osa { kill(osa, SIGSTOP) }
             h.signal(SIGTERM)
             let r = h.finish(10, tick: a.beat)
             check(r?.status == 0 && r?.out == "" && text(a.end + "/" + id) == "gone\n" && names(a.ans).isEmpty && a.requests().isEmpty,
                   "SIGTERM in the middle of the build: gone, nothing printed, request, answer and copies gone: \(r?.out ?? "running") \(text(a.end + "/" + id))")
-            // and no osascript of this build left (told apart by its base64 argument, which is the only place the word is)
-            var left = true
-            let until = now() + 3
-            while left, now() < until {
-                left = !(Proc("/usr/bin/pgrep", ["-f", b64(build)]).finish(3)?.out ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                if left { pause(0.05) }
-            }
-            check(!left, "SIGTERM in the middle of the build: no osascript left")
+            // and the osascript of this build is gone (killed by the helper's cleanup, not left running)
+            if let osa { let until = now() + 3; while !gone(osa), now() < until { pause(0.02) }; check(gone(osa), "SIGTERM in the middle of the build: no osascript left") }
         } else { check(false, "question term mid-build: no request"); h.signal(SIGKILL) }
+        c.signal(SIGKILL)
+    }
+    // a build that hangs: the real osascript of the build is stopped (SIGSTOP); the helper's watchdog ends it at the limit, the
+    // answer is ignored, nothing is printed, nothing is left (about 15 s: the limit)
+    do {
+        let a = newAsk(), c = fakeClaude()
+        let build = "STUCKBUILD-\(UUID().uuidString)"
+        let h = askHelper(a, input: questionInput(q1), claude: c.pid, cap: 2)
+        if let id = a.waitRequest() {
+            write(a.ans + "/" + id, form(digestOf(a, id), [build]))
+            let target = buildOsascript(of: h, within: 8)
+            check(target != nil, "a hung build: the build's osascript was found")
+            if let target { kill(target, SIGSTOP) }
+            let t0 = now()
+            let r = h.finish(25, tick: a.beat)
+            let took = now() - t0
+            check(r != nil && took < Double(Waiting.Ask.buildLimit) + 2.5, "a hung build: the helper ended by itself within the limit plus 2.5 s (\(String(format: "%.1f", took)) s)")
+            check(r?.status == 0 && r?.out == "" && text(a.end + "/" + id) == "ignored\n" && names(a.ans).isEmpty && a.requests().isEmpty,
+                  "a hung build: nothing printed, ignored, nothing left: \(r?.out ?? "running") \(text(a.end + "/" + id))")
+            if let target {
+                let until = now() + 3; while !gone(target), now() < until { pause(0.02) }
+                check(gone(target), "a hung build: the stopped osascript is gone")
+                if !gone(target) { kill(target, SIGKILL) }   // only the one this test stopped, by pid
+            }
+        } else { check(false, "hung build: no request"); h.signal(SIGKILL) }
         c.signal(SIGKILL)
     }
     // the app's heartbeat going stale while the answer waits: gone (the same look as for a permission)
