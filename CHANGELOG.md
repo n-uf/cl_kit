@@ -3,7 +3,7 @@
 All notable changes to cl_kit are listed here, newest first. Calendar versions, `YY.M.R`, tagged `vYY.M.R` (see README ▸
 Versions and release).
 
-## Unreleased
+## 26.12.2
 
 **`Waiting.Ask`: a question (the AskUserQuestion tool) can be answered from an app's buttons.** The kit's part of cl_quick's
 "answer a question from the Waiting on you list" (Auth/WaitingAsk.swift, WaitingAskChannel.swift, the ask suite). Additions
