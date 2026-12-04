@@ -181,7 +181,7 @@ extension Waiting {
             # the app takes questions: its `questions` file is a stamp like the heartbeat (fresh, a live pid) and names the
             # heartbeat's own pid. An app that doesn't opt in (or that stopped, or quit, or hung) has none that passes, and a
             # question is then left to Claude Code's dialog, as before this form existed.
-            asking() { stamp $ask/questions && [[ $(<$ask/questions) == $(<$ask/heartbeat) ]] }
+            asking() { local q; stamp $ask/questions && q=$(<$ask/questions) && stamp $ask/heartbeat && [[ $q == $(<$ask/heartbeat) ]] }
             dir_ok $ask && dir_ok $ask/req && dir_ok $ask/ans && dir_ok $ask/end && beating || bail
             # the terminal CLI only (the entrypoint Claude Code names; another one named: nothing, at once)
             ep=${CLAUDE_CODE_ENTRYPOINT-}
@@ -222,15 +222,14 @@ extension Waiting {
             self=$$ id=$ms-$self-$RANDOM
             req=$ask/req/$id ans=$ask/ans/$id mark=$ask/end/$id end=gone out=
             # an answer to a question is built from a copy of the request (jsin) and left in jsout, both removed at the end
-            jsin=$ask/ans/.p-$id jsout=$ask/ans/.o-$id jp= wp=
+            jsin=$ask/ans/.p-$id jsout=$ask/ans/.o-$id jp=
             typeset -i cleaned=0
             cleanup() {
               (( cleaned++ )) && return
               trap '' TERM HUP INT
               trap - EXIT
               # a build of an answer still running (a signal came in the middle of it): stopped, by its pid
-              [[ $jp == <1-> ]] && kill -9 $jp
-              [[ $wp == <1-> ]] && kill -9 $wp
+              [[ $jp == <1-> && $(/bin/ps -o args= -p $jp) == '/usr/bin/osascript '* ]] && kill -9 $jp
               zf_rm -f -- $ask/req/.t$id
               if (( published )); then
                 print -r -- $end >| $ask/end/.t$id && zf_mv -f $ask/end/.t$id $mark
@@ -357,18 +356,21 @@ extension Waiting {
               for l in "${lines[@]}"; do [[ $l =~ '^[A-Za-z0-9+/=]+$' ]] || return 1; done
               # the build waits at most `buildLimit` s, and never past the time left before Claude Code's own timeout for the
               # entry (the helper's deadline plus the margin), less a second to print in
-              typeset -F left=$(( (deadline + \#(margin) * 1000 - EPOCHREALTIME * 1000) / 1000 - 1 ))
-              (( left >= 1 )) || return 1
-              (( left > \#(buildLimit) )) && left=\#(buildLimit)
+              # in hundredths of a second, whole numbers, no math function (none is loaded)
+              typeset -i cs=$(( (deadline + \#(margin) * 1000 - EPOCHREALTIME * 1000) / 10 - 100 ))
+              (( cs >= 100 )) || return 1
+              (( cs > \#(buildLimit * 100) )) && cs=\#(buildLimit * 100)
               print -rn -- $payload >| $jsin || return 1
               /usr/bin/osascript -l JavaScript -e "$js" -- "${lines[@]}" <$jsin >| $jsout 2>/dev/null &
               jp=$!
-              # the watchdog kills it only if that pid is still the osascript this started
-              ( zselect -t $(( int(left * 100) )); [[ $(/bin/ps -o args= -p $jp) == '/usr/bin/osascript '* ]] && kill -9 $jp ) &
-              wp=$!
+              # the watchdog looks every tenth of a second: it leaves by itself as soon as the build is over (the parent has
+              # waited for it, so the pid is gone), and past the limit it kills the build only while that pid is still the
+              # osascript this started. Nobody ever signals the watchdog, so no pid of a finished process is signalled.
+              ( typeset -i n=$cs
+                while (( n > 0 )) && kill -0 $jp; do zselect -t 10; (( n -= 10 )); done
+                (( n <= 0 )) && [[ $(/bin/ps -o args= -p $jp) == '/usr/bin/osascript '* ]] && kill -9 $jp ) >/dev/null 2>&1 &
               wait $jp; rc=$?
-              kill -9 $wp; wait $wp
-              jp= wp=
+              jp=
               (( rc == 0 )) && file_ok $jsout 400000 || return 1
               r=$(<$jsout)
               [[ $r == '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow","updatedInput":{'*'}}}}' ]] || return 1
