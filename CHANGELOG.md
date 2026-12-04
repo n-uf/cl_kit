@@ -43,8 +43,9 @@ and one behaviour change: the helper now asks AskUserQuestion; ExitPlanMode (a p
     terminal. The output is ASCII only (non-ASCII as `\uXXXX`), whatever the locale (the script itself is ASCII). A build that hangs is stopped after 15 s at most, never past the
     time left before Claude Code's timeout for the entry (less a second), and only while the process is still that
     osascript. The suite runs it for real: it stops the build's own osascript with SIGSTOP and checks that the helper ends
-    by itself within the limit, prints nothing, ends `ignored` and leaves no osascript. The watchdog polls every tenth of a
-    second and leaves as soon as the build is over, so nothing ever signals a finished process's pid.
+    by itself within the limit, prints nothing, ends `ignored` and leaves no osascript. The build is watched by the helper's own
+    loop (every twentieth of a second, by the clock, not a second process and not a blocking `wait`), so a SIGTERM during
+    the build ends the request at once, and nothing signals a pid of a finished process.
   - Every guard is unchanged: the digest of exactly the written bytes, claude, the heartbeat and `moved()` looked at once
     more before anything is printed, cleanup and the end mark, the heartbeat, cap semantics (cap 0: no deadline). The answer is
     built with the signals live, so a No or Esc in the middle of it ends the request as before.
