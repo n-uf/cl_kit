@@ -346,12 +346,16 @@ struct Ask {
         let t = dir + "/.hb-tmp"
         write(t, "\(getpid())\n")
         rename(t, hb)
-        // renewed as the listener does it: its time touched (one call), written new only when it isn't there. Kept this cheap
-        // on purpose: the permission cases below beat in loops of a hundred passes against a cap, and a slow runner has no time to spare
-        if questions, utimes(self.qs, nil) != 0 { let q = dir + "/.q-tmp"; write(q, "\(getpid())\n"); rename(q, self.qs) }
+        // renewed as the listener does it: its time touched when it is this user's plain file (one stat and one call), written
+        // new when it isn't. Kept this cheap on purpose: the permission cases below beat in loops of a hundred passes against a cap
+        if questions {
+            var st = stat()
+            let touched = lstat(self.qs, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG && st.st_uid == geteuid() && utimes(self.qs, nil) == 0
+            if !touched { let q = dir + "/.q-tmp"; write(q, "\(getpid())\n"); rename(q, self.qs) }
+        }
     }
     func requests() -> [String] { names(req).filter { !$0.hasPrefix(".") } }
-    func waitRequest(_ s: Double = 5) -> String? {
+    func waitRequest(_ s: Double = 15) -> String? {   // a deadline, not a delay: a loaded machine may be slow to start the helper
         let t = now() + s
         while now() < t { if let r = requests().first { return r }; beat(); pause(0.02) }
         return nil
@@ -882,8 +886,17 @@ do {
     }
     // the helper's own last-resort limit for a cap of 0 ends before Claude Code's backstop (too long to wait for here)
     check(Waiting.Ask.noDeadlineHelperLimit == 3585 && Waiting.Ask.noDeadlineHelperLimit + Waiting.Ask.margin == Waiting.Ask.noDeadlineTimeout
-          && Waiting.Ask.helperScript.contains("cap > 0 ? cap : 3585") && !Waiting.Ask.helperScript.contains("cap > 0 && EPOCHREALTIME"),
-          "the helper's cap 0 limit is 3585 s, 15 s inside the entry's 3600, and it is in the script")
+          && Waiting.Ask.helperScript.contains("cap > 0 ? ms + cap * 1000 : t0 * 1000 + 3585 * 1000") && !Waiting.Ask.helperScript.contains("cap > 0 && EPOCHREALTIME"),
+          "the helper's cap 0 limit is 3585 s from its start, 15 s inside the entry's 3600, and it is in the script")
+    // every bound on Claude Code's timeout counts from the helper's start (`t0`, taken before the startup's forks), never from
+    // `ms`: the build's last moment is t0 + cap + margin - slack, and nothing of it is taken from the deadline
+    do {
+        let s = Waiting.Ask.helperScript
+        func at(_ w: String) -> Int { s.range(of: w).map { s.distance(from: s.startIndex, to: $0.lowerBound) } ?? -1 }
+        check(at("typeset -F t0=$EPOCHREALTIME") > 0 && at("typeset -F t0=$EPOCHREALTIME") < at("payload=$(head") && at("typeset -F t0=$EPOCHREALTIME") < at("/usr/bin/plutil") && at("typeset -F t0=$EPOCHREALTIME") < at("/bin/ps"),
+              "t0 is taken before the first fork of the startup (the payload read, plutil, ps, shasum)")
+        check(s.contains("tlast=$(( t0 + (cap > 0 ? cap + 15 : 3600) - 3 ))") && !s.contains("deadline + 15"), "the build's last moment is t0 + the entry's timeout - 3, not counted from the deadline")
+    }
     do {
         let r = Waiting.Ask.Request(id: "x", session: "s", tool: "t", claudePid: 1, helperPid: 2, time: Date(timeIntervalSince1970: 1000), cap: 0)
         let s = Waiting.Ask.Request(id: "x", session: "s", tool: "t", claudePid: 1, helperPid: 2, time: Date(timeIntervalSince1970: 1000), cap: 5)
@@ -1507,7 +1520,10 @@ do {
             let t0 = now()
             let r = h.finish(45, tick: a.beat)
             let took = now() - t0
-            check(r != nil && took < Double(Waiting.Ask.buildLimit) + 6, "a hung build: the helper ended by itself within the limit plus 6 s (a slow runner) (\(String(format: "%.1f", took)) s)")
+            // cap 2: Claude Code's timeout for the entry is 17 s from the helper's start, less the slack of 3, so the build ends at
+            // 14 s from the start, before the build limit of 15 s from the build's own start (which the old, deadline-based
+            // bound would have allowed, ending near 15 s). The bound is an absolute moment, so a loaded machine can't move it later.
+            check(r != nil && took < Double(Waiting.Ask.buildLimit) - 0.5, "a hung build: the helper ended by itself at the entry's timeout less the slack, before the build limit (\(String(format: "%.1f", took)) s from the stop)")
             check(r?.status == 0 && r?.out == "" && text(a.end + "/" + id) == "ignored\n" && names(a.ans).isEmpty && a.requests().isEmpty,
                   "a hung build: nothing printed, ignored, nothing left: \(r?.out ?? "running") \(text(a.end + "/" + id))")
             if let target {
