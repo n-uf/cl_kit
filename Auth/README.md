@@ -28,7 +28,7 @@ transcripts); cl_quick took `AccountKey` and the process trail (`ProcessTrail`, 
 | `Waiting.swift` | `Waiting`, the sessions that wait for the person. `Event` (one log line: `w1`, ms, event, reason or `clear`, session, pid, attended, the folder escaped; under 512 bytes), `Row` (session, `Reason`: needsPermission, question, finished, paused, failed; `since`, the folder and its last name, pid, attended; `id` = session + reason), `State` (the pure reducer: one row per session, the reason its latest, an event older than the session's last clear ignored; `rows(now:look:)`, `settle`), `keeps` (an hour at most; the process gone; Claude Code's status set since the row began, by its `statusUpdatedAt` or else the file's time, saying another session, busy, or idle while it asked), `SessionFile` (sessions/<pid>.json read tolerantly, its `entrypoint` too), `Sessions` (the looks: `kill(pid, 0)`, then the status file, its going away once seen meaning the end), `Log` (read from where it stopped, partial lines held, rotated at 512 KB to `<log>.1`, read again at launch), `Board` (one profile's rows with an injected clock, each with its session's `entrypoint` from the look already made (`claude-desktop`: the app's own rule for a Finished notification); `arrived`, the rows to tell the person about: an id at a time not told before, at launch only those under 2 min old; the helper's pending marks of sessions gone an hour swept) |
 | `WaitingHooks.swift` | The hooks: `hooks` (Notification for its five ask kinds, UserPromptSubmit and PostToolBatch async; Stop, StopFailure and SessionEnd with a 1 s timeout), `helperScript` and `writeHelper` (zsh: its own time first, one line per event with one append, nothing printed, exit 0 always, nothing at all once the app's bundle is gone or the log is past `logCap`; a Stop with background tasks or session crons paused; a clear only for a session marked pending in `<log>.pending/` (marked before the line, refreshed by each wait; made at install, `preparePending` repairs it), never for a subagent's batch (an `agent_id` before `hook_event_name`), so most batches stop there; a Stop read up to 1 MB; the payload read by plutil for its named fields only), `command` (`[ -x '<helper>' ] && '<helper>' '<log>' <Event> '<app>'; exit 0`), `details` (the exact JSON added), `installed` (strictly), `planInstall`/`install` (refused below `minimumClaude`, 2.1.326, or with no version known; `claudeVersion(claude:folder:base:)` reads the app's own `claude`, not another install a session may run), `planRemove`/`remove` (exactly the entries naming that helper: whole groups, or entries one by one from a group someone edited; lists left empty pruned), and `hooksOff` (`disableAllHooks`, or `allowManagedHooksOnly` in an administrator's settings, its drop-ins, a device manager's profiles or the remote settings; those keys only). Two apps on one profile each keep their own entries, helper and log |
 | `WaitingAsk.swift` | `Waiting.Ask`, answering a permission prompt from an app's buttons, a piece of its own beside the shared hooks: the one PermissionRequest entry (`mark`, `command`, `details`, `isInstalled(folder:)`, `installed`, `planInstall`/`install(helper:ask:cap:folder:backup:claudeVersion:)`, `planRemove`/`remove(folder:backup:)`; its `timeout` always set to the cap + 15 s (cap 0, `noDeadline`: 3600), `onFailure` unset; a copy by any app or version replaced, never doubled) and its zsh helper (`helperScript`, `writeHelper`) |
-| `WaitingAskChannel.swift` | The app's side of that channel, Foundation only: `Request` (with its `digest`), `Decision`, `End`, `Ended`, `Update` and `Listener` (heartbeat renewed from the main queue, `start(every:queue:beatQueue:onChange:)`, `poll()`, `answer(id:_:)` writing `allow <digest>` or `deny <digest>`, `stop()`) |
+| `WaitingAskChannel.swift` | The app's side of that channel, Foundation only: `Request` (with its `digest`), `Decision`, `End`, `Ended`, `Update` and `Listener` (heartbeat renewed from the main queue, `start(every:queue:beatQueue:onChange:)`, `poll()`, `answer(id:_:)` writing `allow <digest>` or `deny <digest>`, `answer(id:answers:)` writing the answer form of a question, `stop()`; `Listener(folder:includesQuestions:)`, off by default: questions are listed only for a caller that asks; `Request.isQuestion`, `Request.questions` with `Request.Question` and its `Option`s, `Question.answer(choosing:)` and `answer(typed:)`) |
 | `WaitingAskDisplay.swift` | `Display` and `Request.displayText` / `inputText`: what a person is shown before Allow, with line breaks counted ("⏎ 3 more lines") and control, bidi and invisible characters shown as `⟦U+XXXX⟧`; `needsFullView` says the summary alone isn't enough |
 | `Watch.swift` | `RecordStamp` and `SignInChangeWatch`: another account signed in to the folder since the last look (signing out isn't a change) |
 | `Runs.swift` | `ClaudeCommand`, `AuthRun` (renew's "Reply with OK." on Haiku, `claude auth logout`, the real runner), `SignInScript` (`claude auth login --claudeai --email` in Terminal; `Watch`, the files ClaudeSignIn follows; `write`, the owner-only file writer) |
@@ -116,7 +116,7 @@ As a last resort the helper ends by itself after 3585 s (`Ask.noDeadlineHelperLi
 | --- | --- | --- |
 | `heartbeat` | `Listener` | its pid; its modification time renewed every 3 s. "Listening" = younger than 10 s and the pid alive |
 | `req/<id>` | the helper, whole (temp file, rename) | a header line (`a1`, id, ms, the helper's pid, claude's pid, its tty, the cap: plain digits, 1 to 900, or `0` for no deadline) and then the hook's JSON as it came |
-| `ans/<id>` | `Listener.answer`, the first only | `allow <digest>` or `deny <digest>`: the word, a space, and the SHA-256 (64 lowercase hex) of `req/<id>` exactly as the listener read it (`Request.digest`) |
+| `ans/<id>` | `Listener.answer`, the first only | for a permission `allow <digest>` or `deny <digest>`: the word, a space, and the SHA-256 (64 lowercase hex) of `req/<id>` exactly as the listener read it (`Request.digest`); for a question `answer <digest>` and then one base64 line per question (see below) |
 | `end/<id>` | the helper, before it removes its request | `answered`, `elsewhere`, `gone`, `timeout` or `ignored`; read once by `poll()` |
 
 **Which sessions.** Only the terminal CLI, on a terminal. The helper asks only when the entrypoint is `cli`
@@ -125,8 +125,8 @@ already reads), claude has a tty, and claude's own arguments (`ps -o args=`) hol
 word (`claude -p` from a terminal has the same entrypoint and tty as an interactive session, so the arguments tell). The
 desktop app's Code tab, `claude -p` and SDK runs were never tried live and could stall to the cap, so they are deliberately
 out until they are tried: for them the helper prints nothing at once and Claude Code's own dialog stays. Not asked at all either: input over 256 KB, an event that isn't PermissionRequest, a tool called
-AskUserQuestion or ExitPlanMode (a question and a plan, not plain permissions; not tried live), a tool name with a control
-character or over 200 bytes. claude's pid is `CLAUDE_PID` when it names a live process, else the first ancestor that isn't a
+ExitPlanMode (a plan: not tried live), a tool name with a control
+character or over 200 bytes. A question (AskUserQuestion) is asked, and answered another way: see "Answering a question". claude's pid is `CLAUDE_PID` when it names a live process, else the first ancestor that isn't a
 shell (`Request.claudePid`; `tty` from `ps`).
 
 **What the helper does.** Nobody listening (a missing or stale heartbeat, a dead pid, any folder or file that isn't a real
@@ -182,6 +182,48 @@ heartbeat is renewed on the main queue (`beatQueue`), so an app whose main threa
 pass another queue only where there is no main run loop. `Request.toolInput` is the tool's input whole, as compact JSON text;
 `toolInputObject` parses it. Still to confirm live: that Claude Code ignores a hook's answer after the session moved on (the
 helper never sends one it knows is stale), and how a desktop Code tab, `claude -p` and an SDK run behave before they are let in.
+
+**Answering a question (AskUserQuestion).** The one permission entry already has no matcher, so a question reaches the
+helper like any request; only the early exit for it is gone (a plan, ExitPlanMode, is still never asked). Claude Code's
+documented form: the hook allows the call and hands back `updatedInput`, the original questions plus `answers`, each
+question's text mapped to the chosen option's label (several labels joined with `, `; a typed answer is its own text);
+"allow" alone is not enough for these tools. Tried live (2.1.335): a hook that waited 8 s and then allowed with answers
+left the question dialog usable in the terminal meanwhile, closed it by itself on the answer, and Claude continued with it.
+Not tried live: a typed answer, several choices, several questions in one call, a person answering in the terminal first.
+
+- **The answer form** (`ans/<id>`, `Waiting.Ask.answerForm(digest:answers:)`): `answer <digest>`, then one line for each
+  question in the order of `tool_input.questions`, each the answer as UTF-8 in base64 (standard alphabet, padded, no line
+  breaks). The digest is the request's, as for allow and deny. Limits: 1 to 4 answers (`maxQuestions`), each at most 2000
+  bytes (`maxAnswerBytes`), not empty or blank, no control character (an answer is one line: a typed answer with a line
+  break is refused, not changed), the file at most 16 KB (`maxAnswerFile`; `allow` and `deny` are as short as ever, anything longer than them is ignored).
+  For a question `allow` and `deny` are ignored (`ignored`), and for any other tool the answer form is.
+- **What the helper prints**: `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow",
+  "updatedInput":<the tool's input as it came, plus "answers">}}}`. It is built by `/usr/bin/osascript -l JavaScript`
+  (JSON.parse and JSON.stringify; the request goes in on its input, the answers as base64 arguments, so nothing is parsed
+  by key path, where a dot in a question breaks plutil). The keys of `answers` are the request's own question texts, never
+  the app's; every question needs an answer; two questions with one text, a count that differs, a line that isn't base64 or
+  UTF-8, or a tool input of another shape print nothing (`ignored`), and Claude Code's dialog stays usable in the terminal.
+  The output is plain ASCII (every non-ASCII character as a `\uXXXX` escape), so the locale can't spoil it. A build that
+  hangs is stopped after 15 s. A copy of the request is kept next to it only while the build runs and is removed at every end.
+- **Every guard is the same**: the digest of exactly the bytes the helper wrote, the second look at claude, the heartbeat
+  and `moved()` before anything is printed, the cleanup and its mark, the heartbeat, the cap (cap 0: no deadline). The
+  answer is built with the signals live, so a No or Esc in the terminal in the middle of it ends the request as before.
+- **Whether `moved()` sees a question dialog the way it sees a permission one is not known.** It watches the session's
+  status file: `waiting` seen and then `busy` or `idle` ends the request. Claude Code writes `waiting` for a permission
+  dialog; that it does so for the question dialog too has not been tried live. If it doesn't, the request still ends on
+  SIGTERM (a No or Esc), on claude's exit, on the app stopping, and on the transcript's `tool_result` line, which is how
+  a Yes-style answer in the terminal would be noticed, a few seconds late.
+- **For the app**: `Request.isQuestion`, `Request.questions` (text, header, options with label and description,
+  `multiSelect`, in the order the answers go; nil for a question that can't be answered: none or over four, a repeated
+  or empty text, an option with no label), `Question.answer(choosing:)` (the label, or the labels joined with `, ` in the
+  order of the options; refuses an unknown label, a repeat, none, or two for a single choice), `Question.answer(typed:)`,
+  and `Listener.answer(id:answers:)` (one answer per question; refused, nothing written, for a permission, a count that
+  differs or an answer `answerForm` refuses; and `answer(id:_:)` is refused for a question).
+- **Questions are listed only when a caller asks.** `Listener(folder:includesQuestions:)` is off by default: `poll()` and
+  the `Update` of a listener built the old way hold permission requests only, as before. Such a listener leaves a question's
+  file alone, never lists or answers it, and takes its end mark without a word. The helper asks a question whenever an app
+  listens, so an app that doesn't list questions leaves them to Claude Code's own dialog (the request just waits there
+  until the session moves on). `Request.parse` is a parser of one file and reads a question like any other request.
 
 ## cl_quick fit
 
