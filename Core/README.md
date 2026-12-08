@@ -48,12 +48,16 @@ app's pick ever names it: whether it has room isn't known, and switching to it m
 
 `Pace` is the one pace rule of both apps (no colours, no views; `now` is a parameter). `Pace.elapsed(resets, window, now:)`
 is the share, 0…100, of a window that has gone (the window's length minus the time left to the reset, clamped; nil with no
-reset), with `Pace.fiveHourWindow` (5 h) and `Pace.weekWindow` (7 days). `Pace.verdict(used:elapsed:)` is `ahead` (used
-minus gone over +10), `spare` (under −10) or `on` (exactly ±10 too), `Verdict.words` "ahead of pace", "room to spare", "on
-pace". `Pace.shown(used:elapsed:stale:)` is the verdict only when a chip shows: a reset known, a fresh number, at least 1%
+reset, and with a window of 0 or less or one that isn't finite), with `Pace.fiveHourWindow` (5 h) and
+`Pace.weeklyWindow` (7 days). `Pace.verdict(used:elapsed:)` is `ahead` (used minus gone over +10), `spare` (under −10) or
+`onPace` (exactly ±10 too), `Verdict.words` "ahead of pace", "room to spare", "on pace". `Pace.shown(used:elapsed:stale:)` is the verdict only when a chip shows: a reset known, a fresh number, at least 1%
 of the window gone, used (rounded) under 100. `Pace.gone` ("31% of the window gone", rounded to a whole percent) and
 `Pace.spoken(used:elapsed:stale:)` (that, plus ", " and the verdict's words where the chip shows; nil without a reset or
-for an old number) are the spoken form.
+for an old number) are the spoken form; `gone` holds its share to 0…100 and says 0 for one that isn't finite.
+
+Difference from cl_audit today: its VoiceOver text (`Sources/PanelDesigns.swift`, `spoken`) leaves out the "of the window
+gone" words when the limit is full; `Pace.spoken` says them (a full limit shows no chip, so only the share is spoken). So
+cl_audit's VoiceOver text for a full limit changes when it adopts the kit, and that is intended.
 
 ## Differences from cl_quick
 
