@@ -13,6 +13,7 @@ vendored copy of cl_kit. `Sources/…` paths below are cl_audit's.
 | `Headline.swift` | `Headline`: whose numbers a profile's headline may show, and how. `Headline.of(owner, signedIn:, readAt:, now:, ages:)` takes `Owner` (the account in use, the sign-in's, the reading's and the label's as `AccountIdentity`, or a resolver's own `differs`; another profile has the account; stale; unconfirmed) and `Ages` (`freshFor`, `hiddenAfter`, `datedFullStays`) and answers `Answer` (`otherReading`, `split`, `unconfirmed`, `signedIn`, `age`; `numbers(split:)`, `plan(split:)`, `readTime`, `acts`, and `limit(_:resets:readAt:split:now:)` for each limit). `Headline.split`, `otherReading` and `age` are its parts |
 | `Display.swift` | `ProfileDisplay`: the one "what to show" value per profile, `ProfileDisplay.make(answer, read:, sign:, otherAccount:, inUse:, clash:, note:, splitTo:, ages:, now:)` from the headline's answer and what the caller read. It carries `usage` (each limit as the answer lets it show) or `none` (why: `notRead`, `expired`, `signedOut`, `otherReading`, `split`, `hidden`), `readAt`, `tier` (`fresh`, `lastKnown`, `stale`: grey past `Ages.greyAfter`, else, or when it is below `freshFor`, as soon as last known), `full` (only numbers that act; `full(now:)` drops it once its reset passes, for drawing), `lamp`, `key` (`logIn`, `logInCode(to:)`), `line` (`unconfirmed`, `split`, the caller's `given`), `clash` (the other profile's id and name), `split`, `sign`, `otherAccount`; `grey`, `level(_:)`, `needsLogin`. No words: each app says it |
 | `TimeWords.swift` | `TimeWords` (`when`, `back`, `countdown`, with a calendar parameter; always written in the Gregorian calendar, only the time zone is the caller's) and `Level`, the one colour level |
+| `Pace.swift` | `Pace`: how far through its window a limit is against how much of it is used (see Pace below) |
 
 Since 26.11.11 the core holds no sign-in at all: a stored sign-in is ClaudeAuth's (Auth/StoredSignIn.swift), and
 reading a stored item's text is cl_audit's own.
@@ -42,6 +43,17 @@ its decoder when no clock is in `userInfo[StandbyAccount.now]`), a caller that n
 
 The rule for an account remembered by its address only (no seat yet): it is listed and can be picked by hand, but no
 app's pick ever names it: whether it has room isn't known, and switching to it moves nothing.
+
+## Pace
+
+`Pace` is the one pace rule of both apps (no colours, no views; `now` is a parameter). `Pace.elapsed(resets, window, now:)`
+is the share, 0…100, of a window that has gone (the window's length minus the time left to the reset, clamped; nil with no
+reset), with `Pace.fiveHourWindow` (5 h) and `Pace.weekWindow` (7 days). `Pace.verdict(used:elapsed:)` is `ahead` (used
+minus gone over +10), `spare` (under −10) or `on` (exactly ±10 too), `Verdict.words` "ahead of pace", "room to spare", "on
+pace". `Pace.shown(used:elapsed:stale:)` is the verdict only when a chip shows: a reset known, a fresh number, at least 1%
+of the window gone, used (rounded) under 100. `Pace.gone` ("31% of the window gone", rounded to a whole percent) and
+`Pace.spoken(used:elapsed:stale:)` (that, plus ", " and the verdict's words where the chip shows; nil without a reset or
+for an old number) are the spoken form.
 
 ## Differences from cl_quick
 
