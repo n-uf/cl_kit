@@ -612,7 +612,7 @@ do {
 // ============ 11. pace: the share of a window gone, the verdict, when a chip shows, and the spoken words ============
 do {
     func near(_ a: Double?, _ b: Double, _ eps: Double = 1e-9) -> Bool { a.map { abs($0 - b) < eps } ?? false }
-    let five = Pace.fiveHourWindow, week = Pace.weekWindow
+    let five = Pace.fiveHourWindow, week = Pace.weeklyWindow
     check(five == 18_000 && week == 604_800, "the windows: 5 hours and 7 days")
     // elapsed: at the start, mid-window, a reset passed, a reset farther than the window, none
     check(near(Pace.elapsed(t0.addingTimeInterval(five), five, now: t0), 0), "elapsed: a reset a whole window away is 0")
@@ -623,23 +623,31 @@ do {
     check(near(Pace.elapsed(t0.addingTimeInterval(2 * five), five, now: t0), 0), "elapsed: a reset farther than the window is 0 (clamped)")
     check(Pace.elapsed(nil, five, now: t0) == nil && Pace.elapsed(t0, 0, now: t0) == nil && Pace.elapsed(t0, -1, now: t0) == nil,
           "elapsed: no reset, or a window that is not positive, is nil")
+    check(Pace.elapsed(Date(timeIntervalSince1970: .nan), five, now: t0) == nil && Pace.elapsed(t0, five, now: Date(timeIntervalSince1970: .nan)) == nil,
+          "elapsed: a NaN date is nil, not NaN")
+    check(Pace.elapsed(t0.addingTimeInterval(100), .infinity, now: t0) == nil && Pace.elapsed(t0.addingTimeInterval(100), .nan, now: t0) == nil,
+          "elapsed: an infinite or NaN window is nil, not 100")
+    check(Pace.gone(.nan) == "0% of the window gone" && Pace.gone(.infinity) == "0% of the window gone" && Pace.gone(-.infinity) == "0% of the window gone"
+          && Pace.gone(1e20) == "100% of the window gone" && Pace.gone(-5) == "0% of the window gone", "gone: not finite is 0, the rest held to 0…100, no trap")
+    check(Pace.spoken(used: 5, elapsed: .nan, stale: false) == "0% of the window gone", "spoken: a NaN share doesn't trap")
 
     // the verdict: strict at exactly ±10 points, and just beyond each
-    check(Pace.verdict(used: 50, elapsed: 40) == .on && Pace.verdict(used: 30, elapsed: 40) == .on, "verdict: exactly +10 and −10 are on pace")
+    check(Pace.verdict(used: 50, elapsed: 40) == .onPace && Pace.verdict(used: 30, elapsed: 40) == .onPace, "verdict: exactly +10 and −10 are on pace")
     check(Pace.verdict(used: 50.1, elapsed: 40) == .ahead && Pace.verdict(used: 51, elapsed: 40) == .ahead, "verdict: just over +10 is ahead")
     check(Pace.verdict(used: 29.9, elapsed: 40) == .spare && Pace.verdict(used: 29, elapsed: 40) == .spare, "verdict: just under −10 is spare")
-    check(Pace.verdict(used: 40, elapsed: 40) == .on && Pace.verdict(used: 0, elapsed: 0) == .on, "verdict: level is on pace")
-    check(Pace.Verdict.ahead.words == "ahead of pace" && Pace.Verdict.on.words == "on pace" && Pace.Verdict.spare.words == "room to spare",
+    check(Pace.verdict(used: 40, elapsed: 40) == .onPace && Pace.verdict(used: 0, elapsed: 0) == .onPace, "verdict: level is on pace")
+    check(Set([Pace.Verdict.ahead, .onPace, .spare, .ahead]).count == 3, "Verdict is Hashable")
+    check(Pace.Verdict.ahead.words == "ahead of pace" && Pace.Verdict.onPace.words == "on pace" && Pace.Verdict.spare.words == "room to spare",
           "the verdict's words")
 
     // when the chip shows, and each reason it doesn't
-    check(Pace.shown(used: 38, elapsed: 31, stale: false) == .on && Pace.shown(used: 71, elapsed: 48, stale: false) == .ahead
+    check(Pace.shown(used: 38, elapsed: 31, stale: false) == .onPace && Pace.shown(used: 71, elapsed: 48, stale: false) == .ahead
           && Pace.shown(used: 22, elapsed: 64, stale: false) == .spare, "shown: a fresh number with a reset and a begun window shows its verdict")
     check(Pace.shown(used: 38, elapsed: 31, stale: true) == nil, "shown: an old number shows no chip")
     check(Pace.shown(used: nil, elapsed: 31, stale: false) == nil, "shown: no number, no chip")
     check(Pace.shown(used: 38, elapsed: nil, stale: false) == nil, "shown: no reset known, no chip")
     check(Pace.shown(used: 5, elapsed: 0.9, stale: false) == nil && Pace.shown(used: 5, elapsed: 0, stale: false) == nil
-          && Pace.shown(used: 5, elapsed: 1, stale: false) == .on, "shown: under 1% of the window gone: no chip; at 1% it shows")
+          && Pace.shown(used: 5, elapsed: 1, stale: false) == .onPace, "shown: under 1% of the window gone: no chip; at 1% it shows")
     check(Pace.shown(used: 100, elapsed: 50, stale: false) == nil && Pace.shown(used: 99.5, elapsed: 50, stale: false) == nil
           && Pace.shown(used: 99.4, elapsed: 50, stale: false) == .ahead, "shown: used rounding to 100 shows no chip; 99.4 still does")
 
@@ -656,8 +664,11 @@ do {
     check(Pace.spoken(used: 40, elapsed: nil, stale: false) == nil && Pace.spoken(used: 40, elapsed: 30, stale: true) == nil,
           "spoken: no reset or an old number says nothing")
 
-    // the two apps' own maths, copied from their code (cl_audit Sources/StatusFace.swift `elapsed` and Modules/audit_ui/TimeGone.swift
-    // `PaceVerdict.of`; cl_quick Sources/Pace.swift `QCPace`), give the kit's numbers for the same inputs
+    // A snapshot, not a guarantee: these are copies of the two apps' maths as they stood when the kit's Pace was written
+    // (cl_audit Sources/StatusFace.swift `elapsed` and Modules/audit_ui/TimeGone.swift `PaceVerdict.of`; cl_quick
+    // Sources/Pace.swift `QCPace`). They show the kit gives the same numbers for the same inputs today; the apps can change
+    // their own copies without these checks noticing. The agreement is proven only once both apps delete their copies and
+    // call the kit.
     func auditElapsed(_ resets: Date?, _ window: TimeInterval, now: Date) -> Double? {
         guard let resets, window > 0 else { return nil }
         return min(max(1 - resets.timeIntervalSince(now) / window, 0), 1) * 100
@@ -665,12 +676,12 @@ do {
     func auditVerdict(percent: Double?, elapsed: Double?, stale: Bool = false) -> Pace.Verdict? {
         guard !stale, let p = percent, let e = elapsed, !AtLimit.isFull(p), e >= 1 else { return nil }
         let d = p - e
-        return d > 10 ? .ahead : d < -10 ? .spare : .on
+        return d > 10 ? .ahead : d < -10 ? .spare : .onPace
     }
     func quickShown(used: Double?, elapsed: Double?, stale: Bool) -> Pace.Verdict? {
         guard !stale, used != nil, let elapsed, elapsed >= 1, let used, used.rounded() < 100 else { return nil }
         let d = used - elapsed
-        return d > 10.0 ? .ahead : d < -10.0 ? .spare : .on
+        return d > 10.0 ? .ahead : d < -10.0 ? .spare : .onPace
     }
     func quickSpoken(used: Double?, elapsed: Double?, stale: Bool) -> String? {
         guard !stale, let elapsed else { return nil }
