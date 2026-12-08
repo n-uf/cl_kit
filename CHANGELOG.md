@@ -3,6 +3,23 @@
 All notable changes to cl_kit are listed here, newest first. Calendar versions, `YY.M.R`, tagged `vYY.M.R` (see README ▸
 Versions and release).
 
+## 26.12.3
+
+**ProfileCore: `Pace`, the one pace rule for cl_audit and cl_quick.** Foundation only, no colours, no UI. An addition; nothing
+else changes.
+
+- `elapsed(_:_:now:)`: the share of a limit's window already gone, 0…100. It is nil with no reset time, or with a window of
+  0 or less or one that isn't finite, and nil for a reset date that gives a share that isn't finite (no trap on NaN or
+  infinity). Windows: `fiveHourWindow` (5 h) and `weeklyWindow` (7 days).
+- `Verdict` (`ahead`, `onPace`, `spare`; Hashable) with `words`: "ahead of pace", "on pace", "room to spare".
+  `verdict(used:elapsed:)` is ahead past +10 points, spare past −10, on pace at the edges.
+- `shown(used:elapsed:stale:)`: when an app shows the pace chip. Not when a number is missing, the reading is stale, under
+  1% of the window is gone, or the limit is full (`AtLimit.isFull`).
+- `gone(_:)` ("N% of the window gone", rounded to the nearest whole number, held to 0…100) and `spoken(used:elapsed:stale:)`
+  for VoiceOver: the gone words, plus the verdict's words only when the chip shows.
+- Adopting it changes cl_audit's VoiceOver text for a full limit: it will say the gone words, which it leaves out today
+  (README ▸ Pace).
+
 ## 26.12.2
 
 **`Waiting.Ask`: a question (the AskUserQuestion tool) can be answered from an app's buttons.** The kit's part of cl_quick's
