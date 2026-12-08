@@ -609,5 +609,116 @@ do {
           "another reading, an unconfirmed owner (no split, never acting) and a sign-in gone still win over the opt-in")
 }
 
+// ============ 11. pace: the share of a window gone, the verdict, when a chip shows, and the spoken words ============
+do {
+    func near(_ a: Double?, _ b: Double, _ eps: Double = 1e-9) -> Bool { a.map { abs($0 - b) < eps } ?? false }
+    let five = Pace.fiveHourWindow, week = Pace.weekWindow
+    check(five == 18_000 && week == 604_800, "the windows: 5 hours and 7 days")
+    // elapsed: at the start, mid-window, a reset passed, a reset farther than the window, none
+    check(near(Pace.elapsed(t0.addingTimeInterval(five), five, now: t0), 0), "elapsed: a reset a whole window away is 0")
+    check(near(Pace.elapsed(t0.addingTimeInterval(five / 2), five, now: t0), 50), "elapsed: mid-window is 50")
+    check(near(Pace.elapsed(t0.addingTimeInterval(week - 3 * 86400), week, now: t0), 3 / 7 * 100), "elapsed: a week with 4 days to go is 3/7")
+    check(near(Pace.elapsed(t0, five, now: t0), 100) && near(Pace.elapsed(t0.addingTimeInterval(-600), five, now: t0), 100),
+          "elapsed: at the reset and past it is 100")
+    check(near(Pace.elapsed(t0.addingTimeInterval(2 * five), five, now: t0), 0), "elapsed: a reset farther than the window is 0 (clamped)")
+    check(Pace.elapsed(nil, five, now: t0) == nil && Pace.elapsed(t0, 0, now: t0) == nil && Pace.elapsed(t0, -1, now: t0) == nil,
+          "elapsed: no reset, or a window that is not positive, is nil")
+
+    // the verdict: strict at exactly ±10 points, and just beyond each
+    check(Pace.verdict(used: 50, elapsed: 40) == .on && Pace.verdict(used: 30, elapsed: 40) == .on, "verdict: exactly +10 and −10 are on pace")
+    check(Pace.verdict(used: 50.1, elapsed: 40) == .ahead && Pace.verdict(used: 51, elapsed: 40) == .ahead, "verdict: just over +10 is ahead")
+    check(Pace.verdict(used: 29.9, elapsed: 40) == .spare && Pace.verdict(used: 29, elapsed: 40) == .spare, "verdict: just under −10 is spare")
+    check(Pace.verdict(used: 40, elapsed: 40) == .on && Pace.verdict(used: 0, elapsed: 0) == .on, "verdict: level is on pace")
+    check(Pace.Verdict.ahead.words == "ahead of pace" && Pace.Verdict.on.words == "on pace" && Pace.Verdict.spare.words == "room to spare",
+          "the verdict's words")
+
+    // when the chip shows, and each reason it doesn't
+    check(Pace.shown(used: 38, elapsed: 31, stale: false) == .on && Pace.shown(used: 71, elapsed: 48, stale: false) == .ahead
+          && Pace.shown(used: 22, elapsed: 64, stale: false) == .spare, "shown: a fresh number with a reset and a begun window shows its verdict")
+    check(Pace.shown(used: 38, elapsed: 31, stale: true) == nil, "shown: an old number shows no chip")
+    check(Pace.shown(used: nil, elapsed: 31, stale: false) == nil, "shown: no number, no chip")
+    check(Pace.shown(used: 38, elapsed: nil, stale: false) == nil, "shown: no reset known, no chip")
+    check(Pace.shown(used: 5, elapsed: 0.9, stale: false) == nil && Pace.shown(used: 5, elapsed: 0, stale: false) == nil
+          && Pace.shown(used: 5, elapsed: 1, stale: false) == .on, "shown: under 1% of the window gone: no chip; at 1% it shows")
+    check(Pace.shown(used: 100, elapsed: 50, stale: false) == nil && Pace.shown(used: 99.5, elapsed: 50, stale: false) == nil
+          && Pace.shown(used: 99.4, elapsed: 50, stale: false) == .ahead, "shown: used rounding to 100 shows no chip; 99.4 still does")
+
+    // the spoken words: rounded to the nearest whole percent, the verdict only where the chip shows
+    check(Pace.gone(41.4) == "41% of the window gone" && Pace.gone(41.6) == "42% of the window gone"
+          && Pace.gone(0.4) == "0% of the window gone" && Pace.gone(99.6) == "100% of the window gone", "gone: rounded to the nearest whole percent")
+    check(Pace.spoken(used: 41, elapsed: 41.4, stale: false) == "41% of the window gone, on pace", "spoken: 41.4 with the chip: \(Pace.spoken(used: 41, elapsed: 41.4, stale: false) ?? "nil")")
+    check(Pace.spoken(used: 10, elapsed: 41.6, stale: false) == "42% of the window gone, room to spare", "spoken: 41.6 rounds up, room to spare")
+    check(Pace.spoken(used: 80, elapsed: 41.4, stale: false) == "41% of the window gone, ahead of pace", "spoken: ahead of pace")
+    check(Pace.spoken(used: 5, elapsed: 0.4, stale: false) == "0% of the window gone", "spoken: 0.4: the share alone (under 1%, no chip)")
+    check(Pace.spoken(used: 50, elapsed: 99.6, stale: false) == "100% of the window gone, room to spare", "spoken: 99.6 rounds to 100")
+    check(Pace.spoken(used: 100, elapsed: 70, stale: false) == "70% of the window gone", "spoken: 100% used: the share alone")
+    check(Pace.spoken(used: nil, elapsed: 30, stale: false) == "30% of the window gone", "spoken: no number: the share alone")
+    check(Pace.spoken(used: 40, elapsed: nil, stale: false) == nil && Pace.spoken(used: 40, elapsed: 30, stale: true) == nil,
+          "spoken: no reset or an old number says nothing")
+
+    // the two apps' own maths, copied from their code (cl_audit Sources/StatusFace.swift `elapsed` and Modules/audit_ui/TimeGone.swift
+    // `PaceVerdict.of`; cl_quick Sources/Pace.swift `QCPace`), give the kit's numbers for the same inputs
+    func auditElapsed(_ resets: Date?, _ window: TimeInterval, now: Date) -> Double? {
+        guard let resets, window > 0 else { return nil }
+        return min(max(1 - resets.timeIntervalSince(now) / window, 0), 1) * 100
+    }
+    func auditVerdict(percent: Double?, elapsed: Double?, stale: Bool = false) -> Pace.Verdict? {
+        guard !stale, let p = percent, let e = elapsed, !AtLimit.isFull(p), e >= 1 else { return nil }
+        let d = p - e
+        return d > 10 ? .ahead : d < -10 ? .spare : .on
+    }
+    func quickShown(used: Double?, elapsed: Double?, stale: Bool) -> Pace.Verdict? {
+        guard !stale, used != nil, let elapsed, elapsed >= 1, let used, used.rounded() < 100 else { return nil }
+        let d = used - elapsed
+        return d > 10.0 ? .ahead : d < -10.0 ? .spare : .on
+    }
+    func quickSpoken(used: Double?, elapsed: Double?, stale: Bool) -> String? {
+        guard !stale, let elapsed else { return nil }
+        let gone = "\(Int(elapsed.rounded()))% of the window gone"
+        guard let pace = quickShown(used: used, elapsed: elapsed, stale: stale) else { return gone }
+        return gone + ", " + pace.words
+    }
+    // fixtures: (seconds left to the reset, window, the share both apps give)
+    let fixtures: [(Double, TimeInterval, Double)] = [
+        (18_000, 18_000, 0), (9_000, 18_000, 50), (10_800, 18_000, 40), (0, 18_000, 100), (-30, 18_000, 100), (40_000, 18_000, 0),
+        (604_800, 604_800, 0), (302_400, 604_800, 50),
+    ]
+    for (left, window, want) in fixtures {
+        let resets = t0.addingTimeInterval(left)
+        check(near(Pace.elapsed(resets, window, now: t0), want) && near(auditElapsed(resets, window, now: t0), want),
+              "fixture: \(left) s left of \(window) s is \(want) in the kit and in cl_audit's formula")
+    }
+    // 4 days left of a week: 3/7 of it gone (42.857…)
+    check(near(Pace.elapsed(t0.addingTimeInterval(345_600), week, now: t0), 300.0 / 7) && near(auditElapsed(t0.addingTimeInterval(345_600), week, now: t0), 300.0 / 7),
+          "fixture: 4 days left of a week is 300/7 in the kit and in cl_audit's formula")
+    // and over a grid: the same elapsed, the same chip (cl_audit's and cl_quick's), the same spoken words (cl_quick's)
+    var grid = 0, differ: [String] = []
+    let lefts: [Double] = [-100, 0, 100, 179, 180, 900, 4_500, 9_000, 13_500, 17_820, 17_900, 18_000, 25_000]
+    let useds: [Double?] = [nil, 0, 0.4, 5, 29.9, 30, 40, 50, 50.1, 61, 99.4, 99.5, 99.6, 100, 120]
+    for window in [five, week] {
+        for left in lefts {
+            let resets: Date? = left == 25_000 ? nil : t0.addingTimeInterval(left * window / five)
+            let e = Pace.elapsed(resets, window, now: t0)
+            if e != auditElapsed(resets, window, now: t0) { differ.append("elapsed \(left)/\(window)") }
+            for used in useds {
+                for stale in [false, true] {
+                    grid += 1
+                    if Pace.shown(used: used, elapsed: e, stale: stale) != auditVerdict(percent: used, elapsed: e, stale: stale)
+                        || Pace.shown(used: used, elapsed: e, stale: stale) != quickShown(used: used, elapsed: e, stale: stale)
+                        || Pace.spoken(used: used, elapsed: e, stale: stale) != quickSpoken(used: used, elapsed: e, stale: stale) {
+                        differ.append("\(String(describing: used)) of \(String(describing: e)) stale \(stale)")
+                    }
+                }
+            }
+        }
+    }
+    check(grid > 600 && differ.isEmpty, "kit, cl_audit's formula and cl_quick's agree on \(grid) inputs: \(differ.prefix(5))")
+    // cl_quick's own spoken fixtures (its comments and checks): "41% of the window gone, on pace", the share alone at 0% and at 100% used
+    check(quickSpoken(used: 41, elapsed: 41.4, stale: false) == Pace.spoken(used: 41, elapsed: 41.4, stale: false)
+          && quickSpoken(used: 5, elapsed: 0.4, stale: false) == Pace.spoken(used: 5, elapsed: 0.4, stale: false)
+          && quickSpoken(used: 100, elapsed: 70, stale: false) == Pace.spoken(used: 100, elapsed: 70, stale: false),
+          "cl_quick's spoken fixtures equal the kit's")
+}
+
 print("core checks: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
