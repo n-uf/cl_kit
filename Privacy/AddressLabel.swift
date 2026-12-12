@@ -1,11 +1,12 @@
 // AddressLabel: an address on its own line in an alert's accessory view (an NSAlert's text can't blur): the stand-in
-// blurred, the address sharp while the pointer is on it.
+// blurred, the address sharp after a click on it. The pointer being on it shows nothing: it only makes the cursor a
+// pointing hand, the one hint that it can be clicked. With the blur off it is plain text: no click handling, no cursor.
 //
 // Its frame is the stand-in's width, whatever the address and whatever the setting (a longer address is truncated while
 // revealed). Its accessibility label is computed on each call ("hidden address" while blurred), and it follows a change of
-// the app's setting (unless it was given a test override). The reveal ends when the pointer leaves, the alert closes, its
-// window loses focus, the app is deactivated or hidden, a menu starts tracking; and once ended it stays ended until the
-// pointer has left the label (the poll must not take it up again a moment later).
+// the app's setting (unless it was given a test override). A shown address is hidden again by a second click, when the
+// pointer leaves the label, when the alert closes, its window loses focus, the app is deactivated or hidden, a menu starts
+// tracking, or the label leaves its window; once hidden it stays hidden until it is clicked again.
 
 import AppKit
 import Combine
@@ -14,10 +15,8 @@ public final class AddressLabel: NSView {
     public let address: String
     /// A test override of the setting (nil: the app's, AddressPrivacy.shared).
     public let blur: Bool?
-    /// The pointer is on it: drawn readable.
+    /// A click has shown it: drawn readable.
     public private(set) var revealed = false
-    /// A reveal that was cut off (focus lost, menu opened) stays ended until the pointer has left the label.
-    public private(set) var suppressed = false
 
     public static let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
     private let ink = AddressInk(font: AddressLabel.font)
@@ -46,7 +45,14 @@ public final class AddressLabel: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
         // a live label follows the app's setting: drawn again at once (its label is computed on each call)
-        if blur == nil { setting = AddressPrivacy.shared.$blur.sink { [weak self] _ in self?.needsDisplay = true } }
+        if blur == nil {
+            setting = AddressPrivacy.shared.$blur.sink { [weak self] on in
+                guard let self else { return }
+                if !on { self.reveal(false) }               // nothing left to show or hide: no reveal outlives the setting
+                self.needsDisplay = true
+                self.window?.invalidateCursorRects(for: self)
+            }
+        }
     }
     public required init?(coder: NSCoder) { fatalError("not from a nib") }
     deinit { observers.forEach(NotificationCenter.default.removeObserver); poll?.invalidate() }
@@ -61,19 +67,38 @@ public final class AddressLabel: NSView {
         trackingAreas.forEach(removeTrackingArea)
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
     }
-    public override func mouseEntered(with e: NSEvent) { suppressed = false; reveal(true) }
-    public override func mouseExited(with e: NSEvent) { suppressed = false; reveal(false) }
+    // The pointer coming shows nothing (a hint only: the pointing hand, below); the pointer leaving hides.
+    public override func mouseExited(with e: NSEvent) { reveal(false) }
     public func reveal(_ on: Bool) { guard on != revealed else { return }; revealed = on; needsDisplay = true }
 
-    /// The reveal is cut off (focus lost, a menu opened, the alert closing): ended, and kept ended until the pointer leaves.
-    public func cutOff() {
-        if revealed { suppressed = true }
-        reveal(false)
+    // A click on the label shows the address, a second one hides it. It is the label's own: nothing under it gets it (the
+    // window doesn't move with it), and with the blur off it is plain text and passes it on. (An alert's buttons are other
+    // views, so a click here never presses one.)
+    public override var mouseDownCanMoveWindow: Bool { !blurred }
+    public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { blurred }
+    public override func mouseDown(with e: NSEvent) { if !blurred { super.mouseDown(with: e) } }
+    public override func mouseUp(with e: NSEvent) {
+        guard blurred else { return super.mouseUp(with: e) }
+        if bounds.contains(convert(e.locationInWindow, from: nil)) { click() }
+    }
+    /// A click on the label: shows the address, or hides it when it is shown. Nothing with the blur off.
+    public func click() {
+        guard blurred else { return }
+        reveal(!revealed)
+    }
+    /// The pointing hand over the label while the address is hidden by the blur: the one hint that it can be clicked.
+    public override func resetCursorRects() {
+        super.resetCursorRects()
+        if blurred { addCursorRect(bounds, cursor: .pointingHand) }
     }
 
+    /// The reveal is cut off (focus lost, a menu opened, the alert closing): ended, and kept ended until a click.
+    public func cutOff() { reveal(false) }
+
     // A modal alert (NSAlert.runModal) gets no enter and exit from the tracking area above, so while the label is in a
-    // window the pointer's place is also read every 50 ms, in every run loop mode (the modal one included): the address is
-    // readable exactly while the pointer is on the label, its window is on screen and key, and the app is active. The poll
+    // window the pointer's place is also read every 50 ms, in every run loop mode (the modal one included): a shown address
+    // is hidden as soon as the pointer is off the label, or its window is not on screen and key, or the app is not active
+    // (a click is the only thing that shows it, and it comes as an ordinary mouse event in a modal session). The poll
     // stops when the label leaves its window, when its window closes, or when another window takes over the modal session
     // (a hidden or deactivated app only pauses it).
     private var poll: Timer?
@@ -107,16 +132,11 @@ public final class AddressLabel: NSView {
         follow(inWindow: there ? surroundings.pointer(w) : nil)
     }
 
-    /// The pointer at a point of the window (nil: it is nowhere): the address is readable while it is on the label, unless
-    /// the reveal was cut off and the pointer has not left since.
+    /// The pointer at a point of the window (nil: it is nowhere): a shown address is hidden once the pointer is off the label
+    /// (or nowhere). The pointer being on it shows nothing: only a click does.
     public func follow(inWindow p: NSPoint?) {
         let inside = p.map { bounds.contains(convert($0, from: nil)) } ?? false
-        if suppressed {
-            if !inside { suppressed = false }
-            reveal(false)
-            return
-        }
-        reveal(inside)
+        if !inside { reveal(false) }
     }
 
     /// Whether the address is blurred now: the override, or the app's setting.
