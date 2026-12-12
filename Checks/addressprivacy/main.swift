@@ -346,8 +346,26 @@ if #available(macOS 14, *) {
         tries("a Button", inButton(false, plain: false), blur: false, fires: "button")
         tries("a plain Button", inButton(false, plain: true), blur: false, fires: "button")
         tries("a tap row", inRow(false), blur: false, fires: "row")
-        // (a pop-up Menu's label is the exception: its click opens the menu whatever a child's gesture does. Tried by hand in
-        // a scratch harness, a real NSMenu tracking can't be run in a suite: see README ▸ AddressPrivacy)
+        // clickable: false (what a pop-up Menu's label uses): no click handling, so the click reaches the parent, and the address
+        // stays blurred; `revealed` is still the caller's
+        func notClickable<V: View>(_ name: String, _ v: V, fires: String) {
+            let (tw, th) = stage(v)
+            let onAddress = NSPoint(x: 10 + 40, y: th.bounds.midY)
+            let before = picture(th)
+            log = []; click(tw, onAddress)
+            check("clickable: false in \(name): a click on the address fires the \(fires), and the address stays blurred", log == [fires] && picture(th) == before, "\(log)")
+            tw.orderOut(nil)
+        }
+        notClickable("a Button", Button { log.append("button") } label: { HStack(spacing: 0) { BlurredAddress(address: one, clickable: false, blur: true); Text("   pad ") }.contentShape(Rectangle()) }, fires: "button")
+        notClickable("a plain Button", Button { log.append("button") } label: { HStack(spacing: 0) { BlurredAddress(address: one, clickable: false, blur: true); Text("   pad ") }.contentShape(Rectangle()) }.buttonStyle(.plain), fires: "button")
+        notClickable("a tap row", HStack(spacing: 0) { BlurredAddress(address: one, clickable: false, blur: true); Text("   pad ") }.contentShape(Rectangle()).onTapGesture { log.append("row") }, fires: "row")
+        let (cw, ch) = stage(line(revealed: true))
+        let cshown = picture(ch)
+        let (kw, kh) = stage(HStack(spacing: 0) { Text("Account "); BlurredAddress(address: one, revealed: true, clickable: false, blur: true); Text(" end") })
+        check("clickable: false: `revealed` still shows it (the caller decides)", picture(kh) != nil && picture(kh) == cshown)
+        cw.orderOut(nil); kw.orderOut(nil)
+        // (a pop-up Menu's label: its click opens the menu whatever a child's gesture does, so use clickable: false there. Tried
+        // by hand in a scratch harness, a real NSMenu tracking can't be run in a suite: see README ▸ AddressPrivacy)
     }
 
     // accessibility: walk a note with an address and a Menu label; the address is masked, the rest is readable

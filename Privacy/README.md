@@ -46,6 +46,7 @@ the label, the `blur:` parameter of the plain functions. A check never has to to
 ```swift
 BlurredAddress(address: a, size: 12.5)                     // the stand-in blurred; the address after a click on it
 BlurredAddress(address: a, revealed: peeking)              // an outside reveal (a peek, the app's own)
+BlurredAddress(address: a, clickable: false)               // in a pop-up Menu's label: no click, no hand; the click reaches the Menu
 BlurredAddress(address: a, reserve: false)                 // inline in flowing text: as wide as what it draws
 BlurredAddress(address: a, blur: true)                     // test override of the setting
 ```
@@ -66,8 +67,9 @@ BlurredAddress(address: a, blur: true)                     // test override of t
 - **The click is the address's.** A SwiftUI tap on a child wins over the tap of the `Button` or the `onTapGesture` row around
   it, so a click on the address shows it and does not fire the row's action (Checks/addressprivacy proves it for a Button, a
   plain Button and a tap row). A click beside the address still reaches the row. The exception is a pop-up `Menu`: its label
-  opens the menu on every click, a tap on a child included, so an address inside a Menu's label is shown AND the menu opens;
-  keep the address out of a Menu's label if the click must only show it.
+  opens the menu on every click, a tap on a child included, and the menu's tracking then ends the reveal at once. In a
+  Menu's label pass `clickable: false`: no click handling and no pointing hand, the click reaches the parent (the menu
+  opens), and the address stays blurred unless `revealed` (the caller decides). Default `clickable: true`.
 - With the blur off the view is plain text: no click handling, no pointing hand, a click goes to whatever is around it.
 - Accessibility is the setting's alone (`hidden address` while the blur is on, a click or not). There is no "Show address"
   action: with no pointer to leave, a reveal made through VoiceOver would stay on screen until the next cut-off.
