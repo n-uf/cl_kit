@@ -11,22 +11,32 @@ when they take the tag. MenuRows is not touched.
 
 - `BlurredAddress`: the pointer on a hidden address shows nothing; the cursor over it is a pointing hand, the one hint.
   A click shows it. It is hidden again by a second click, the pointer leaving it, a cut-off pointer (`hoverEnded`: focus
-  lost, a menu tracking, the window hidden or closing), the view going away and a change of address (a cut-off reveal
-  stays hidden until the next click). The swap stays instant; the accessibility label still follows the setting, never the
-  reveal. With the blur off there is no click handling and no cursor. There is no "Show address" accessibility action: no
-  pointer would end the reveal.
+  lost, a menu tracking, the window closing, miniaturized, ordered out or covered: a window whose occlusion state no longer
+  holds visible, a tooltip's window excepted), the view going away, a change of address, and `clickable` or the setting
+  turning off (a cut-off reveal stays hidden until the next click). The pointing hand follows where the pointer is: it
+  comes with a setting that turns hiding on under a resting pointer and survives a cut-off. The swap stays instant; the
+  accessibility label still follows the setting, never the reveal. With the blur off there is no click handling and no
+  cursor. There is no "Show address" accessibility action: no pointer would end the reveal.
 - The click is the address's: a tap on the address does not reach the `Button` or `onTapGesture` row around it (proved by a
   check for a Button, a plain Button and a tap row). A pop-up `Menu` is the exception: its label opens on every click, and
   the menu's tracking ends a reveal at once. New `BlurredAddress(clickable: Bool = true)`: with `false` there is no tap
   gesture and no pointing hand, so the click reaches the parent, and the address stays blurred unless `revealed`; use it in
   a Menu's label (checked in a Button, a plain Button and a tap row).
 - `AddressLabel` (an alert's address): the same. A click shows or hides it, the pointer entering shows nothing, the
-  modal-alert poll only hides (pointer off the label, window not key, app not active). `suppressed` is gone (a cut-off reveal
-  stays hidden until a click). With the blur off the label passes a click on.
+  modal-alert poll only hides (pointer off the label, window not key or not visible, app not active), and a click that shows
+  the address starts the poll again if it had stopped. `suppressed` is gone (a cut-off reveal stays hidden until a click).
+  With the blur off the label passes a click on.
 - Renamed, no aliases: `AddressHoverGate` is `AddressRevealGate`; `pointer(_:counter:)` is `click(counter:)` (shows or, when
-  shown by a click, hides) and `pointerLeft()` (hides). `isOn(at:)`, `on`, `peek`, `sync(_:)` and `reset()` stay. An app that
-  reveals an address on its own `onHover` through the gate (a key or a button around it) must change: hovering no longer
-  reveals; `revealed:` and `peek` keep working as the app's own reveal.
+  shown by a click, hides) and `pointerLeft()` (hides). `isOn(at:)`, `on`, `peek`, `sync(_:)` and `reset()` stay.
+- **Migration for an app that revealed an address by hovering through the gate** (a key or a button with an address in its
+  label, its own `@State var gate = AddressHoverGate()`):
+  - Delete the app's outer gate, its `onHover` and its `revealed:` argument. `BlurredAddress` handles its own click and
+    its own cut-offs; the app has nothing to pass.
+  - Never call `click()` from an `onHover`: that would put hovering back (and a hover that enters and leaves would toggle it).
+  - A click on the address inside a key no longer fires the key; a click beside the address still does. If the key must
+    fire wherever it is clicked, keep the address out of its label or pass `clickable: false`.
+  - In a pop-up `Menu`'s label pass `clickable: false` (the click opens the menu, whose tracking would end a reveal at once).
+  - `revealed:` and `peek` keep working as the app's own reveal (a press-to-show key, say).
 - Checks: the gate, real mouse events into a hosting view (show, second click, cut-off, address change, view gone, blur off,
   Button, plain Button, tap row) and into an `AddressLabel`.
 
