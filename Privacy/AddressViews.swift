@@ -102,8 +102,9 @@ public struct BlurredAddress: View {
             syncHand(inside: inside)
         }
         .onChange(of: privacy.hoverEnded) { gate.sync($0); pointerInside = false; syncHand(inside: false) }
-        .onChange(of: blurred) { on in if !on { gate.reset() }; syncHand() }
-        .onChange(of: clickable) { on in if !on { gate.reset() }; syncHand() }
+        // (the new value is the one handed in: the closure's own `blurred` and `clickable` may still be the old body's)
+        .onChange(of: blurred) { on in if !on { gate.reset() }; hand(pointerInside && on && clickable) }
+        .onChange(of: clickable) { on in if !on { gate.reset() }; hand(pointerInside && blurred && on) }
         .onChange(of: address) { _ in gate.reset() }
         .onDisappear { pointerInside = false; syncHand(inside: false); gate.reset() }
         .transaction { $0.animation = nil }

@@ -64,7 +64,8 @@ BlurredAddress(address: a, blur: true)                     // test override of t
   `AddressPrivacy.shared.hoverEnded` counts them, `AddressRevealGate` reads it; a cut-off reveal stays hidden until the
   next click). The hand follows the pointer's place (kept from onHover), so it appears when a setting turns
   hiding on under a resting pointer; a cut-off takes it away until the pointer comes back in; each push of it has its pop. Nothing stays readable once the user
-  looks away. An app calls `AddressPrivacy.shared.endHover()` for any other case. `AddressRevealGate` has `click()`,
+  looks away. A cut-off counts for the whole app: another of its windows closing or going out of sight (a popover, say) ends
+  every reveal too, and one click brings the address back. An app calls `AddressPrivacy.shared.endHover()` for any other case. `AddressRevealGate` has `click()`,
   `pointerLeft()`, `sync(_:)`, `reset()` and `peek` (an outside reveal that a click, the pointer and a cut-off pointer leave
   alone). (It was `AddressHoverGate` with `pointer(_:)` until the click change: no alias is kept.)
 - **The click is the address's.** A SwiftUI tap on a child wins over the tap of the `Button` or the `onTapGesture` row around
@@ -136,10 +137,10 @@ the address after a click on it (the pointer on it only makes the cursor a point
 whatever the address and the setting. It works while the alert runs modally (the tracking area gets no enter or exit then, so
 the label reads the pointer's place every 50 ms in every run loop mode, while its window is shown and key and the app active,
 and hides a shown address as soon as the pointer is off it). The reveal ends on a second click, when the pointer leaves, the
-alert closes, the window loses focus, the app is deactivated or hidden, or a menu starts tracking, and stays ended until the
-next click. With the blur off it is plain text and passes a click on. An alert's accessory view is no menu item, so the click
+alert closes, its window is ordered out or covered, the window loses focus, the app is deactivated or hidden, or a menu starts
+tracking, and stays ended until the next click. With the blur off it is plain text and passes a click on. An alert's accessory view is no menu item, so the click
 fires nothing else. The poll stops when the label leaves its window, its window closes, or another window takes over the modal session
-(a hidden app only pauses it). Its accessibility label is `hidden address` (computed on each call), and it follows a change
+(a hidden app only pauses it); a click that shows the address starts it again. Its accessibility label is `hidden address` (computed on each call), and it follows a change
 of the app's setting; `blur:` is a test override, and `surroundings` swaps what the poll reads (for checks).
 
 **A menu row** (`NSMenuItem.view`): draw with an `AddressInk`; the row is "readable" while the menu highlights it
@@ -156,8 +157,8 @@ hidden and revealed, and no height jumps; an accessibility walk of a note and of
 what is next to it readable (the AppKit walk is real; SwiftUI builds its accessibility tree only for an assistive client, which
 a headless check has none of, so there the suite asserts the labels the views declare, and walks the tree when one is exposed);
 a reveal ends on app deactivation, window resign/close and menu tracking; the click: real mouse events into a hosting view
-(in an invisible borderless window far off screen) show the address, a second click, a cut-off pointer, a change of address or the
-view going away hide it, a click in a Button, a plain Button and a tap row never reaches them, and with the blur off nothing
+(in an invisible borderless window far off screen) show the address, a second click, a cut-off pointer or a change of
+address hide it, a view put back starts hidden, a click in a Button, a plain Button and a tap row never reaches them, and with the blur off nothing
 happens (the pointer's coming and going can't be driven headless: the gate's own checks hold what `onHover` hands it); the
 setting is a value
 (an instance never touches the shared one, `apply(blur:)` writes nothing, the module reads no key of its own).
