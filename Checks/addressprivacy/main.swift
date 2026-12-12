@@ -306,16 +306,80 @@ if #available(macOS 14, *) {
         click(w, mid)
         h.rootView = AnyView(EmptyView()); spin(0.2)
         h.rootView = AnyView(line().padding(10).environment(\.colorScheme, .dark)); spin(0.2)
-        check("click: the view going away hides it (it is hidden when it is back)", picture(h) == rest)
+        // (SwiftUI's @State dies with the view, so this only shows that a view taken out and put back starts hidden; what
+        // onDisappear adds, for a view kept alive, is the same `reset()` the gate's own check holds)
+        check("click: a view taken out of the tree and put back starts hidden", picture(h) == rest)
+        // a window that goes away with no event we watch (not key, ordered out, covered): its occlusion state ends the reveal
+        click(w, mid)
+        check("click: (staged again) a click shows the address", picture(h) == shown)
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: w)      // w is not visible (offscreen)
+        spin(0.2)
+        check("click: a window whose occlusion state no longer holds visible ends the reveal (it is hidden when the window returns)",
+              !w.occlusionState.contains(.visible) && picture(h) == rest)
+        click(w, mid)
+        let tip = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 50, height: 20), styleMask: [.borderless], backing: .buffered, defer: true)
+        tip.ignoresMouseEvents = true                                      // a tooltip's kind: it can hold no clicked address
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: tip)
+        spin(0.2)
+        check("click: …a window that ignores the mouse (a tooltip) changing its occlusion ends nothing", picture(h) == shown)
+        click(w, mid)
+        check("click: …a click hides it again", picture(h) == rest)
+
+        // a clickable that turns false while the address is shown hides it
+        final class Flag: ObservableObject { @Published var clickable = true }
+        struct Switchable: View {
+            @ObservedObject var flag: Flag
+            var body: some View { HStack(spacing: 0) { Text("Account "); BlurredAddress(address: one, clickable: flag.clickable, blur: true); Text(" end") } }
+        }
+        let flag = Flag()
+        let (fw, fh) = stage(Switchable(flag: flag))
+        let fmid = NSPoint(x: fh.bounds.midX, y: fh.bounds.midY), frest = picture(fh)
+        click(fw, fmid)
+        check("clickable: a click shows it while clickable", picture(fh) == shown)
+        flag.clickable = false; spin(0.3)
+        check("clickable: …turning it false while shown hides it", picture(fh) == frest)
+        flag.clickable = true; spin(0.3)
+        check("clickable: …and turning it true again doesn't bring it back", picture(fh) == frest)
+        fw.orderOut(nil)
+
+        // the shared setting going off and on while a BlurredAddress (blur: nil, the app's setting) is shown: it is hidden after.
+        // A never-clicked control goes through the same switches (a never-clicked address also looks different after off/on,
+        // so a picture from before is no reference)
+        func throughSwitches(clicked: Bool) -> (Data?, Data?) {
+            AddressPrivacy.shared.apply(blur: true)
+            let (sw, sh) = stage(HStack(spacing: 0) { Text("Account "); BlurredAddress(address: one); Text(" end") })
+            let smid = NSPoint(x: sh.bounds.midX, y: sh.bounds.midY)
+            let before = picture(sh)
+            if clicked { click(sw, smid) }
+            AddressPrivacy.shared.apply(blur: false); spin(0.2)
+            AddressPrivacy.shared.apply(blur: true); spin(0.3)
+            let after = picture(sh)
+            sw.orderOut(nil)
+            return (before, after)
+        }
+        let control = throughSwitches(clicked: false), clickedOne = throughSwitches(clicked: true)
+        check("setting: a shown address is hidden once the shared setting has gone off and on (same picture as a never-clicked control through the same switches)",
+              control.1 != nil && clickedOne.1 == control.1 && clickedOne.0 == control.0)
         w.orderOut(nil)
 
-        // the blur off: plain text, no click handling, no hand
+        // the blur off: plain text, no click handling, no hand. The click is not kept for later either: with the setting off a
+        // click, then the setting on, leaves it hidden (a picture of a plain address at rest can't tell)
         AddressPrivacy.shared.apply(blur: true)
         let (pw, ph) = stage(line(blur: false))
         let plain = picture(ph), pmid = NSPoint(x: ph.bounds.midX, y: ph.bounds.midY)
         click(pw, pmid)
         check("click: with the blur off a click changes nothing (the address is plain, whole, at rest)", picture(ph) == plain && plain != nil)
         pw.orderOut(nil)
+        func offThenOn(click doClick: Bool) -> Data? {
+            AddressPrivacy.shared.apply(blur: false)
+            let (qw, qh) = stage(HStack(spacing: 0) { Text("Account "); BlurredAddress(address: one); Text(" end") })
+            if doClick { click(qw, NSPoint(x: qh.bounds.midX, y: qh.bounds.midY)) }
+            AddressPrivacy.shared.apply(blur: true); spin(0.3)
+            defer { qw.orderOut(nil) }
+            return picture(qh)
+        }
+        let kept = offThenOn(click: true), notKept = offThenOn(click: false)
+        check("click: …a click made while the setting was off is not kept: with it on again it looks as a never-clicked one does", kept != nil && kept == notKept)
 
         // the click is the address's alone: not passed on to the Button or the tap row it sits in (and with the blur off it is)
         func inButton(_ blur: Bool, plain: Bool) -> some View {
@@ -565,6 +629,15 @@ do {
     l1.tick()
     check("poll: another window taking over the modal session stops the poll and ends the reveal", !l1.isPolling && !l1.revealed)
     modal = nil
+    pointer = inside(l1)
+    press(l1)
+    check("poll: a click that shows the address starts the poll again when it had stopped", l1.revealed && l1.isPolling)
+    pointer = outside(l1); spin(0.3)
+    check("poll: …and the pointer off the label then hides it", !l1.revealed)
+    press(l1)
+    NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: host)      // host is never visible
+    spin(0.1)
+    check("poll: its window no longer visible (ordered out, covered) ends the reveal", !host.occlusionState.contains(.visible) && !l1.revealed)
     host.contentView?.addSubview(l1)       // moved out and in again: the poll starts anew
     l1.removeFromSuperview()
     check("poll: the label leaving its window stops the poll, and it is blurred", !l1.isPolling && !l1.revealed)
