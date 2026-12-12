@@ -3,6 +3,31 @@
 All notable changes to cl_kit are listed here, newest first. Calendar versions, `YY.M.R`, tagged `vYY.M.R` (see README ▸
 Versions and release).
 
+## Unreleased
+
+**AddressPrivacy: a hidden address is shown on a click, not on hover.** A breaking API change (the operator's rule,
+2026-12-11, for cl_audit and cl_quick: "show blurred (hidden) emails on click, not on hover as now"); vendoring apps adapt
+when they take the tag. MenuRows is not touched.
+
+- `BlurredAddress`: the pointer on a hidden address shows nothing; the cursor over it is a pointing hand, the one hint.
+  A click shows it. It is hidden again by a second click, the pointer leaving it, a cut-off pointer (`hoverEnded`: focus
+  lost, a menu tracking, the window hidden or closing), the view going away and a change of address (a cut-off reveal
+  stays hidden until the next click). The swap stays instant; the accessibility label still follows the setting, never the
+  reveal. With the blur off there is no click handling and no cursor. There is no "Show address" accessibility action: no
+  pointer would end the reveal.
+- The click is the address's: a tap on the address does not reach the `Button` or `onTapGesture` row around it (proved by a
+  check for a Button, a plain Button and a tap row). A pop-up `Menu` is the exception: its label opens on every click, so an
+  address in a Menu label is shown and the menu opens too.
+- `AddressLabel` (an alert's address): the same. A click shows or hides it, the pointer entering shows nothing, the
+  modal-alert poll only hides (pointer off the label, window not key, app not active). `suppressed` is gone (a cut-off reveal
+  stays hidden until a click). With the blur off the label passes a click on.
+- Renamed, no aliases: `AddressHoverGate` is `AddressRevealGate`; `pointer(_:counter:)` is `click(counter:)` (shows or, when
+  shown by a click, hides) and `pointerLeft()` (hides). `isOn(at:)`, `on`, `peek`, `sync(_:)` and `reset()` stay. An app that
+  reveals an address on its own `onHover` through the gate (a key or a button around it) must change: hovering no longer
+  reveals; `revealed:` and `peek` keep working as the app's own reveal.
+- Checks: the gate, real mouse events into a hosting view (show, second click, cut-off, address change, view gone, blur off,
+  Button, plain Button, tap row) and into an `AddressLabel`.
+
 ## 26.12.3
 
 **ProfileCore: `Pace`, the one pace rule for cl_audit and cl_quick.** Foundation only, no colours, no UI. An addition; nothing

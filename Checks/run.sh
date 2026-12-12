@@ -27,7 +27,7 @@
 #   nokeychain    the kit's libraries as every app builds them: they name no Security API and no `security` tool, and hold
 #                 no session or chat reader
 #   addressprivacy  AddressPrivacy (Privacy/) built on its own and its suite against it alone: a hidden address is the fixed
-#                 stand-in or "hidden address", never part of the real one, in every form; the reveal; the setting as a value.
+#                 stand-in or "hidden address", never part of the real one, in every form; the reveal (a click, never the pointer on it); the setting as a value.
 #                 Its lint first: Apple's frameworks only, no logging, no app named, imported by no layer
 #   menurows      MenuRows (MenuRows/) built on AddressPrivacy, its suite against the two: a hidden address is nowhere in a
 #                 row's words or pixels, only the pointer reveals it, the tick, the note, the item. Its lint first:

@@ -1,5 +1,6 @@
 // The AddressPrivacy module's own checks (Checks/run.sh addressprivacy): only the module (Privacy/), no app code, no window
-// shown, no mouse, no Keychain, nothing written outside Checks/.work. Sample addresses only (example.com and the like,
+// on screen (the click checks use an invisible borderless window far off screen), no real mouse (synthetic events only), no
+// Keychain, nothing written outside Checks/.work. Sample addresses only (example.com and the like,
 // reserved names).
 //
 // What they prove, for every way an app can show an address: with the blur on, what is drawn, put in a sentence or spoken
