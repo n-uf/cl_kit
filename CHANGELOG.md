@@ -3,11 +3,10 @@
 All notable changes to cl_kit are listed here, newest first. Calendar versions, `YY.M.R`, tagged `vYY.M.R` (see README ▸
 Versions and release).
 
-## Unreleased
+## 26.12.4
 
-**AddressPrivacy: a hidden address is shown on a click, not on hover.** A breaking API change (the operator's rule,
-2026-12-11, for cl_audit and cl_quick: "show blurred (hidden) emails on click, not on hover as now"); vendoring apps adapt
-when they take the tag. MenuRows is not touched.
+**AddressPrivacy: a hidden address is shown on a click, not on hover.** A breaking API change; vendoring apps adapt when they
+take the tag. MenuRows is not touched.
 
 - `BlurredAddress`: the pointer on a hidden address shows nothing; the cursor over it is a pointing hand, the one hint.
   A click shows it. It is hidden again by a second click, the pointer leaving it, a cut-off pointer (`hoverEnded`: focus
