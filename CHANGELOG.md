@@ -16,8 +16,10 @@ when they take the tag. MenuRows is not touched.
   reveal. With the blur off there is no click handling and no cursor. There is no "Show address" accessibility action: no
   pointer would end the reveal.
 - The click is the address's: a tap on the address does not reach the `Button` or `onTapGesture` row around it (proved by a
-  check for a Button, a plain Button and a tap row). A pop-up `Menu` is the exception: its label opens on every click, so an
-  address in a Menu label is shown and the menu opens too.
+  check for a Button, a plain Button and a tap row). A pop-up `Menu` is the exception: its label opens on every click, and
+  the menu's tracking ends a reveal at once. New `BlurredAddress(clickable: Bool = true)`: with `false` there is no tap
+  gesture and no pointing hand, so the click reaches the parent, and the address stays blurred unless `revealed`; use it in
+  a Menu's label (checked in a Button, a plain Button and a tap row).
 - `AddressLabel` (an alert's address): the same. A click shows or hides it, the pointer entering shows nothing, the
   modal-alert poll only hides (pointer off the label, window not key, app not active). `suppressed` is gone (a cut-off reveal
   stays hidden until a click). With the blur off the label passes a click on.

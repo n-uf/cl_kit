@@ -16,8 +16,9 @@ import AppKit
 ///
 /// The click belongs to the address: it is not passed on to a Button or an `onTapGesture` row the address sits in (a
 /// SwiftUI tap on a child wins over its parent's; Checks/addressprivacy proves it). The exception is a pop-up `Menu`: its
-/// label can't be kept from opening it, so an address in a Menu's label is shown AND the menu opens. With the blur off the
-/// view is plain text with no click handling and no cursor.
+/// label can't be kept from opening it, so an address in a Menu's label is shown AND the menu opens, and the menu's tracking
+/// ends the reveal at once: there pass `clickable: false` (no click handling, no cursor, the click reaches the parent; the
+/// address stays blurred unless `revealed`). With the blur off the view is plain text with no click handling and no cursor.
 ///
 /// Layout: the view is as wide as the STAND-IN, whatever the address (`reserve`; false where the text flows, in a sentence,
 /// where it is as wide as what it draws). A revealed address longer than that is truncated, a shorter one leaves room: its
@@ -33,13 +34,18 @@ public struct BlurredAddress: View {
     public var size: CGFloat
     public var revealed: Bool
     public var reserve: Bool
+    /// false: no click handling and no pointing hand, so a click reaches the parent (the label of a pop-up `Menu`, where the
+    /// click opens the menu and the menu's tracking would end a reveal at once). The address then stays blurred unless
+    /// `revealed`; the caller decides. Default true.
+    public var clickable: Bool
     public var blur: Bool?
     @State private var gate = AddressRevealGate()
     @State private var handShown = false
     @ObservedObject private var privacy = AddressPrivacy.shared
 
-    public init(address: String, size: CGFloat = 12.5, revealed: Bool = false, reserve: Bool = true, blur: Bool? = nil) {
-        self.address = address; self.size = size; self.revealed = revealed; self.reserve = reserve; self.blur = blur
+    public init(address: String, size: CGFloat = 12.5, revealed: Bool = false, reserve: Bool = true, clickable: Bool = true,
+                blur: Bool? = nil) {
+        self.address = address; self.size = size; self.revealed = revealed; self.reserve = reserve; self.clickable = clickable; self.blur = blur
     }
 
     /// Whether the address is blurred now: the override, or the app's setting.
@@ -82,9 +88,9 @@ public struct BlurredAddress: View {
         }
         .contentShape(Rectangle())
         // a click shows (or hides) it, and goes no further; blur off: no click handling at all
-        .gesture(TapGesture().onEnded { gate.click() }, including: blurred ? .all : .none)
+        .gesture(TapGesture().onEnded { gate.click() }, including: blurred && clickable ? .all : .none)
         .onHover { inside in
-            if inside { hand(blurred) } else { hand(false); gate.pointerLeft() }
+            if inside { hand(blurred && clickable) } else { hand(false); gate.pointerLeft() }
         }
         .onChange(of: privacy.hoverEnded) { gate.sync($0); hand(false) }
         .onChange(of: blurred) { if !$0 { hand(false); gate.reset() } }
