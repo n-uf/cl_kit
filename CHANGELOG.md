@@ -14,7 +14,8 @@ when they take the tag. MenuRows is not touched.
   lost, a menu tracking, the window closing, miniaturized, ordered out or covered: a window whose occlusion state no longer
   holds visible, a tooltip's window excepted), the view going away, a change of address, and `clickable` or the setting
   turning off (a cut-off reveal stays hidden until the next click). The pointing hand follows where the pointer is: it
-  comes with a setting that turns hiding on under a resting pointer and survives a cut-off. The swap stays instant; the
+  comes with a setting that turns hiding on under a resting pointer, and goes at a cut-off until the pointer comes back in
+  (a closing window may report no exit, and the hand would stay over the whole app). The swap stays instant; the
   accessibility label still follows the setting, never the reveal. With the blur off there is no click handling and no
   cursor. There is no "Show address" accessibility action: no pointer would end the reveal.
 - The click is the address's: a tap on the address does not reach the `Button` or `onTapGesture` row around it (proved by a

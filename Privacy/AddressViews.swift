@@ -70,8 +70,9 @@ public struct BlurredAddress: View {
 
     // The pointing hand: the one hint of the click. It is worked out from where the pointer is (`pointerInside`, kept from the
     // enter and exit onHover reports) and whether the address is blurred and clickable: pushed when all three hold, popped
-    // when one stops (the pointer leaving, the blur going off, `clickable` turning false, the view going away). A cut-off
-    // pointer (no exit comes) leaves it as it is, and a change of setting under a resting pointer brings it. Every push is
+    // when one stops (the pointer leaving or cut off, the blur going off, `clickable` turning false, the view going away). A
+    // change of setting under a resting pointer brings it. A cut-off pointer may never report an exit (its window ordered
+    // out), and a hand left pushed would stay over the whole app: it counts as gone until it comes back in. Every push is
     // matched by one pop through `handShown`, whichever path ends it.
     private func hand(_ on: Bool) {
         if on, !handShown { NSCursor.pointingHand.push(); handShown = true }
@@ -100,7 +101,7 @@ public struct BlurredAddress: View {
             if !inside { gate.pointerLeft() }
             syncHand(inside: inside)
         }
-        .onChange(of: privacy.hoverEnded) { gate.sync($0) }
+        .onChange(of: privacy.hoverEnded) { gate.sync($0); pointerInside = false; syncHand(inside: false) }
         .onChange(of: blurred) { on in if !on { gate.reset() }; syncHand() }
         .onChange(of: clickable) { on in if !on { gate.reset() }; syncHand() }
         .onChange(of: address) { _ in gate.reset() }
