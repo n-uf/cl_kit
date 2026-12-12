@@ -9,14 +9,15 @@ text keeps its length and letter shapes (a screenshot gives them back by trying 
 keeps the first letter, a length band and the domain. What is drawn instead is one fixed stand-in
 (`abcdefghijkl@mnopqrst.com`, blurred where a context can blur), and what goes in a sentence is the fixed words
 `hidden address`: the same for every address, never made from one (no letter, no length, no hash, no domain). The real
-address appears only on an explicit reveal: the pointer on it, a "peek" the app asks for, or the app's setting turned off.
+address appears only on an explicit reveal: a click on it, a "peek" the app asks for, or the app's setting turned off. The
+pointer being on it shows nothing.
 
 Built by `scripts/modules.sh` (`kit_build_privacy`) as its own static library (`libAddressPrivacy.a`, module
 `AddressPrivacy`): Foundation, AppKit, CoreImage, Combine and SwiftUI only. `Checks/run.sh addressprivacy` is its own suite (in
 CI); the apps' suites check how they use it.
 
 Files: `AddressText.swift` (Foundation only: the plain forms), `AddressState.swift` (the setting as an observable value,
-the hover gate), `AddressInk.swift` (AppKit drawing), `AddressLabel.swift` (the alert's address), `AddressViews.swift`
+the reveal gate), `AddressInk.swift` (AppKit drawing), `AddressLabel.swift` (the alert's address), `AddressViews.swift`
 (SwiftUI).
 
 ## The setting comes in as a value
@@ -43,8 +44,8 @@ the label, the `blur:` parameter of the plain functions. A check never has to to
 ### 1. View form (SwiftUI): the stand-in under the blur
 
 ```swift
-BlurredAddress(address: a, size: 12.5)                     // the stand-in blurred; the address while the pointer is on it
-BlurredAddress(address: a, revealed: peeking)              // an outside reveal (a peek; a key around it carries the pointer)
+BlurredAddress(address: a, size: 12.5)                     // the stand-in blurred; the address after a click on it
+BlurredAddress(address: a, revealed: peeking)              // an outside reveal (a peek, the app's own)
 BlurredAddress(address: a, reserve: false)                 // inline in flowing text: as wide as what it draws
 BlurredAddress(address: a, blur: true)                     // test override of the setting
 ```
@@ -54,10 +55,22 @@ BlurredAddress(address: a, blur: true)                     // test override of t
 - Instant: there is no cross-fade between hidden and revealed (a recording must not catch a half-blurred frame).
 - Accessibility: it is an element of its own, labelled `hidden address`; what is around it stays readable (never mask a
   container). A reveal never changes what VoiceOver says.
-- A reveal ends when the hover ends, the view disappears, its text changes, the pointer is cut off (the window or the app loses
-  focus, the window closes, a menu starts tracking: `AddressPrivacy.shared.hoverEnded` counts them, `AddressHoverGate` reads it).
-  An app calls `AddressPrivacy.shared.endHover()` for any other case. `AddressHoverGate` also has `peek` (an outside reveal
-  that the pointer and a cut-short hover leave alone) and `reset()`.
+- **A click shows it; hovering never does.** The pointer on a hidden address changes the cursor to a pointing hand, the one
+  hint that it can be clicked, and nothing else. A shown address is hidden again by a second click, by the pointer leaving
+  it, when the view disappears, when its address changes, and when the pointer is cut off with no exit (the window or the
+  app loses focus, the window is hidden or closes, a menu starts tracking: `AddressPrivacy.shared.hoverEnded` counts them,
+  `AddressRevealGate` reads it; a cut-off reveal stays hidden until the next click). Nothing stays readable once the user
+  looks away. An app calls `AddressPrivacy.shared.endHover()` for any other case. `AddressRevealGate` has `click()`,
+  `pointerLeft()`, `sync(_:)`, `reset()` and `peek` (an outside reveal that a click, the pointer and a cut-off pointer leave
+  alone). (It was `AddressHoverGate` with `pointer(_:)` until the click change: no alias is kept.)
+- **The click is the address's.** A SwiftUI tap on a child wins over the tap of the `Button` or the `onTapGesture` row around
+  it, so a click on the address shows it and does not fire the row's action (Checks/addressprivacy proves it for a Button, a
+  plain Button and a tap row). A click beside the address still reaches the row. The exception is a pop-up `Menu`: its label
+  opens the menu on every click, a tap on a child included, so an address inside a Menu's label is shown AND the menu opens;
+  keep the address out of a Menu's label if the click must only show it.
+- With the blur off the view is plain text: no click handling, no pointing hand, a click goes to whatever is around it.
+- Accessibility is the setting's alone (`hidden address` while the blur is on, a click or not). There is no "Show address"
+  action: with no pointer to leave, a reveal made through VoiceOver would stay on screen until the next cut-off.
 
 For an address piece inside a sentence of mixed text use `reserve: false` (cl_quick's `QCSentence` lays its `.address` pieces out
 that way, and speaks the sentence with `hidden address` in the address's place).
@@ -114,16 +127,19 @@ A readable address longer than the room is truncated with a tail ellipsis. `Addr
 (callers pass the stand-in, never an address); `AddressInk.blurPad` is how far it reaches.
 
 **An address in an alert** (NSAlert text can't blur): `alert.accessoryView = AddressLabel(address: a)`. The stand-in blurred,
-the address while the pointer is on it. Its frame is the stand-in's width whatever the address and the setting. It works while
-the alert runs modally (the tracking area gets no enter or exit then, so the label reads the pointer's place every 50 ms in
-every run loop mode, while its window is shown and key and the app active). The reveal ends when the alert closes, the window
-loses focus, the app is deactivated or hidden, or a menu starts tracking, and stays ended until the pointer has left the
-label. The poll stops when the label leaves its window, its window closes, or another window takes over the modal session
+the address after a click on it (the pointer on it only makes the cursor a pointing hand). Its frame is the stand-in's width
+whatever the address and the setting. It works while the alert runs modally (the tracking area gets no enter or exit then, so
+the label reads the pointer's place every 50 ms in every run loop mode, while its window is shown and key and the app active,
+and hides a shown address as soon as the pointer is off it). The reveal ends on a second click, when the pointer leaves, the
+alert closes, the window loses focus, the app is deactivated or hidden, or a menu starts tracking, and stays ended until the
+next click. With the blur off it is plain text and passes a click on. An alert's accessory view is no menu item, so the click
+fires nothing else. The poll stops when the label leaves its window, its window closes, or another window takes over the modal session
 (a hidden app only pauses it). Its accessibility label is `hidden address` (computed on each call), and it follows a change
 of the app's setting; `blur:` is a test override, and `surroundings` swaps what the poll reads (for checks).
 
 **A menu row** (`NSMenuItem.view`): draw with an `AddressInk`; the row is "readable" while the menu highlights it
 (`enclosingMenuItem?.isHighlighted`) or the blur is off. Its item's title and accessibility label come from `sentence`/`short`.
+A click on a menu item fires the item, so a menu row keeps this highlight reveal (the pointer on the lit row), not a click.
 
 ## What the checks hold, for every form
 
@@ -134,7 +150,11 @@ with the blur off, it is the address; a short, a usual and a very long address l
 hidden and revealed, and no height jumps; an accessibility walk of a note and of a `Menu` label finds the address masked and
 what is next to it readable (the AppKit walk is real; SwiftUI builds its accessibility tree only for an assistive client, which
 a headless check has none of, so there the suite asserts the labels the views declare, and walks the tree when one is exposed);
-a reveal ends on app deactivation, window resign/close and menu tracking; the setting is a value
+a reveal ends on app deactivation, window resign/close and menu tracking; the click: real mouse events into a hosting view
+(in an invisible borderless window far off screen) show the address, a second click, a cut-off pointer, a change of address or the
+view going away hide it, a click in a Button, a plain Button and a tap row never reaches them, and with the blur off nothing
+happens (the pointer's coming and going can't be driven headless: the gate's own checks hold what `onHover` hands it); the
+setting is a value
 (an instance never touches the shared one, `apply(blur:)` writes nothing, the module reads no key of its own).
 
 ## Adopting it in another app
