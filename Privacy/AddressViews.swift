@@ -4,17 +4,27 @@
 import SwiftUI
 import AppKit
 
-/// An address that is hidden at rest and readable while the pointer is on it (or while `revealed`, when a key around it
-/// carries the pointer, or a peek). What is blurred is the stand-in (AddressText.standIn), never the address; the address is
-/// drawn only while it is revealed, and there is no cross-fade between the two (an instant swap: a recording must never catch
-/// a half-blurred frame).
+/// An address that is hidden at rest and readable after a CLICK on it (or while `revealed`, when the app's own reveal is on,
+/// a key around it, say, or a peek). The pointer being on it shows nothing: it only changes the cursor to a pointing hand,
+/// the one hint that the address can be clicked. What is blurred is the stand-in (AddressText.standIn), never the address;
+/// the address is drawn only while it is revealed, and there is no cross-fade between the two (an instant swap: a recording
+/// must never catch a half-blurred frame).
+///
+/// A shown address is hidden again by a second click, when the pointer leaves it, when the pointer is cut off with no exit
+/// (the window or the app loses focus, a menu starts tracking, the window is hidden or closes: `AddressPrivacy.hoverEnded`),
+/// when the view goes away and when its address changes: nothing stays readable once the user looks away.
+///
+/// The click belongs to the address: it is not passed on to a Button or an `onTapGesture` row the address sits in (a
+/// SwiftUI tap on a child wins over its parent's; Checks/addressprivacy proves it). The exception is a pop-up `Menu`: its
+/// label can't be kept from opening it, so an address in a Menu's label is shown AND the menu opens. With the blur off the
+/// view is plain text with no click handling and no cursor.
 ///
 /// Layout: the view is as wide as the STAND-IN, whatever the address (`reserve`; false where the text flows, in a sentence,
 /// where it is as wide as what it draws). A revealed address longer than that is truncated, a shorter one leaves room: its
 /// length is never in a neighbour's position.
 ///
 /// Accessibility: the view is an element of its own, labelled "hidden address" (the address itself while the blur is off);
-/// what is around it stays readable.
+/// what is around it stays readable. A reveal never changes the label.
 ///
 /// `blur`: a test override of the setting (nil: the app's, AddressPrivacy.shared); it reaches what is drawn and what is
 /// spoken. The font, weight and colour are the caller's.
@@ -24,7 +34,8 @@ public struct BlurredAddress: View {
     public var revealed: Bool
     public var reserve: Bool
     public var blur: Bool?
-    @State private var gate = AddressHoverGate()
+    @State private var gate = AddressRevealGate()
+    @State private var handShown = false
     @ObservedObject private var privacy = AddressPrivacy.shared
 
     public init(address: String, size: CGFloat = 12.5, revealed: Bool = false, reserve: Bool = true, blur: Bool? = nil) {
@@ -41,12 +52,19 @@ public struct BlurredAddress: View {
         AddressText.drawn(address: address, revealed: readable, blur: blur)
     }
     /// What the view says to accessibility: "hidden address" while blurred, the address when the blur is off. (Never the
-    /// address because of a hover: VoiceOver gets the words for the setting, not for where the pointer is.)
+    /// address because of a click: VoiceOver gets the words for the setting, not for what is on screen.)
     public static func spoken(address: String, blur: Bool) -> String { AddressText.sentence(address: address, blur: blur) }
 
     /// The blur radius for a text size: none while the address is meant to be read (or the blur is turned off).
     public static func blurRadius(size: CGFloat, revealed: Bool, blur: Bool = true) -> CGFloat {
         revealed || !blur ? 0 : (size * 0.21 * 100).rounded() / 100
+    }
+
+    // The pointing hand: the one hint of the click. Pushed on the pointer's coming (only while blurred), popped on its
+    // leaving, on a cut-off pointer, when the blur goes off and when the view goes away, so it is never left behind.
+    private func hand(_ on: Bool) {
+        if on, !handShown { NSCursor.pointingHand.push(); handShown = true }
+        if !on, handShown { NSCursor.pop(); handShown = false }
     }
 
     public var body: some View {
@@ -63,10 +81,15 @@ public struct BlurredAddress: View {
             }
         }
         .contentShape(Rectangle())
-        .onHover { gate.pointer($0) }
-        .onChange(of: privacy.hoverEnded) { gate.sync($0) }
+        // a click shows (or hides) it, and goes no further; blur off: no click handling at all
+        .gesture(TapGesture().onEnded { gate.click() }, including: blurred ? .all : .none)
+        .onHover { inside in
+            if inside { hand(blurred) } else { hand(false); gate.pointerLeft() }
+        }
+        .onChange(of: privacy.hoverEnded) { gate.sync($0); hand(false) }
+        .onChange(of: blurred) { if !$0 { hand(false); gate.reset() } }
         .onChange(of: address) { _ in gate.reset() }
-        .onDisappear { gate.reset() }
+        .onDisappear { hand(false); gate.reset() }
         .transaction { $0.animation = nil }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Self.spoken(address: address, blur: blurred))
