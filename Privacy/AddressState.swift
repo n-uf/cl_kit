@@ -1,5 +1,5 @@
-// The app's blur setting as an observable value, and the hover gate. No SwiftUI views here (AddressViews.swift has them);
-// AppKit only for the notifications that end a hover.
+// The app's blur setting as an observable value, and the reveal gate. No SwiftUI views here (AddressViews.swift has them);
+// AppKit only for the notifications that end a reveal.
 
 import AppKit
 import Combine
@@ -11,7 +11,7 @@ public protocol AddressBlurStore: AnyObject {
     var blurAddresses: Bool { get set }
 }
 
-/// The app's "Blur addresses" setting (on unless turned off), and the count of hovers cut short. On: an address is its
+/// The app's "Blur addresses" setting (on unless turned off), and the count of times a pointer was cut off. On: an address is its
 /// stand-in, blurred, until it is revealed, and as words it is "hidden address". Off: it is drawn in full, and the words hold
 /// it in full. Views read it as they are drawn, so a change reaches them at once (menus: the next time they open).
 public final class AddressPrivacy: ObservableObject {
@@ -23,12 +23,18 @@ public final class AddressPrivacy: ObservableObject {
     public init(blur: Bool = true) {
         self.blur = blur
         // The pointer gets no exit while a menu is tracking, when the app loses focus or the user switches to another app,
-        // when the window loses focus with the pointer where it was, or when it closes: all of these end every reveal a
-        // click made (a peek, being the app's own, is left alone).
+        // when the window loses focus with the pointer where it was, when it closes, or when it is ordered out or covered
+        // (a window that was not key posts none of the others): all of these end every reveal a click made (a peek, being
+        // the app's own, is left alone).
         let nc = NotificationCenter.default
         func end(_ name: Notification.Name) {
             observers.append(nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.endHover() })
         }
+        // A window whose occlusion state no longer holds .visible (ordered out, hidden, covered, on no screen). A window that
+        // ignores the mouse (a tooltip) can hold no clicked address, so its coming and going ends nothing.
+        observers.append(nc.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main) { [weak self] note in
+            if let w = note.object as? NSWindow, !w.ignoresMouseEvents, !w.occlusionState.contains(.visible) { self?.endHover() }
+        })
         end(NSApplication.didResignActiveNotification)
         end(NSApplication.didHideNotification)
         end(NSWindow.didResignKeyNotification)

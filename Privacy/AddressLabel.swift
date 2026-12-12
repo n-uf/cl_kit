@@ -85,6 +85,7 @@ public final class AddressLabel: NSView {
     public func click() {
         guard blurred else { return }
         reveal(!revealed)
+        if revealed { startPolling() }        // the shown address is hidden by the poll when the pointer is off the label
     }
     /// The pointing hand over the label while the address is hidden by the blur: the one hint that it can be clicked.
     public override func resetCursorRects() {
@@ -100,7 +101,7 @@ public final class AddressLabel: NSView {
     // is hidden as soon as the pointer is off the label, or its window is not on screen and key, or the app is not active
     // (a click is the only thing that shows it, and it comes as an ordinary mouse event in a modal session). The poll
     // stops when the label leaves its window, when its window closes, or when another window takes over the modal session
-    // (a hidden or deactivated app only pauses it).
+    // (a hidden or deactivated app only pauses it). A click that shows the address starts it again if it had stopped.
     private var poll: Timer?
     /// Whether the poll is running.
     public var isPolling: Bool { poll?.isValid == true }
@@ -118,6 +119,15 @@ public final class AddressLabel: NSView {
         observers.append(nc.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak self] _ in
             self?.cutOff(); self?.stopPolling()
         })
+        observers.append(nc.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: w, queue: .main) { [weak self] _ in
+            if let w = self?.window, !w.occlusionState.contains(.visible) { self?.cutOff() }       // ordered out, covered, off screen
+        })
+        startPolling()
+    }
+    /// Starts the poll if it isn't running (a label put in a window, or a click that shows the address after the poll stopped:
+    /// a taken-over modal session, a closed window). Needs a window.
+    private func startPolling() {
+        guard window != nil, !isPolling else { return }
         let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in self?.tick() }
         RunLoop.main.add(t, forMode: .common)
         poll = t
@@ -141,7 +151,7 @@ public final class AddressLabel: NSView {
 
     /// Whether the address is blurred now: the override, or the app's setting.
     public var blurred: Bool { blur ?? AddressPrivacy.shared.blur }
-    /// Drawn readable: the pointer is on it, or addresses are not blurred.
+    /// Drawn readable: a click has shown it, or addresses are not blurred.
     public var sharp: Bool { revealed || !blurred }
     /// The text drawn now: the address while readable, else the stand-in (never any part of the address).
     public var drawnText: String { AddressText.drawn(address: address, revealed: sharp, blur: true) }
