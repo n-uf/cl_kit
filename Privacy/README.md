@@ -58,9 +58,12 @@ BlurredAddress(address: a, blur: true)                     // test override of t
   container). A reveal never changes what VoiceOver says.
 - **A click shows it; hovering never does.** The pointer on a hidden address changes the cursor to a pointing hand, the one
   hint that it can be clicked, and nothing else. A shown address is hidden again by a second click, by the pointer leaving
-  it, when the view disappears, when its address changes, and when the pointer is cut off with no exit (the window or the
-  app loses focus, the window is hidden or closes, a menu starts tracking: `AddressPrivacy.shared.hoverEnded` counts them,
-  `AddressRevealGate` reads it; a cut-off reveal stays hidden until the next click). Nothing stays readable once the user
+  it, when the view disappears, when its address changes, when `clickable` or the blur setting turns off, and when the
+  pointer is cut off with no exit (the window or the app loses focus, the window is ordered out, covered, miniaturized or
+  closed: a window whose occlusion state no longer holds visible, a tooltip's excepted; a menu starts tracking:
+  `AddressPrivacy.shared.hoverEnded` counts them, `AddressRevealGate` reads it; a cut-off reveal stays hidden until the
+  next click). The hand follows the pointer's place (kept from onHover), so it survives a cut-off and appears when a
+  setting turns hiding on under a resting pointer; each push of it has its pop. Nothing stays readable once the user
   looks away. An app calls `AddressPrivacy.shared.endHover()` for any other case. `AddressRevealGate` has `click()`,
   `pointerLeft()`, `sync(_:)`, `reset()` and `peek` (an outside reveal that a click, the pointer and a cut-off pointer leave
   alone). (It was `AddressHoverGate` with `pointer(_:)` until the click change: no alias is kept.)
