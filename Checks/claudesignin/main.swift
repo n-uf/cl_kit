@@ -439,11 +439,15 @@ do {
 do {
     let c = Case("nostart", login: ["login": "hang"])
     c.terminal.neverStarts = true
-    c.start(wanted: wantedID(uuid(1)), startGrace: 1)
+    c.start(wanted: SignedInAccount(accountID: uuid(1), email: "nostart@example.com", origin: .record), startGrace: 1)
     check("Terminal never started the script: failed, not opened", c.waitEnd() == .failed(.notOpened), "\(String(describing: c.outcome))")
-    let left = ((try? fm.contentsOfDirectory(atPath: c.work.path)) ?? []).filter { $0.hasSuffix(".command") }
-    check("…and its script is gone (a late Terminal finds nothing to run)", left.isEmpty, "\(left)")
+    let script = c.terminal.script
+    let closing = (try? String(contentsOfFile: script, encoding: .utf8)) ?? ""
+    check("…and its script is the closing one (a late Terminal finds nothing to sign in with: no login, no address, no folder)",
+          !closing.isEmpty && !closing.contains("auth login") && !closing.contains("nostart@example.com") && !closing.contains(c.folder.path),
+          closing)
     check("…and the profile Terminal kept for the window it never ran is gone too", spin(until: { prefs.left(in: c.work).isEmpty }, max: 4), "\(prefs.names)")
+    check("…and once the late wait is over its script is gone", spin(until: { !fm.fileExists(atPath: script) }, max: 8), script)
 }
 do {
     let c = Case("quit", login: ["login": "hang"])
