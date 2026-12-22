@@ -3,6 +3,13 @@
 All notable changes to cl_kit are listed here, newest first. Calendar versions, `YY.M.R`, tagged `vYY.M.R` (see README ▸
 Versions and release).
 
+## Unreleased
+
+Checks only, nothing for apps to adapt.
+
+- `ask`: the stand-in claude without a terminal runs in a session of its own, so the suite passes when run from a terminal
+  too; one check says so before the cases that rely on it.
+
 ## 26.12.4
 
 **AddressPrivacy: a hidden address is shown on a click, not on hover.** A breaking API change; vendoring apps adapt when they
