@@ -1309,7 +1309,11 @@ func showingAtCheck(_ name: String, sameFolder: Bool) -> (a: Case, b: Case, show
     let b = Case("\(name)-b", login: ["login": "hang"], on: sameFolder ? "\(name)-a" : nil)
     var shown = false
     let pidFile = a.signIn.pidURL
-    b.beforeWindowCheck = { open(gate: aGate); shown = waitPid(pidFile) }
+    b.beforeWindowCheck = {
+        open(gate: aGate); shown = waitPid(pidFile)
+        // Terminal, slow with the window, keeps its profile only now, after the sweeps at A's stop
+        prefs.put("Sample app sign-in slow", command: "exec " + SignInScript.q(a.terminal.script))
+    }
     b.start(wanted: wantedID(uuid(1)))
     return (a, b, { shown })
 }
@@ -1320,8 +1324,13 @@ do {
           shown() && b.states.contains(.waitingForBrowser) && b.outcome == nil, "\(shown()) \(String(describing: b.outcome))")
     check("another folder: …and A's own late wait ends it: its shell ends with 0", a.shellEnded(12) == 0 && b.outcome == nil,
           "\(String(describing: a.shellEnded(0))) \(String(describing: b.outcome))")
+    check("another folder: …B's start took no profile from A's window while it was up",
+          prefs.command("Sample app sign-in slow") != nil, "\(prefs.names)")
     b.stopAndSettle()
+    check("another folder: …and it is swept afterwards, once no window is up",
+          spin(until: { prefs.left(in: b.work).isEmpty }, max: 4), "\(prefs.names)")
     a.cleanUp(); b.cleanUp()
+    prefs.reset()
 }
 do {
     let (a, b, shown) = showingAtCheck("shows-same", sameFolder: true)
