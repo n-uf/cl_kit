@@ -231,13 +231,11 @@ public final class ClaudeSignIn {
         case .idle: return
         case .running: finish(outcome)
         case .ended:                                                       // a window left open to be read
-            // a late script that just showed: once its login runs (2 s at most), so the login isn't left behind
+            // a late script that just showed: once its login runs (2 s at most), so the login isn't left behind. One that
+            // hasn't shown stays its late wait's, as in `finish`: not asked to end on a second look
             let late = lateEnd && scriptPid() != nil
-            if late {
-                let until = Date().addingTimeInterval(2)
-                while Date() < until, !loginStarted() { usleep(50_000) }
-            }
-            endScript(shell: true)
+            if late { waitForLogin() }
+            if late || !lateEnd { endScript(shell: true) }
             if late, scriptPid() == nil { lateEnd = false; removeRunFiles() }
             if !Self.workBusy(work) { sweepProfiles(late: true) }          // swept only once it is gone (a shell that outlived the wait keeps its profile)
         }
@@ -400,14 +398,20 @@ public final class ClaudeSignIn {
         // a start refused before it made its own script has no window to end (an earlier window's shell and login are none
         // of its business: a later stop ends that window, `end` on the sign-in that has it)
         if ownsScript {
-            let unstarted = scriptPid() == nil                             // the script hasn't written its pid (yet)
-            switch outcome {
-            case .signedIn, .wrongAccount, .unverified, .stopped, .timedOut: endScript(shell: true)
-            // left open to be read: only the login ends (one still waiting after a decline), the script then holds its window
-            case .declined, .failed: endScript(shell: false)
+            // One look decides: the run is late, or its window is ended here, never both. Late: the window was asked for and
+            // hasn't shown (Terminal may still be starting it: a stop or a timeout before its pid, or `notOpened` at the
+            // grace's end). A window that shows from here on is the late wait's, which ends it once its login runs.
+            if opened, outcome == .failed(.notOpened) || scriptPid() == nil {
+                beginLateWait()
+            } else {
+                switch outcome {
+                case .signedIn, .wrongAccount, .unverified, .stopped, .timedOut:
+                    waitForLogin()
+                    endScript(shell: true)
+                // left open to be read: only the login ends (one still waiting after a decline), the script then holds its window
+                case .declined, .failed: endScript(shell: false)
+                }
             }
-            // Terminal may still be starting it (a stop or a timeout before its pid, or `notOpened` at the grace's end)
-            if unstarted, opened { beginLateWait() }
         }
         releaseLock()
         for u in [statusURL, declinedURL, settingsURL] { try? FileManager.default.removeItem(at: u) }
@@ -713,6 +717,15 @@ public final class ClaudeSignIn {
         return Self.descendants(of: pid, in: table).contains { p in
             table.first { $0.pid == p }?.launch.map(ProcessTable.isClaudeCode) == true
         }
+    }
+
+    /// A window that has only just shown: its script has written its pid and is about to start its login. Asked to end in
+    /// between, it would leave that login behind (not yet among the shell's children), so the login is waited for, 2 s at
+    /// most, while the shell runs. Nothing to wait for once the login has said how it ended.
+    private func waitForLogin() {
+        guard loginStatus() == nil, let pid = scriptPid() else { return }
+        let until = Date().addingTimeInterval(2)
+        while Date() < until, ProcessTable.runs(pid), !loginStarted() { usleep(50_000) }
     }
 
     /// Ends the late script, if it showed: true once it is gone (then its profile is swept, unless another window of the work

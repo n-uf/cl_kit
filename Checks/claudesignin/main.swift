@@ -815,6 +815,23 @@ do {
     c.waitEnd(); c.cleanUp()
 }
 do {
+    // a window that has shown, its login not started yet, is ended only once the login runs: asked to end before that, the
+    // script could leave behind the login it was just starting. The stand-in writes its pid and starts its login a moment later
+    let c = Case("just-shown", login: ["login": "hang"])
+    c.terminal.shellBody = {
+        "trap 'exit 0' TERM HUP; printf '%s\\n' $$ > \(SignInScript.q(c.signIn.pidURL.path)); sleep 0.7; \(SignInScript.q(claude)) auth login --claudeai"
+    }
+    c.start(wanted: wantedID(uuid(1)))
+    let pidFile = c.signIn.pidURL.path
+    spin(until: { !((try? String(contentsOfFile: pidFile, encoding: .utf8)) ?? "").isEmpty }, max: 5)
+    check("just shown: the window wrote its pid, its login not started yet", c.shellRunning && c.loginPid == -1, "\(c.shellRunning) \(c.loginPid)")
+    c.signIn.stopNow()
+    check("just shown: stopNow waited for the login and ended it: it ran, and none is left",
+          c.loginPid > 0 && spin(until: { !pidAlive(c.loginPid) }, max: 3), "login \(c.loginPid) alive \(pidAlive(c.loginPid))")
+    check("just shown: …and the window's shell ends cleanly", c.shellEnded(3) == 0)
+    c.waitEnd(); c.cleanUp()
+}
+do {
     // the static sweep's pid-file guard, alone (the only guard at start-up, when no sign-in of this run is `current`): a window
     // of an earlier run, its script's pid in a pid file of the work folder and the script in its command line, keeps its
     // profile. The work folder is one no sign-in of this run has used, so what the process's own last sign-in knows
