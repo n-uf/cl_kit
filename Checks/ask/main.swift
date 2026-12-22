@@ -433,6 +433,37 @@ let roomy = 300
 /// The app beating for `seconds` by the clock: a window in which the helper is to do nothing. (A count of passes would
 /// take as long as the machine likes.)
 func beat(_ a: Ask, for seconds: Double) { let end = now() + seconds; while now() < end { a.beat(); pause(0.02) } }
+/// Whether `path` has been read since it was last written: the first read after a write moves the access time past the
+/// modification time (APFS as it comes).
+func readSinceWritten(_ path: String) -> Bool {
+    var s = stat()
+    guard stat(path, &s) == 0 else { return false }
+    return (s.st_atimespec.tv_sec, s.st_atimespec.tv_nsec) > (s.st_mtimespec.tv_sec, s.st_mtimespec.tv_nsec)
+}
+/// Makes `path` unread again, its bytes as they are.
+func unread(_ path: String) {
+    var t = [timeval(tv_sec: 0, tv_usec: 0), timeval()]          // read in 1970, written now
+    gettimeofday(&t[1], nil)
+    utimes(path, &t)
+}
+/// Whether this volume shows a read that way; on one that doesn't, `looked` can only wait.
+let readsShow: Bool = {
+    let p = home + "/reads-probe"
+    write(p, "x\n"); unread(p)
+    _ = Proc("/bin/cat", [p]).finish(5)
+    return readSinceWritten(p)
+}()
+/// The helper has read `path` as it now is, then `window` s more for what it does with that: "the request stays" says
+/// something only about a helper that has looked. Where a read doesn't show, 2.5 s (several of its 0.3 s polls).
+func looked(_ a: Ask, at path: String, then window: Double = 1) {
+    guard readsShow else { beat(a, for: max(window, 2.5)); return }
+    let end = now() + 15
+    while !readSinceWritten(path), now() < end { a.beat(); pause(0.02) }
+    check(readSinceWritten(path), "the helper read \((path as NSString).lastPathComponent) after it changed")
+    beat(a, for: window)
+}
+/// The same for a session's status file, which the helper reads on every pass: any read from now on counts.
+func lookedAtStatus(_ a: Ask, _ path: String) { unread(path); looked(a, at: path) }
 func askHelper(_ ask: Ask, input: String, claude: Int32?, folder: String = home + "/cf-none", cap: Int = roomy, env: [String: String] = [:]) -> Proc {
     // as Claude Code runs it: the pid, and the terminal CLI's entrypoint (an empty value stands for none)
     var e = ["CLAUDE_CODE_ENTRYPOINT": "cli"].merging(env) { $1 }
@@ -699,10 +730,10 @@ do {
             let f = home + "/cf-status/sessions/\(c.pid).json"
             // set before the request began (an earlier busy), and a waiting one set after: neither moves it on
             write(f, #"{"sessionId":"sess-1","status":"busy","statusUpdatedAt":\#(Int((now() - 30) * 1000))}"#)
-            beat(a, for: 2.6)
+            lookedAtStatus(a, f)
             check(a.requests().count == 1, "a busy status older than the request, and one still waiting: the request stays")
             write(f, #"{"sessionId":"sess-1","status":"waiting","statusUpdatedAt":\#(Int((now() + 2) * 1000))}"#)
-            beat(a, for: 2.6)
+            lookedAtStatus(a, f)
             check(a.requests().count == 1, "a waiting status set after the request: the request stays")
             write(f, #"{"sessionId":"sess-1","status":"busy","statusUpdatedAt":\#(Int((now() + 2) * 1000))}"#)
         })
@@ -714,11 +745,11 @@ do {
         let h = askHelper(a, input: perm(transcript: tp), claude: c.pid)
         if let id = a.waitRequest() {
             if let f = FileHandle(forWritingAtPath: tp) { f.seekToEndOfFile(); f.write(Data((#"{"type":"attachment","attachment":{"type":"hook_success"}}"# + "\n" + #"{"type":"system","text":"user"}"# + "\n").utf8)); try? f.close() }
-            beat(a, for: 1.2)
+            looked(a, at: tp)
             check(h.running && a.requests() == [id], "bookkeeping lines in the transcript don't end the request")
             // a user line alone (a subagent's, a parallel tool's, an injected message): the status isn't known to have left waiting
             if let f = FileHandle(forWritingAtPath: tp) { f.seekToEndOfFile(); f.write(Data((#"{"type":"user","message":{"role":"user","content":"a message"}}"# + "\n").utf8)); try? f.close() }
-            beat(a, for: 1.2)
+            looked(a, at: tp)
             check(h.running && a.requests() == [id], "a user line alone, with no status file saying the session left waiting, doesn't end the request")
             reply(a, id, "allow")
             check(h.finish(5, tick: a.beat)?.out == allowJSON, "and the answer is still delivered")
@@ -734,11 +765,11 @@ do {
         let h = askHelper(a, input: perm(transcript: tp), claude: c.pid, folder: cf)
         if let id = a.waitRequest() {
             if let f = FileHandle(forWritingAtPath: tp) { f.seekToEndOfFile(); f.write(Data((#"{"type":"user","message":{"role":"user","content":"a subagent's result"}}"# + "\n").utf8)); try? f.close() }
-            beat(a, for: 1.2)
+            looked(a, at: tp)
             check(h.running && a.requests() == [id], "a user line while the status is still waiting: the request stays clickable")
             // a tool_result line is gated like a user line: while the status says waiting (a parallel tool's result) it stays
             if let f = FileHandle(forWritingAtPath: tp) { f.seekToEndOfFile(); f.write(Data((#"{"type":"user","message":{"content":[{"type":"tool_result","content":"another tool"}]}}"# + "\n").utf8)); try? f.close() }
-            beat(a, for: 1.2)
+            looked(a, at: tp)
             check(h.running && a.requests() == [id], "a tool_result line while the status is still waiting: the request stays clickable")
             // the status leaves waiting for busy, its statusUpdatedAt older than the request: waiting was seen, so it ends
             write(cf + "/sessions/\(c.pid).json", #"{"sessionId":"sess-1","status":"busy","statusUpdatedAt":\#(Int((now() - 120) * 1000))}"#)
@@ -766,7 +797,7 @@ do {
         let h2 = askHelper(a2, input: perm(), claude: c2.pid, folder: cf2)
         if let id = a2.waitRequest() {
             write(cf2 + "/sessions/\(c2.pid).json", #"{"sessionId":"sess-1","status":"busy","statusUpdatedAt":\#(Int(now() * 1000))}"#)
-            beat(a2, for: 1.2)
+            lookedAtStatus(a2, cf2 + "/sessions/\(c2.pid).json")
             check(h2.running && a2.requests() == [id], "waiting never seen, a busy inside the 1.5 s margin: the request stays")
             reply(a2, id, "allow")
             check(h2.finish(5, tick: a2.beat)?.out == allowJSON, "and an answer is delivered")
@@ -781,7 +812,7 @@ do {
         if let id = a.waitRequest() {
             func append(_ s: String) { if let f = FileHandle(forWritingAtPath: tp) { f.seekToEndOfFile(); f.write(Data(s.utf8)); try? f.close() } }
             append(#"{"type":"user","message":{"content":[{"type":"tool_result","content":"o"#)
-            beat(a, for: 0.8)
+            looked(a, at: tp)
             check(h.running, "half a line isn't a line: the request stays")
             append("k\"}]}}" + "\n")
             let r = h.finish(8, tick: a.beat)
@@ -791,13 +822,19 @@ do {
     }
     // ... and the long line's own end does not hide the line after it
     do {
-        let a = newAsk(), c = fakeClaude(), tp = home + "/transcript-long.jsonl"
+        let a = newAsk(), c = fakeClaude(), tp = home + "/transcript-long.jsonl", cf = home + "/cf-long"
         write(tp, #"{"type":"assistant"}"# + "\n")
-        let h = askHelper(a, input: perm(transcript: tp), claude: c.pid)
+        // a status file that says no status (nothing counts differently for it): the helper reads it at the start of every
+        // pass, so a read of it after the chunk was read means the pass that took the chunk is over
+        try? fm.removeItem(atPath: cf); mkdir(cf + "/sessions", 0o755)
+        let status = cf + "/sessions/\(c.pid).json"
+        write(status, "{}")
+        let h = askHelper(a, input: perm(transcript: tp), claude: c.pid, folder: cf)
         if let id = a.waitRequest() {
             func append(_ s: String) { if let f = FileHandle(forWritingAtPath: tp) { f.seekToEndOfFile(); f.write(Data(s.utf8)); try? f.close() } }
             append(String(repeating: "y", count: 4_500_000))
-            beat(a, for: 1.2)
+            looked(a, at: tp, then: 0)          // the first chunk has been read…
+            lookedAtStatus(a, status)           // …and dealt with: the helper is on a later pass
             check(h.running, "a long line with no end: the request stays")
             append("\n" + #"{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}"# + "\n")
             let r = h.finish(8, tick: a.beat)

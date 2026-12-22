@@ -40,6 +40,8 @@ Checks:
 - `ask`: a slow machine no longer fails the cases where a request is to stay or to end early. The request's 20 s cap ran
   out while the case's own counted loops were still going; the loops now go by the clock, and every case that isn't about
   the cap gives a cap far above its own work.
+- `ask`: "the request stays" now means the helper has looked. Its short windows could end before one of the helper's passes
+  was over; each now starts once the file's access time shows the helper read the change (2.5 s where it doesn't show).
 - `claudesignin`: the three late-script cases check that the window's shell held the script (the shell says so itself), and
   "late quit" holds its script at a gate, not a half-second sleep inside `stopNow`'s 3 s. New cases: a window that opens its
   script only after the stop, the closing script and when it goes, the scripts a crashed app left, a late window showing
