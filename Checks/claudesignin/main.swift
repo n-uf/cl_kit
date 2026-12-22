@@ -149,6 +149,8 @@ final class Case {
     var outcome: ClaudeSignIn.Outcome?
     var states: [ClaudeSignIn.State] = []
     var signIn: ClaudeSignIn!
+    /// Run by the sign-in just before its start asks whether a window is still open (`ClaudeSignIn.beforeWindowCheck`).
+    var beforeWindowCheck: (() -> Void)?
 
     /// `on`: another case's name, for a second sign-in on that case's folder (its stand-in login's settings stay its own).
     init(_ name: String, login: [String: String], make: Bool = true, on: String? = nil) {
@@ -178,6 +180,7 @@ final class Case {
         signIn = ClaudeSignIn(folder: authFolder, wanted: wanted, timeout: timeout, tools: tools(), claude: claude, confirm: confirm,
                               work: work, title: "Sample app", startGrace: startGrace, terminalProfiles: prefs.tool, lateSweep: lateSweep,
                               locks: locks, poll: 0.2, processTable: processTable ?? { ProcessTable.settledTable() })
+        signIn.beforeWindowCheck = beforeWindowCheck
         signIn.start(onState: { [weak self] in self?.states.append($0) }, onEnd: { [weak self] in self?.outcome = $0 })
         return signIn
     }
@@ -1119,6 +1122,20 @@ func heldStart(_ gate: String, then: String = "exec \"$1\"") -> String {
 func shows(_ c: Case) -> String {
     "trap 'exit 0' TERM HUP; printf '%s\\n' $$ > \(SignInScript.q(c.signIn.pidURL.path)); while :; do sleep 0.1; done"
 }
+/// A window that shows and doesn't end when asked (it notes the ask in `asked`); a hang-up ends it.
+func deafShows(_ c: Case, asked: String) -> String {
+    "trap ': > \"\(asked)\"' TERM; trap 'exit 0' HUP; printf '%s\\n' $$ > \(SignInScript.q(c.signIn.pidURL.path)); "
+        + "while :; do (trap - TERM; exec sleep 0.1); done"
+}
+/// Waits (off the main thread too) until a pid file holds a pid.
+func waitPid(_ file: URL) -> Bool {
+    let until = Date().addingTimeInterval(5)
+    while Date() < until {
+        if let s = try? String(contentsOf: file, encoding: .utf8), pid_t(s.trimmingCharacters(in: .whitespacesAndNewlines)) != nil { return true }
+        usleep(20_000)
+    }
+    return false
+}
 func text(_ path: String) -> String { (try? String(contentsOfFile: path, encoding: .utf8)) ?? "" }
 func there(_ path: String) -> Bool { fm.fileExists(atPath: path) }
 /// A late sign-in: its window was asked for, and it was stopped before the window showed.
@@ -1252,6 +1269,120 @@ do {
     next.stopAndSettle()
     for f in others { try? fm.removeItem(atPath: f) }
     late.cleanUp(); refused.cleanUp(); next.cleanUp()
+}
+
+// ── a late run that has only just shown, and the next start's open-window check ─────────────────────────
+/// A late run `a` whose window opened its original script before the stop, and `b`, whose start lets that script run just
+/// before its open-window check (after it went through the earlier runs' pid files).
+func showingAtCheck(_ name: String, sameFolder: Bool) -> (a: Case, b: Case, shown: () -> Bool) {
+    let a = Case("\(name)-a", login: ["login": "hang"])
+    let aGate = gate("\(name)-a")
+    a.terminal.shellBody = { gatedStart(aGate) }
+    a.start(wanted: wantedID(uuid(1)))
+    spin(until: { a.states.contains(.waitingForBrowser) })
+    check("\(name): A's shell held the script", waitHeld(aGate))
+    a.signIn.stop(); a.waitEnd()
+    let b = Case("\(name)-b", login: ["login": "hang"], on: sameFolder ? "\(name)-a" : nil)
+    var shown = false
+    let pidFile = a.signIn.pidURL
+    b.beforeWindowCheck = { open(gate: aGate); shown = waitPid(pidFile) }
+    b.start(wanted: wantedID(uuid(1)))
+    return (a, b, { shown })
+}
+do {
+    let (a, b, shown) = showingAtCheck("shows-elsewhere", sameFolder: false)
+    spin(until: { b.states.contains(.waitingForBrowser) || b.outcome != nil })
+    check("another folder: A shows just before B's open-window check: B goes on to wait for the browser",
+          shown() && b.states.contains(.waitingForBrowser) && b.outcome == nil, "\(shown()) \(String(describing: b.outcome))")
+    check("another folder: …and A's own late wait ends it: its shell ends with 0", a.shellEnded(12) == 0 && b.outcome == nil,
+          "\(String(describing: a.shellEnded(0))) \(String(describing: b.outcome))")
+    b.stopAndSettle()
+    a.cleanUp(); b.cleanUp()
+}
+do {
+    let (a, b, shown) = showingAtCheck("shows-same", sameFolder: true)
+    check("same folder: A shows just before B's open-window check: B is refused, a window still open",
+          b.waitEnd(25) == .failed(.windowStillOpen) && shown() && b.terminal.count == 0, "\(shown()) \(String(describing: b.outcome))")
+    _ = a.shellEnded(12)
+    a.cleanUp(); b.cleanUp()
+}
+do {
+    // a late run asked to end that is still running: by B's start…
+    let a = Case("deaf-late", login: ["login": "hang"])
+    let aGate = gate("deaf-late"), asked = gate("deaf-late-asked")
+    a.terminal.shellBody = { heldStart(aGate, then: deafShows(a, asked: asked)) }
+    lateStop(a)
+    check("asked by the start: A's window is held", waitHeld(aGate))
+    open(gate: aGate)
+    check("asked by the start: …it shows, not asked to end yet", waitPid(a.signIn.pidURL) && !there(asked))
+    let b = Case("deaf-late-b", login: ["login": "hang"])
+    b.start(wanted: wantedID(uuid(1)))
+    check("asked by the start: A ignores it: B is refused, a window still open",
+          b.waitEnd(25) == .failed(.windowStillOpen) && b.terminal.count == 0 && there(asked) && a.shellRunning,
+          "\(String(describing: b.outcome)) \(there(asked)) \(a.shellRunning)")
+    a.cleanUp(); b.cleanUp()
+    check("asked by the start: A killed and reaped", spin(until: { !a.shellRunning }, max: 5))
+}
+do {
+    // …and by its own late wait alone: B's start doesn't see A's pid (the file is aside) until just before its check
+    let a = Case("deaf-own", login: ["login": "hang"])
+    let aGate = gate("deaf-own"), asked = gate("deaf-own-asked")
+    a.terminal.shellBody = { heldStart(aGate, then: deafShows(a, asked: asked)) }
+    lateStop(a, startGrace: 20)
+    check("asked by its own wait: A's window is held", waitHeld(aGate))
+    open(gate: aGate)
+    check("asked by its own wait: …it shows and is asked to end", spin(until: { there(asked) }, max: 10))
+    settle(a.work)                                       // the ask's wait is over
+    let pidFile = a.signIn.pidURL, aside = URL(fileURLWithPath: a.signIn.pidURL.path + ".aside")
+    try? fm.moveItem(at: pidFile, to: aside)
+    let b = Case("deaf-own-b", login: ["login": "hang"])
+    b.beforeWindowCheck = { try? FileManager.default.moveItem(at: aside, to: pidFile) }
+    b.start(wanted: wantedID(uuid(1)))
+    check("asked by its own wait: A ignores it: B is refused, a window still open",
+          b.waitEnd(25) == .failed(.windowStillOpen) && b.terminal.count == 0 && a.shellRunning && there(pidFile.path),
+          "\(String(describing: b.outcome)) \(a.shellRunning)")
+    a.cleanUp(); b.cleanUp()
+    check("asked by its own wait: A killed and reaped", spin(until: { !a.shellRunning }, max: 5))
+}
+do {
+    // a late wait that is over: the window that shows then is not left out
+    let a = Case("over-a", login: ["login": "hang"])
+    let aGate = gate("over-a")
+    a.terminal.shellBody = { gatedStart(aGate) }
+    a.start(wanted: wantedID(uuid(1)), startGrace: 1)
+    spin(until: { a.states.contains(.waitingForBrowser) })
+    check("wait over: A's shell held the script", waitHeld(aGate))
+    a.signIn.stop(); a.waitEnd()
+    spin(6)                                              // 5 s after the end, the later of the two
+    let b = Case("over-b", login: ["login": "hang"])
+    let pidFile = a.signIn.pidURL
+    b.beforeWindowCheck = { open(gate: aGate); _ = waitPid(pidFile) }
+    b.start(wanted: wantedID(uuid(1)))
+    check("wait over: A shows before B's open-window check: B is refused",
+          b.waitEnd(25) == .failed(.windowStillOpen) && b.terminal.count == 0, "\(String(describing: b.outcome))")
+    a.cleanUp(); b.cleanUp()
+    check("wait over: A killed and reaped", spin(until: { !a.shellRunning }, max: 5))
+}
+do {
+    // a window of an earlier run of the app (not this process's), showing just before the check
+    let a = Case("earlier-shell", login: ["login": "hang"])
+    let script = a.work.appendingPathComponent("sign-in-abcdef01-12345678.command").path
+    let pidFile = a.work.appendingPathComponent("sign-in-12345678.pid")
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/bin/sh")
+    p.arguments = ["-c", "trap 'exit 0' TERM HUP; while :; do sleep 0.1; done", "stand-in", script]
+    p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+    try? p.run()
+    spin(until: { ProcessTable.launch(of: p.processIdentifier)?.args.contains(script) == true }, max: 3)
+    let b = Case("earlier-shell-b", login: ["login": "hang"])
+    let pid = p.processIdentifier
+    b.beforeWindowCheck = { try? "\(pid)\n".write(to: pidFile, atomically: true, encoding: .utf8) }
+    b.start(wanted: wantedID(uuid(1)))
+    check("an earlier run's shell, on another folder: not left out: B is refused",
+          b.waitEnd(25) == .failed(.windowStillOpen) && b.terminal.count == 0 && p.isRunning, "\(String(describing: b.outcome))")
+    p.terminate(); p.waitUntilExit()
+    try? fm.removeItem(at: pidFile)
+    a.cleanUp(); b.cleanUp()
 }
 
 // ── the script's file name: one rule, over generated names ──────────────────────────────────────────────
