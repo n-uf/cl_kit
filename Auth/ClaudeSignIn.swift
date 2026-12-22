@@ -635,9 +635,12 @@ public final class ClaudeSignIn {
         }
     }
 
-    /// A run's window is gone, ended by its own sign-in or by another's start: its late wait, if one is on, is over.
+    /// A run's pid file went, its window gone, ended by its own sign-in or by another's start: that it was asked to end is
+    /// forgotten, and its late wait, if one is on, is over.
     private static func windowEnded(_ pidFile: URL) {
-        guard let run = lateRuns[pidFile.standardizedFileURL.path] else { return }
+        let key = pidFile.standardizedFileURL.path
+        askedToEnd.remove(key)
+        guard let run = lateRuns[key] else { return }
         run.lateEnd = false
         run.removeRunFiles()
     }
@@ -701,8 +704,9 @@ public final class ClaudeSignIn {
     /// The late wait is on: the window not ended yet and the time not over (a window that showed in time may still be asked
     /// to end a moment longer).
     private var lateActive: Bool { lateEnd && Date() < lateUntil }
-    /// The runs whose script's shell was asked to end (SIGTERM, by any sign-in of the process), by their pid files.
-    private static var askedToEnd: Set<String> = []
+    /// The runs whose script's shell was asked to end (SIGTERM, by any sign-in of the process) and whose pid file is still
+    /// there, by their pid files. Read by the checks.
+    private(set) static var askedToEnd: Set<String> = []
 
     /// The late runs this start's open-window check leaves out, by their pid files: runs of this process whose late wait is
     /// on, never asked to end, on another folder than this start's.
