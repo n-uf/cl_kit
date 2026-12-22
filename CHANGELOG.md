@@ -37,6 +37,9 @@ Checks:
 - `ask`: the stand-in claude without a terminal runs in a session of its own, so the suite passes when run from a terminal
   too; one check says so before the cases that rely on it. Nothing is spawned when the session or its streams couldn't be
   set up, and an interrupted `waitpid` is asked again.
+- `ask`: a slow machine no longer fails the cases where a request is to stay or to end early. The request's 20 s cap ran
+  out while the case's own counted loops were still going; the loops now go by the clock, and every case that isn't about
+  the cap gives a cap far above its own work.
 - `claudesignin`: the three late-script cases check that the window's shell held the script (the shell says so itself), and
   "late quit" holds its script at a gate, not a half-second sleep inside `stopNow`'s 3 s. New cases: a window that opens its
   script only after the stop, the closing script and when it goes, the scripts a crashed app left, a late window showing

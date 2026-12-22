@@ -391,7 +391,7 @@ struct Ask {
         write(t, "\(getpid())\n")
         rename(t, hb)
         // renewed as the listener does it: its time touched when it is this user's plain file (one stat and one call), written
-        // new when it isn't. Kept this cheap on purpose: the permission cases below beat in loops of a hundred passes against a cap
+        // new when it isn't. Kept this cheap on purpose: the permission cases below beat in tight loops for seconds at a time
         if questions {
             var st = stat()
             let touched = lstat(self.qs, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG && st.st_uid == geteuid() && utimes(self.qs, nil) == 0
@@ -426,7 +426,14 @@ func perm(_ extra: [String: Any] = [:], transcript: String? = nil) -> String {
 }
 let allowJSON = #"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}"#
 let denyJSON = #"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied from cl_quick"}}}"#
-func askHelper(_ ask: Ask, input: String, claude: Int32?, folder: String = home + "/cf-none", cap: Int = 20, env: [String: String] = [:]) -> Proc {
+/// The cap of every case that isn't about the cap: more than a case's own work can take on the slowest runner (its waits,
+/// its pauses, a helper slow to start), so the cap never ends a request before the case has had its say. A case about
+/// the cap gives its own short one.
+let roomy = 300
+/// The app beating for `seconds` by the clock: a window in which the helper is to do nothing. (A count of passes would
+/// take as long as the machine likes.)
+func beat(_ a: Ask, for seconds: Double) { let end = now() + seconds; while now() < end { a.beat(); pause(0.02) } }
+func askHelper(_ ask: Ask, input: String, claude: Int32?, folder: String = home + "/cf-none", cap: Int = roomy, env: [String: String] = [:]) -> Proc {
     // as Claude Code runs it: the pid, and the terminal CLI's entrypoint (an empty value stands for none)
     var e = ["CLAUDE_CODE_ENTRYPOINT": "cli"].merging(env) { $1 }
     if let claude { e["CLAUDE_PID"] = String(claude) }
@@ -561,7 +568,7 @@ do {
         let file = text(a.req + "/" + id)
         if what == "allow" {
             let hd = header(a, id)
-            check(hd.count == 7 && hd[0] == "a1" && hd[1] == id && hd[3] == String(h.pid) && hd[4] == String(c.pid) && hd[6] == "20", "the header: id, the helper's and claude's pid, the cap: \(hd)")
+            check(hd.count == 7 && hd[0] == "a1" && hd[1] == id && hd[3] == String(h.pid) && hd[4] == String(c.pid) && hd[6] == String(roomy), "the header: id, the helper's and claude's pid, the cap: \(hd)")
             check(hd[2] == String(id.split(separator: "-")[0]) && abs(Double(hd[2])! / 1000 - now()) < 10, "the time in ms")
             check(hd[5].hasPrefix("tty"), "the terminal's name: \(hd[5])")
             check(mode(a.req + "/" + id) == 0o600, "the request file is owner only")
@@ -647,7 +654,7 @@ do {
     }
 
     // ---- it stops early, prints nothing, and leaves its word
-    func early(_ what: String, end: String, within: Double = 6, cap: Int = 20, folder: String = home + "/cf-none", prepare: (Ask, FakeClaude, String) -> Void = { _, _, _ in },
+    func early(_ what: String, end: String, within: Double = 6, cap: Int = roomy, folder: String = home + "/cf-none", prepare: (Ask, FakeClaude, String) -> Void = { _, _, _ in },
                beats: Bool = true, trigger: (Ask, FakeClaude, String, String) -> Void, transcript: String? = nil) {
         let a = newAsk(), c = fakeClaude()
         let tp = transcript ?? home + "/transcript-\(askN).jsonl"
@@ -692,10 +699,10 @@ do {
             let f = home + "/cf-status/sessions/\(c.pid).json"
             // set before the request began (an earlier busy), and a waiting one set after: neither moves it on
             write(f, #"{"sessionId":"sess-1","status":"busy","statusUpdatedAt":\#(Int((now() - 30) * 1000))}"#)
-            for _ in 0..<130 { a.beat(); pause(0.02) }
+            beat(a, for: 2.6)
             check(a.requests().count == 1, "a busy status older than the request, and one still waiting: the request stays")
             write(f, #"{"sessionId":"sess-1","status":"waiting","statusUpdatedAt":\#(Int((now() + 2) * 1000))}"#)
-            for _ in 0..<130 { a.beat(); pause(0.02) }
+            beat(a, for: 2.6)
             check(a.requests().count == 1, "a waiting status set after the request: the request stays")
             write(f, #"{"sessionId":"sess-1","status":"busy","statusUpdatedAt":\#(Int((now() + 2) * 1000))}"#)
         })
@@ -707,11 +714,11 @@ do {
         let h = askHelper(a, input: perm(transcript: tp), claude: c.pid)
         if let id = a.waitRequest() {
             if let f = FileHandle(forWritingAtPath: tp) { f.seekToEndOfFile(); f.write(Data((#"{"type":"attachment","attachment":{"type":"hook_success"}}"# + "\n" + #"{"type":"system","text":"user"}"# + "\n").utf8)); try? f.close() }
-            for _ in 0..<60 { a.beat(); pause(0.02) }
+            beat(a, for: 1.2)
             check(h.running && a.requests() == [id], "bookkeeping lines in the transcript don't end the request")
             // a user line alone (a subagent's, a parallel tool's, an injected message): the status isn't known to have left waiting
             if let f = FileHandle(forWritingAtPath: tp) { f.seekToEndOfFile(); f.write(Data((#"{"type":"user","message":{"role":"user","content":"a message"}}"# + "\n").utf8)); try? f.close() }
-            for _ in 0..<60 { a.beat(); pause(0.02) }
+            beat(a, for: 1.2)
             check(h.running && a.requests() == [id], "a user line alone, with no status file saying the session left waiting, doesn't end the request")
             reply(a, id, "allow")
             check(h.finish(5, tick: a.beat)?.out == allowJSON, "and the answer is still delivered")
@@ -727,11 +734,11 @@ do {
         let h = askHelper(a, input: perm(transcript: tp), claude: c.pid, folder: cf)
         if let id = a.waitRequest() {
             if let f = FileHandle(forWritingAtPath: tp) { f.seekToEndOfFile(); f.write(Data((#"{"type":"user","message":{"role":"user","content":"a subagent's result"}}"# + "\n").utf8)); try? f.close() }
-            for _ in 0..<60 { a.beat(); pause(0.02) }
+            beat(a, for: 1.2)
             check(h.running && a.requests() == [id], "a user line while the status is still waiting: the request stays clickable")
             // a tool_result line is gated like a user line: while the status says waiting (a parallel tool's result) it stays
             if let f = FileHandle(forWritingAtPath: tp) { f.seekToEndOfFile(); f.write(Data((#"{"type":"user","message":{"content":[{"type":"tool_result","content":"another tool"}]}}"# + "\n").utf8)); try? f.close() }
-            for _ in 0..<60 { a.beat(); pause(0.02) }
+            beat(a, for: 1.2)
             check(h.running && a.requests() == [id], "a tool_result line while the status is still waiting: the request stays clickable")
             // the status leaves waiting for busy, its statusUpdatedAt older than the request: waiting was seen, so it ends
             write(cf + "/sessions/\(c.pid).json", #"{"sessionId":"sess-1","status":"busy","statusUpdatedAt":\#(Int((now() - 120) * 1000))}"#)
@@ -759,7 +766,7 @@ do {
         let h2 = askHelper(a2, input: perm(), claude: c2.pid, folder: cf2)
         if let id = a2.waitRequest() {
             write(cf2 + "/sessions/\(c2.pid).json", #"{"sessionId":"sess-1","status":"busy","statusUpdatedAt":\#(Int(now() * 1000))}"#)
-            for _ in 0..<60 { a2.beat(); pause(0.02) }
+            beat(a2, for: 1.2)
             check(h2.running && a2.requests() == [id], "waiting never seen, a busy inside the 1.5 s margin: the request stays")
             reply(a2, id, "allow")
             check(h2.finish(5, tick: a2.beat)?.out == allowJSON, "and an answer is delivered")
@@ -774,7 +781,7 @@ do {
         if let id = a.waitRequest() {
             func append(_ s: String) { if let f = FileHandle(forWritingAtPath: tp) { f.seekToEndOfFile(); f.write(Data(s.utf8)); try? f.close() } }
             append(#"{"type":"user","message":{"content":[{"type":"tool_result","content":"o"#)
-            for _ in 0..<40 { a.beat(); pause(0.02) }
+            beat(a, for: 0.8)
             check(h.running, "half a line isn't a line: the request stays")
             append("k\"}]}}" + "\n")
             let r = h.finish(8, tick: a.beat)
@@ -790,7 +797,7 @@ do {
         if let id = a.waitRequest() {
             func append(_ s: String) { if let f = FileHandle(forWritingAtPath: tp) { f.seekToEndOfFile(); f.write(Data(s.utf8)); try? f.close() } }
             append(String(repeating: "y", count: 4_500_000))
-            for _ in 0..<60 { a.beat(); pause(0.02) }
+            beat(a, for: 1.2)
             check(h.running, "a long line with no end: the request stays")
             append("\n" + #"{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}"# + "\n")
             let r = h.finish(8, tick: a.beat)
@@ -964,7 +971,7 @@ do {
             let input = home + "/hook-input-\(n).json"
             write(input, perm())
             let setting = pidWord.map { "CLAUDE_PID=\(SignInScript.q($0)) " } ?? ""
-            let run = "\(setting)\(SignInScript.q(helper)) \(SignInScript.q(a.dir)) \(SignInScript.q(home + "/cf-none")) 20 < \(SignInScript.q(input)); exit 0"
+            let run = "\(setting)\(SignInScript.q(helper)) \(SignInScript.q(a.dir)) \(SignInScript.q(home + "/cf-none")) \(roomy) < \(SignInScript.q(input)); exit 0"
             let s = Proc("/usr/bin/script", ["-q", "/dev/null", "/usr/bin/time", "/bin/sh", "-c", run], env: ["CLAUDE_CODE_ENTRYPOINT": "cli"], keepStdin: true, quiet: true)
             if let id = a.waitRequest() {
                 let pid = header(a, id)[4]
@@ -1149,7 +1156,7 @@ do {
 
     // a request, end to end: the helper asks, the listener sees it, the app answers, the helper delivers
     let c = fakeClaude()
-    let h = Proc(helper, [dir, home + "/cf-none", "20"], input: perm(), env: ["CLAUDE_PID": String(c.pid), "CLAUDE_CODE_ENTRYPOINT": "cli"])
+    let h = Proc(helper, [dir, home + "/cf-none", String(roomy)], input: perm(), env: ["CLAUDE_PID": String(c.pid), "CLAUDE_CODE_ENTRYPOINT": "cli"])
     var req: Waiting.Ask.Request?
     do { let end = now() + 6; while now() < end, req == nil { req = feed().last?.requests.first; spin(0.05) } }
     check(req?.session == "sess-1" && req?.tool == "Bash" && req?.claudePid == c.pid && feed().last?.requests.count == 1, "the feed shows the request")
@@ -1686,7 +1693,7 @@ do {
                 let l = Waiting.Ask.Listener(folder: dir, includesQuestions: opt)
                 _ = l.start(every: 0.05, beatQueue: q, onChange: { _ in })
                 let c = fakeClaude()
-                let h = Proc(helper, [dir, home + "/cf-none", "20"], input: questionInput(q1), env: ["CLAUDE_PID": String(c.pid), "CLAUDE_CODE_ENTRYPOINT": "cli"])
+                let h = Proc(helper, [dir, home + "/cf-none", String(roomy)], input: questionInput(q1), env: ["CLAUDE_PID": String(c.pid), "CLAUDE_CODE_ENTRYPOINT": "cli"])
                 if opt {
                     var id: String?
                     let end = now() + 6; while now() < end, id == nil { id = names(dir + "/req").first { !$0.hasPrefix(".") }; pause(0.02) }
