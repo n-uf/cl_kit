@@ -677,11 +677,14 @@ public final class ClaudeSignIn {
             }
             let since = seen ?? Date()
             if !loginStarted(), Date().timeIntervalSince(since) < 2 { return endLateScript(until: until, seen: since, tries: tries) }
-            if !endLate(), tries > 1 { endLateScript(until: until, seen: since, tries: tries - 1) }
+            if endLate() { return }
+            // after the last try the wait is over though the shell runs on: its pid file stays, so a start is still refused
+            if tries > 1 { endLateScript(until: until, seen: since, tries: tries - 1) } else { lateEnd = false }
         }
     }
 
-    /// A script Terminal started after its sign-in ended (`endLateScript`): pending until it is ended or the wait is over.
+    /// A script Terminal started after its sign-in ended (`endLateScript`): pending until it is ended, the wait's time is over
+    /// with no window shown, or the last ask was ignored.
     /// The run is in `lateRuns` meanwhile, by its pid file (a start that ends it for it waits for its login too); over, its
     /// closing script goes.
     private var lateEnd = false {

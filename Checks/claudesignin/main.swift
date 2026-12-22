@@ -1143,9 +1143,9 @@ func heldStart(_ gate: String, then: String = "exec \"$1\"") -> String {
 func shows(_ c: Case) -> String {
     "trap 'exit 0' TERM HUP; printf '%s\\n' $$ > \(SignInScript.q(c.signIn.pidURL.path)); while :; do sleep 0.1; done"
 }
-/// A window that shows and doesn't end when asked (it notes the ask in `asked`); a hang-up ends it.
+/// A window that shows and doesn't end when asked (it notes each ask as a line in `asked`); a hang-up ends it.
 func deafShows(_ c: Case, asked: String) -> String {
-    "trap ': > \"\(asked)\"' TERM; trap 'exit 0' HUP; printf '%s\\n' $$ > \(SignInScript.q(c.signIn.pidURL.path)); "
+    "trap 'echo >> \"\(asked)\"' TERM; trap 'exit 0' HUP; printf '%s\\n' $$ > \(SignInScript.q(c.signIn.pidURL.path)); "
         + "while :; do (trap - TERM; exec sleep 0.1); done"
 }
 /// Waits (off the main thread too) until a pid file holds a pid.
@@ -1364,6 +1364,29 @@ do {
           "\(String(describing: b.outcome)) \(a.shellRunning)")
     a.cleanUp(); b.cleanUp()
     check("asked by its own wait: A killed and reaped", spin(until: { !a.shellRunning }, max: 5))
+}
+do {
+    // a late window that ignores every ask: after the last try the kit lets its run go, and the window still refuses
+    let a = Case("deaf-kept", login: ["login": "hang"])
+    let aGate = gate("deaf-kept"), asked = gate("deaf-kept-asked")
+    a.terminal.shellBody = { heldStart(aGate, then: deafShows(a, asked: asked)) }
+    lateStop(a)
+    check("every try ignored: A's window is held", waitHeld(aGate))
+    open(gate: aGate)
+    check("every try ignored: …it shows and is asked to end three times",
+          spin(until: { text(asked).filter { $0 == "\n" }.count >= 3 }, max: 30), "\(text(asked).count)")
+    settle(a.work)                                       // the last try's wait is over
+    let b = Case("deaf-kept-b", login: ["login": "hang"])
+    b.start(wanted: wantedID(uuid(1)))
+    let pidFile = a.signIn.pidURL.path
+    check("every try ignored: …its window still refuses the next start, its pid file there",
+          b.waitEnd(25) == .failed(.windowStillOpen) && b.terminal.count == 0 && a.shellRunning && there(pidFile),
+          "\(String(describing: b.outcome)) \(a.shellRunning) \(there(pidFile))")
+    weak var kept = a.signIn
+    a.signIn = nil
+    check("every try ignored: …and nothing keeps its run any longer", spin(until: { kept == nil }, max: 3))
+    a.cleanUp(); b.cleanUp()
+    check("every try ignored: A killed and reaped", spin(until: { !a.shellRunning }, max: 5))
 }
 do {
     // a late wait that is over: the window that shows then is not left out
