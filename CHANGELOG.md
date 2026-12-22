@@ -19,6 +19,8 @@ changes. **cl_audit and cl_quick must take the release together.**
 - A start is no longer refused with `windowStillOpen` by a late run of the same process on ANOTHER folder whose window has
   only just shown and was not asked to end: its own late wait ends it.
 - Both shapes of the name are recognised by the login guard and by the sweep of Terminal's kept profiles.
+- A stop (or a timeout) that comes after a window has shown and before its login has started now waits for the login, 2 s
+  at most, before it ends the window, so the login isn't left running (`stopNow` can take that much longer then).
 - **Taking it, both apps together:** an app without it doesn't recognise the new name. It then relies on the login's own
   environment, and refuses with `alreadySigningIn` where that can't be read; it leaves the newer app's Terminal profiles
   alone (each sweeps only its own work folder).
