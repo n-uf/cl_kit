@@ -1360,6 +1360,9 @@ do {
     b.start(wanted: wantedID(uuid(1)))
     check("wait over: A shows before B's open-window check: B is refused",
           b.waitEnd(25) == .failed(.windowStillOpen) && b.terminal.count == 0, "\(String(describing: b.outcome))")
+    // nothing ends A now: its login is waited for, so that ending its shell here can't leave the login behind (one left
+    // running has every later start on this Mac refused, `alreadySigningIn`)
+    _ = a.waitLogin()
     a.cleanUp(); b.cleanUp()
     check("wait over: A killed and reaped", spin(until: { !a.shellRunning }, max: 5))
 }
