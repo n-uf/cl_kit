@@ -675,30 +675,26 @@ do {
     u.cleanUp()
     prefs.reset()
 }
-/// A window whose shell has the script open at once but runs it only `delay` seconds later (a slow Terminal, or a runner slow
-/// to start a login shell): removing the script file in that time doesn't keep it from running. The script's path stays in
-/// the shell's command line, as a window's does.
-func slowStart(_ delay: Double) -> String { "exec 9<\"$1\" || exit 1; sleep \(delay); exec /bin/zsh /dev/fd/9 \"$1\"" }
-/// The same, but the script runs only once the check makes `gate` (30 s at most, so a failed check never leaves a shell
-/// behind): what the check looks at before it lets the script run can't be overtaken by the script on a busy Mac.
+/// A window whose shell has the script open at once but runs it only once the check makes `gate` (30 s at most, so a failed
+/// check never leaves a shell behind), as a slow Terminal, or a runner slow to start a login shell, would: removing the
+/// script file in that time doesn't keep it from running, and what the check looks at before it lets the script run can't
+/// be overtaken by the script on a busy Mac. The script's path stays in the shell's command line, as a window's does.
 func gatedStart(_ gate: String) -> String {
-    "exec 9<\"$1\" || exit 1; i=0; while [ ! -e \(SignInScript.q(gate)) ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done; "
+    "exec 9<\"$1\" || exit 1; : > \(SignInScript.q(gate + ".held")); i=0; while [ ! -e \(SignInScript.q(gate)) ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done; "
         + "exec /bin/zsh /dev/fd/9 \"$1\""
 }
 /// A gate file for `gatedStart`, not made yet.
 func gate(_ name: String) -> String {
     let p = NSHomeDirectory() + "/gate-\(name)"
     try? fm.removeItem(atPath: p)
+    try? fm.removeItem(atPath: p + ".held")
     return p
 }
 /// Lets a gated window's script run.
 func open(gate p: String) { fm.createFile(atPath: p, contents: Data()) }
-/// Waits for a slow-start window's shell to hold the script open (its `sleep` runs): on a busy Mac a stop could otherwise
-/// remove the file first.
-func waitHeld(_ c: Case) {
-    let shellPid = c.terminal.last?.processIdentifier ?? -1
-    spin(until: { ProcessTable.table()?.contains { $0.ppid == shellPid && $0.name == "sleep" } == true }, max: 5)
-}
+/// Waits for a gated window's shell to hold the script open (it says so in `<gate>.held`): on a busy Mac a stop could
+/// otherwise remove the file first. False when it didn't within 5 s.
+func waitHeld(_ gate: String) -> Bool { spin(until: { fm.fileExists(atPath: gate + ".held") }, max: 5) }
 do {
     // a stop while Terminal is still starting the window's script (its pid not written yet): the stop ends nothing it can see,
     // but once the script shows it is ended, window and all (a clean end), its login with it, and its profile swept (late too:
@@ -711,7 +707,7 @@ do {
     c.terminal.shellBody = { gatedStart(lateGate) }
     c.start(wanted: wantedID(uuid(1)), lateSweep: 2)
     spin(until: { c.states.contains(.waitingForBrowser) })
-    waitHeld(c)
+    check("late start: the window's shell held the script", waitHeld(lateGate), "shell pid \(c.terminal.last?.processIdentifier ?? -1)")
     c.signIn.stop()
     check("late start: stopped before the window's script ran", c.waitEnd() == .stopped && c.shellRunning && !pidAlive(c.loginPid),
           "\(String(describing: c.outcome)) \(c.shellRunning) \(c.loginPid)")
@@ -737,7 +733,7 @@ do {
     a.terminal.shellBody = { gatedStart(restartGate) }
     a.start(wanted: wantedID(uuid(1)), lateSweep: 2)
     spin(until: { a.states.contains(.waitingForBrowser) })
-    waitHeld(a)
+    check("late restart: the window's shell held the script", waitHeld(restartGate), "shell pid \(a.terminal.last?.processIdentifier ?? -1)")
     a.signIn.stop()
     let b = Case("late-restart-b", login: ["login": "hang"])
     b.start(wanted: wantedID(uuid(2)))
@@ -761,10 +757,19 @@ do {
     // quitting (stopNow) while Terminal is still starting the window's script: it waits for the script (3 s at most) and ends
     // it before it returns
     let c = Case("late-quit", login: ["login": "hang"])
-    c.terminal.shellBody = { slowStart(0.5) }                // 2.5 s of the 3 s left for the script and its login
+    let quitGate = gate("late-quit")
+    c.terminal.shellBody = { gatedStart(quitGate) }
     c.start(wanted: wantedID(uuid(1)))
     spin(until: { c.states.contains(.waitingForBrowser) })
-    waitHeld(c)
+    check("late quit: the window's shell held the script", waitHeld(quitGate), "shell pid \(c.terminal.last?.processIdentifier ?? -1)")
+    // stopNow blocks, so the gate is opened from another queue: as soon as the stop has landed (it removes the script file),
+    // which leaves nearly all of stopNow's 3 s to the late script and its login
+    let script = c.work.appendingPathComponent("sign-in-\(ClaudeSignIn.lockKey(c.authFolder)).command").path
+    DispatchQueue.global().async {
+        let until = Date().addingTimeInterval(5)
+        while FileManager.default.fileExists(atPath: script), Date() < until { usleep(10_000) }
+        open(gate: quitGate)
+    }
     c.signIn.stopNow()
     check("late quit: stopNow ended the late script's login before it returned", c.loginPid > 0 && !pidAlive(c.loginPid),
           "login \(c.loginPid) alive \(pidAlive(c.loginPid))")
