@@ -14,6 +14,8 @@
 // - One sign-in window per app: starting a sign-in ends the app's earlier one, window and all (also one an earlier run of
 //   the app left: its script's pid is in the app's own work folder). Except a window whose shell outlives the wait (it
 //   ignores the ask to end): that one is kept as it is, with its profile, and the start is refused (`windowStillOpen`).
+//   A late run (ended before its window showed) whose window shows while the next start on ANOTHER folder is under way,
+//   and was not asked to end, doesn't refuse that start: its own late wait ends it.
 // - Two guards against two sign-ins on one folder: any `claude auth login` running on the folder, whoever started it (the
 //   process table: its CLAUDE_CONFIG_DIR where the kernel gives its environment, and the ClaudeSignIn script it runs under;
 //   one whose folder can't be told counts too, see `isLogin`), and a lock every app takes (`flock` on
@@ -197,6 +199,9 @@ public final class ClaudeSignIn {
     private var askedAfterEnd = 0
     private var generation = 0
     private static let confirmQueue = DispatchQueue(label: "n-uf.claude-auth.sign-in.confirm", attributes: .concurrent)
+    /// For the checks only (nil in the product): run on the sign-in's queue just before `begin` asks whether a window is
+    /// still open.
+    var beforeWindowCheck: (() -> Void)?
 
     /// Starts it: the app's earlier sign-in ends, the guards are asked, the window opens, and the folder is looked at every
     /// `poll` seconds. `onState` and `onEnd` come on the main queue; `onEnd` once.
@@ -255,9 +260,11 @@ public final class ClaudeSignIn {
             }
             endScript(shell: true, pidFile: f)
         }
+        beforeWindowCheck?()
         // a shell that outlived the wait (it ignored the TERM) is a window still open: its pid file stays its only handle (no
-        // sweep, no second window: one per app), and nothing is started on top of it
-        if Self.scriptRuns(in: work) { return finish(.failed(.windowStillOpen)) }
+        // sweep, no second window: one per app), and nothing is started on top of it. Left out: a late run on another folder
+        // whose window has only just shown, which its own late wait ends
+        if Self.scriptRuns(in: work, leftOut: lateElsewhere()) { return finish(.failed(.windowStillOpen)) }
         sweepProfiles()                                                    // what earlier runs left in Terminal's preferences
         guard auth.tools.mayLaunch("login", folder) else { return finish(.failed(.folderNotReady)) }
         guard takeLock() else { return finish(.failed(.locked)) }
@@ -604,7 +611,10 @@ public final class ClaudeSignIn {
             return
         }
         let under = Self.descendants(of: pid, in: ProcessTable.table() ?? [])
-        if shell { kill(pid, SIGTERM) }
+        if shell {
+            kill(pid, SIGTERM)
+            Self.askedToEnd.insert(pidURL.standardizedFileURL.path)
+        }
         for p in under { kill(p, SIGTERM) }
         let gone = { under.allSatisfy { !ProcessTable.runs($0) } && (!shell || !ProcessTable.runs(pid)) }
         let until = Date().addingTimeInterval(3)
@@ -684,6 +694,15 @@ public final class ClaudeSignIn {
     /// The late wait is on: the window not ended yet and the time not over (a window that showed in time may still be asked
     /// to end a moment longer).
     private var lateActive: Bool { lateEnd && Date() < lateUntil }
+    /// The runs whose script's shell was asked to end (SIGTERM, by any sign-in of the process), by their pid files.
+    private static var askedToEnd: Set<String> = []
+
+    /// The late runs this start's open-window check leaves out, by their pid files: runs of this process whose late wait is
+    /// on, never asked to end, on another folder than this start's.
+    private func lateElsewhere() -> Set<String> {
+        let here = Self.lockKey(folder)
+        return Set(Self.lateRuns.filter { $0.value.lateActive && !Self.askedToEnd.contains($0.key) && Self.lockKey($0.value.folder) != here }.keys)
+    }
     /// The window was asked of Terminal (`startSignIn` opened it): only then can a script start late.
     private var opened = false
 
@@ -747,10 +766,12 @@ public final class ClaudeSignIn {
 
     /// A sign-in script of `work` (any app run's, any folder's) still runs: a pid in one of the work folder's pid files
     /// (`pidFiles`) is alive and its command line names `<work>/sign-in-<key>.command`. Its window is open and its profile
-    /// in use. The one test for a window no sign-in of this process holds (at start-up, or an earlier run's).
-    private static func scriptRuns(in work: URL) -> Bool {
+    /// in use. The one test for a window no sign-in of this process holds (at start-up, or an earlier run's). `leftOut`: pid
+    /// files not looked at (`lateElsewhere`).
+    private static func scriptRuns(in work: URL, leftOut: Set<String> = []) -> Bool {
         pidFiles(in: work).contains { f in
-            guard let pid = pid(in: f), ProcessTable.runs(pid), let l = ProcessTable.launch(of: pid) else { return false }
+            guard !leftOut.contains(f.standardizedFileURL.path),
+                  let pid = pid(in: f), ProcessTable.runs(pid), let l = ProcessTable.launch(of: pid) else { return false }
             return l.args.contains { $0.hasPrefix(work.path + "/sign-in-") && $0.hasSuffix(".command") }
         }
     }
