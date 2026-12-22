@@ -459,6 +459,9 @@ do {
     check("quit mid-sign-in (stopNow): the login is ended before it returns", !pidAlive(login))
     check("quit: …and Terminal's kept profile is gone before it returns too", prefs.left(in: c.work).isEmpty, "\(prefs.names)")
     check("…and the window's shell ends cleanly", c.shellEnded(3) == 0)
+    check("quit: the ask to end its shell is forgotten with its pid file",
+          !fm.fileExists(atPath: c.signIn.pidURL.path) && !ClaudeSignIn.askedToEnd.contains(c.signIn.pidURL.standardizedFileURL.path),
+          "\(ClaudeSignIn.askedToEnd)")
     c.cleanUp()
 }
 do {
@@ -1362,6 +1365,8 @@ do {
     check("asked by its own wait: A ignores it: B is refused, a window still open",
           b.waitEnd(25) == .failed(.windowStillOpen) && b.terminal.count == 0 && a.shellRunning && there(pidFile.path),
           "\(String(describing: b.outcome)) \(a.shellRunning)")
+    check("asked by its own wait: …the ask is remembered while its pid file is there",
+          ClaudeSignIn.askedToEnd.contains(pidFile.standardizedFileURL.path), "\(ClaudeSignIn.askedToEnd)")
     a.cleanUp(); b.cleanUp()
     check("asked by its own wait: A killed and reaped", spin(until: { !a.shellRunning }, max: 5))
 }
