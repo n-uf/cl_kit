@@ -319,10 +319,13 @@ final class OwnSession {
     static var all: [OwnSession] = []
     init(_ command: [String]) {
         var attr: posix_spawnattr_t?, files: posix_spawn_file_actions_t?
-        posix_spawnattr_init(&attr); posix_spawn_file_actions_init(&files)
-        defer { posix_spawnattr_destroy(&attr); posix_spawn_file_actions_destroy(&files) }
-        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT))
-        for fd: Int32 in 0...2 { posix_spawn_file_actions_addopen(&files, fd, "/dev/null", O_RDWR, 0) }
+        // nothing is spawned with a session or a stream that couldn't be set up: `pid` stays 0
+        guard posix_spawnattr_init(&attr) == 0 else { return }
+        defer { posix_spawnattr_destroy(&attr) }
+        guard posix_spawn_file_actions_init(&files) == 0 else { return }
+        defer { posix_spawn_file_actions_destroy(&files) }
+        guard posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT)) == 0 else { return }
+        for fd: Int32 in 0...2 { guard posix_spawn_file_actions_addopen(&files, fd, "/dev/null", O_RDWR, 0) == 0 else { return } }
         let argv = command.map { strdup($0) } + [nil], envp = [strdup("PATH=/usr/bin:/bin"), nil]
         defer { (argv + envp).forEach { free($0) } }
         var child: pid_t = 0
@@ -332,11 +335,18 @@ final class OwnSession {
     }
     /// Signals it by its pid while it is still ours (not reaped, so the pid can't be another's); a killed one is reaped.
     func signal(_ sig: Int32) {
-        var status: Int32 = 0
         guard pid > 0, !reaped else { return }
-        if waitpid(pid, &status, WNOHANG) != 0 { reaped = true; return }
+        if wait(WNOHANG) != 0 { reaped = true; return }
         kill(pid, sig)
-        if sig == SIGKILL { waitpid(pid, &status, 0); reaped = true }
+        if sig == SIGKILL { _ = wait(0); reaped = true }
+    }
+    /// `waitpid` on it, again while a signal interrupts the call: an interrupted one says nothing about the process.
+    private func wait(_ options: Int32) -> pid_t {
+        var status: Int32 = 0
+        while true {
+            let r = waitpid(pid, &status, options)
+            if r != -1 || errno != EINTR { return r }
+        }
     }
 }
 /// A stand-in claude: a process that only sleeps. Its pid is what the helper is told. With a tty (the default) it runs under
