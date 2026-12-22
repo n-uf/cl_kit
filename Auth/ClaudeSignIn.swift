@@ -765,7 +765,7 @@ public final class ClaudeSignIn {
     }
 
     /// A sign-in script of `work` (any app run's, any folder's) still runs: a pid in one of the work folder's pid files
-    /// (`pidFiles`) is alive and its command line names `<work>/sign-in-<key>.command`. Its window is open and its profile
+    /// (`pidFiles`) is alive and its command line names a `<work>/sign-in-….command`. Its window is open and its profile
     /// in use. The one test for a window no sign-in of this process holds (at start-up, or an earlier run's). `leftOut`: pid
     /// files not looked at (`lateElsewhere`).
     private static func scriptRuns(in work: URL, leftOut: Set<String> = []) -> Bool {

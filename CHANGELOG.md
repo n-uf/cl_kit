@@ -5,12 +5,40 @@ Versions and release).
 
 ## Unreleased
 
-Checks only, nothing for apps to adapt.
+**ClaudeAuth: a stopped sign-in's slow window no longer stays open or gets in the next sign-in's way.** No public name
+changes. **cl_audit and cl_quick must take the release together.**
+
+- Each run has its own script, `sign-in-<folder key>-<run id>.command` (was `sign-in-<folder key>.command`), so a window
+  Terminal is slow to open never runs, overwrites or deletes the next sign-in's.
+- A run that ends before its window showed (a stop, a timeout, `notOpened`) replaces its script with a closing script: it
+  deletes itself and ends with 0, starts no login and holds no address and no folder. It stays while the late wait is on
+  (until `startGrace` after the start, and at least 5 s after the end). Before, the script was removed, and such a window
+  failed with "no such file" and stayed open.
+- A start that isn't refused removes every sign-in script left in the app's work folder (each holds an address), but the
+  closing scripts of late runs still waited for.
+- A start is no longer refused with `windowStillOpen` by a late run of the same process on ANOTHER folder whose window has
+  only just shown and was not asked to end: its own late wait ends it.
+- Both shapes of the name are recognised by the login guard and by the sweep of Terminal's kept profiles.
+- **Taking it, both apps together:** an app without it doesn't recognise the new name. It then relies on the login's own
+  environment, and refuses with `alreadySigningIn` where that can't be read; it leaves the newer app's Terminal profiles
+  alone (each sweeps only its own work folder).
+- **What an app's own suite adapts:**
+  - A script's name built from the folder alone: add the run (`sign-in-<lockKey>-<run>.command`, the run as in `pidURL`'s
+    name), or read the path from the window's `CommandString` (cl_quick's `Checks/signin`: its window and file-mode cases).
+  - "No script is left" right after a run that ended before its window showed (`notOpened` too): the closing script is
+    there until the late wait is over (cl_quick's `Checks/signin`: "its script is gone").
+  - A script file's disappearance as the sign that a stop has landed: the file is replaced, not removed.
+  - Profiles seeded with the old name stay as they are (cl_audit's `Checks/signin`): they are still swept.
+
+Checks:
 
 - `ask`: the stand-in claude without a terminal runs in a session of its own, so the suite passes when run from a terminal
-  too; one check says so before the cases that rely on it.
+  too; one check says so before the cases that rely on it. Nothing is spawned when the session or its streams couldn't be
+  set up, and an interrupted `waitpid` is asked again.
 - `claudesignin`: the three late-script cases check that the window's shell held the script (the shell says so itself), and
-  "late quit" holds its script at a gate, not a half-second sleep inside `stopNow`'s 3 s.
+  "late quit" holds its script at a gate, not a half-second sleep inside `stopNow`'s 3 s. New cases: a window that opens its
+  script only after the stop, the closing script and when it goes, the scripts a crashed app left, a late window showing
+  just before the next start's open-window check, and the script name's one rule over generated names.
 
 ## 26.12.4
 
