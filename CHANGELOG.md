@@ -9,6 +9,8 @@ Checks only, nothing for apps to adapt.
 
 - `ask`: the stand-in claude without a terminal runs in a session of its own, so the suite passes when run from a terminal
   too; one check says so before the cases that rely on it.
+- `claudesignin`: the three late-script cases check that the window's shell held the script (the shell says so itself), and
+  "late quit" holds its script at a gate, not a half-second sleep inside `stopNow`'s 3 s.
 
 ## 26.12.4
 
