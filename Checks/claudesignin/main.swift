@@ -8,7 +8,7 @@
 // folders, and only processes this run started are signalled, by their pids.
 
 import Foundation
-import ClaudeAuth
+@testable import ClaudeAuth
 import Runs
 
 setbuf(stdout, nil)
@@ -602,6 +602,26 @@ do {
     check("profiles tool: a default or startup profile stays, though its command matches", t.names.contains("mine startup"))
     check("profiles tool: one write; a second run finds nothing and writes nothing", t.tool.remove(commandsRunningIn: dir).isEmpty && t.writes == 1, "\(t.writes)")
     check("profiles tool: an empty folder matches nothing", t.tool.remove(commandsRunningIn: "").isEmpty && t.writes == 1)
+    // …and the same for a run's own name, sign-in-<key>-<run>.command, beside the old shape
+    let r = FakePrefs()
+    let runs = SignInScript.q(dir + "/sign-in-12345678-9876fedc.command")
+    func named(_ name: String) -> String { "exec " + SignInScript.q(dir + "/" + name) }
+    r.put("mine", command: "exec \(runs)")
+    r.put("mine upper", command: named("sign-in-ABCDEF01-9876FEDC.command"))
+    r.put("mine startup", command: "exec \(runs)", inUse: true)
+    r.put("plain", command: "exec \(dir)/sign-in-12345678-9876fedc.command")
+    r.put("before", command: "cd /; exec \(runs)")
+    r.put("after", command: "exec \(runs); ls")
+    r.put("empty run", command: named("sign-in-12345678-.command"))
+    r.put("short run", command: named("sign-in-12345678-9876fed.command"))
+    r.put("not hex run", command: named("sign-in-12345678-9876fedg.command"))
+    r.put("two runs", command: named("sign-in-12345678-9876fedc-00000000.command"))
+    r.put("a subfolder", command: named("sub/sign-in-12345678-9876fedc.command"))
+    r.put("sibling", command: "exec '\(dir)-2/sign-in-12345678-9876fedc.command'")
+    let goneRuns = r.tool.remove(commandsRunningIn: dir)
+    check("profiles tool: a run's own script name too: removed, and kept with anything before or after it, or another shape",
+          goneRuns == ["mine", "mine upper"] && r.names == ["a subfolder", "after", "before", "empty run", "mine startup", "not hex run", "plain",
+                                                            "short run", "sibling", "two runs"].sorted(), "\(goneRuns) \(r.names)")
     // a folder that isn't absolute or is too short removes nothing, though a command has that very shape
     let w = FakePrefs()
     for f in ["/", "/sample", "/sample/work", "sample/app/work", "~/app/work"] {
@@ -984,6 +1004,17 @@ do {
     check("process guard (table): a table with a process that can't be read at all: the processes can't be told, nothing starts",
           outcome("tbl-hidden") { _ in [ProcessTable.Entry(pid: 424_243, uid: nil, ruid: nil, name: "", launch: nil, hidden: true)] } == .failed(.processesUnreadable))
     check("process guard (table): no login in the table: it starts", outcome("tbl-none") { _ in [] } == nil)
+    // both shapes of a script's name, the old one and a run's own: the folder is told by it, this one and no other. The login
+    // under this folder's script names another folder by its environment, so only the script's name can refuse it
+    for (shape, run) in [("old", ""), ("run", "-9876fedc")] {
+        check("process guard (table): a script of the \(shape) shape names this folder: refused",
+              outcome("tbl-\(shape)-own") { c in [shell(pid: 424_241, script: "/sample/work/sign-in-\(ClaudeSignIn.lockKey(c.authFolder))\(run).command"),
+                                                  login(pid: 424_242, parent: 424_241, readable: true, configDir: "/sample/elsewhere/.claude-x")] }
+                  == .failed(.alreadySigningIn))
+        check("process guard (table): …a script of the \(shape) shape for another folder doesn't refuse this one",
+              outcome("tbl-\(shape)-other") { _ in [shell(pid: 424_241, script: "/sample/work/sign-in-abcdef01\(run).command"),
+                                                    login(pid: 424_242, parent: 424_241, readable: false)] } == nil)
+    }
 }
 // the environment branch: an ad-hoc built stand-in `claude` (not a platform binary: the kernel gives its environment), started
 // bare with CLAUDE_CONFIG_DIR as given
@@ -1064,6 +1095,48 @@ do {
                          terminalProfiles: prefs.tool, lateSweep: 0.3, locks: locks, poll: 0.2)
     s.start { g.outcome = $0 }
     check("the app's guard says no (cl_audit's FolderGuard): refused", g.waitEnd() == .failed(.folderNotReady) && guarded == 1 && g.terminal.count == 0)
+}
+
+// ── the script's file name: one rule, over generated names ──────────────────────────────────────────────
+do {
+    // what a name of a sign-in script is, said another way than the product says it: its key, or nil
+    let shape = try! NSRegularExpression(pattern: "\\Asign-in-([0-9A-Fa-f]{8})(-[0-9A-Fa-f]{8})?\\.command\\z")
+    func keyIn(_ name: String) -> String? {
+        let n = name as NSString
+        return shape.firstMatch(in: name, range: NSRange(location: 0, length: n.length)).map { n.substring(with: $0.range(at: 1)) }
+    }
+    var seed: UInt64 = 0x5eed
+    func next() -> Int { seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407; return Int(seed >> 33) }
+    let hex = Array("0123456789abcdefABCDEF")
+    func eight() -> String { String((0..<8).map { _ in hex[next() % hex.count] }) }
+    var names: [(name: String, key: String)] = []
+    for _ in 0..<40 {
+        let key = eight()
+        names.append(("sign-in-\(key).command", key))
+        names.append(("sign-in-\(key)-\(eight()).command", key))
+    }
+    let missed = names.filter { ClaudeSignIn.scriptKey(fileName: $0.name) != $0.key }
+    check("script name: every valid name of the two shapes gives its folder key, as written", missed.isEmpty,
+          "\(missed.count) of \(names.count), e.g. \(String(describing: missed.first))")
+    // one character deleted, inserted, or changed to one that is no hex digit: refused, or itself a valid name
+    let inserted: [Character] = ["0", "a", "F", "g", "G", "x", "-", ".", "/", " ", "_", "'", "\n", "é", "Ａ", "\u{301}"]
+    let noHex = inserted.filter { !hex.contains($0) }
+    var tried = 0, wrong: [String] = []
+    func tryName(_ m: String) {
+        tried += 1
+        if ClaudeSignIn.scriptKey(fileName: m) != keyIn(m) { wrong.append(m) }
+    }
+    for (name, _) in names {
+        let chars = Array(name)
+        for i in 0...chars.count {
+            for c in inserted { tryName(String(chars[..<i]) + String(c) + String(chars[i...])) }
+            guard i < chars.count else { continue }
+            tryName(String(chars[..<i]) + String(chars[(i + 1)...]))
+            for c in noHex where c != chars[i] { tryName(String(chars[..<i]) + String(c) + String(chars[(i + 1)...])) }
+        }
+    }
+    check("script name: each one-character deletion, insertion or non-hex change is refused or is itself a valid name",
+          wrong.isEmpty && tried > 10_000, "\(wrong.count) of \(tried), e.g. \(wrong.prefix(3))")
 }
 
 print(failed == 0 ? "claudesignin checks: \(passed)/\(passed) passed" : "claudesignin checks: \(failed) failed, \(passed) passed")

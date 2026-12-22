@@ -452,7 +452,7 @@ public final class ClaudeSignIn {
     /// - its CLAUDE_CONFIG_DIR, where the kernel gives the process's environment (it does for Claude Code's own program; it
     ///   doesn't for Apple's platform binaries, such as a shell a stand-in runs in): unset is the default folder, an absolute
     ///   path is compared as a folder, anything else (empty, relative, ~) can't be told;
-    /// - the ClaudeSignIn script it runs under (`sign-in-<lock key>.command`, any app's), among its parents.
+    /// - the ClaudeSignIn script it runs under (any app's, named after the lock key: `scriptKey`), among its parents.
     /// Either one naming this folder is enough; neither one at all, or an environment that can't be told, is nil.
     func isLogin(_ e: ProcessTable.Entry, in table: [ProcessTable.Entry]) -> Bool? {
         guard let l = e.launch, ProcessTable.isClaudeCode(l),
@@ -479,13 +479,23 @@ public final class ClaudeSignIn {
         var parent = e.ppid, hops = 0
         while let p = parent, p > 1, hops < 4, let up = table.first(where: { $0.pid == p }) {
             for a in up.launch?.args ?? [] {
-                let name = (a as NSString).lastPathComponent
-                guard name.hasPrefix("sign-in-"), name.hasSuffix(".command"), name.count == "sign-in-".count + 8 + ".command".count else { continue }
-                return name == scriptURL.lastPathComponent
+                guard let key = Self.scriptKey(fileName: (a as NSString).lastPathComponent) else { continue }
+                return key == Self.lockKey(folder)
             }
             parent = up.ppid; hops += 1
         }
         return nil
+    }
+
+    /// The folder key in a sign-in script's file name, as written there, or nil when `name` isn't one:
+    /// `sign-in-<key>-<run>.command`, or an older kit's `sign-in-<key>.command`; key and run are 8 ASCII hex digits, of either
+    /// case. The one rule for the name's shape: the login guard and Terminal's kept profiles both ask it.
+    static func scriptKey(fileName name: String) -> String? {
+        let head = "sign-in-", tail = ".command"
+        guard name.hasPrefix(head), name.hasSuffix(tail) else { return nil }
+        let parts = name.dropFirst(head.count).dropLast(tail.count).split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count <= 2, parts.allSatisfy({ $0.count == 8 && $0.allSatisfy { $0.isASCII && $0.isHexDigit } }) else { return nil }
+        return String(parts[0])
     }
 
     /// A shell running one of this app's sign-in scripts (any folder's).
@@ -723,12 +733,12 @@ public struct TerminalProfiles {
     }
 
     /// Whether a profile's `CommandString` is exactly what `ClaudeSignIn.command` writes for a script in `folder`:
-    /// `exec ` + the quoted path `<folder>/sign-in-<8 hex>.command`, nothing before or after it (so a command that merely
-    /// mentions the folder, or runs something else in it, never matches).
+    /// `exec ` + the quoted path of a sign-in script in `folder` (`ClaudeSignIn.scriptKey` says which names are), nothing
+    /// before or after it (so a command that merely mentions the folder, or runs something else in it, never matches).
     static func isSignInCommand(_ command: String, in folder: String) -> Bool {
-        let head = "exec " + String(SignInScript.q(folder + "/sign-in-").dropLast()), tail = ".command'"
-        guard command.hasPrefix(head), command.hasSuffix(tail), command.count == head.count + 8 + tail.count else { return false }
-        return command.dropFirst(head.count).prefix(8).allSatisfy { $0.isASCII && $0.isHexDigit }
+        let head = "exec " + String(SignInScript.q(folder + "/").dropLast()), tail = "'"
+        guard command.hasPrefix(head), command.hasSuffix(tail), command.count > head.count + tail.count else { return false }
+        return ClaudeSignIn.scriptKey(fileName: String(command.dropFirst(head.count).dropLast(tail.count))) != nil
     }
 
     /// Removes every profile whose `CommandString` is the sign-in script of `folder` (`isSignInCommand`; an earlier run's
