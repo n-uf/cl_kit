@@ -23,8 +23,11 @@
 //   or on two sources that disagree; once it ended, the word is asked again a few times, and a sign-in it never confirms
 //   ends `unverified`, never `signedIn`.
 // - The window closes on a sign-in, a wrong account, a stop and a timeout; one whose script Terminal was still starting
-//   when it ended closes as soon as its script shows (`endLateScript`). One that was declined or failed stays open to be
+//   when it ended closes as soon as its script shows (`endLateScript`), and one that hasn't opened its script yet finds a
+//   closing script at the path and closes itself (`beginLateWait`). One that was declined or failed stays open to be
 //   read, until Return, the next start or a stop.
+// - Each run has a script file of its own. A script holds the address, so none outlives its use: a start that isn't
+//   refused removes the ones left in the work folder, but the closing scripts of late runs still waited for.
 // - The window: a Terminal settings file (`.terminal`: the command, run inside the login shell with `exec`, and "close if the
 //   shell exited cleanly"), opened like any document, which needs no permission to control Terminal. `.scripted` (Terminal's
 //   AppleScript, which asks for that permission) is there for a Mac where the settings file doesn't work.
@@ -126,9 +129,10 @@ public final class ClaudeSignIn {
     private let terminalProfiles: TerminalProfiles
     private let lateSweep: TimeInterval
 
-    // the sign-in's files, all in the app's own work folder (owner only). The script is named after the folder's lock key:
-    // its shell's command line then says which folder its `claude auth login` signs in, to any app (`isLogin`).
-    var scriptURL: URL { work.appendingPathComponent("sign-in-\(Self.lockKey(folder)).command") }
+    // the sign-in's files, all in the app's own work folder (owner only). The script is this run's own, named after the
+    // folder's lock key and `run`: its shell's command line then says which folder its `claude auth login` signs in, to any
+    // app (`isLogin`), and a window Terminal is slow to open never finds the next sign-in's script at its path.
+    var scriptURL: URL { work.appendingPathComponent("sign-in-\(Self.lockKey(folder))-\(run).command") }
     /// The settings file is named after the app ("<title> sign-in.terminal"): Terminal keeps the profile under the file's
     /// name, so a leftover is recognisable in its list.
     var settingsURL: URL { work.appendingPathComponent(profileName + ".terminal") }
@@ -245,7 +249,7 @@ public final class ClaudeSignIn {
         // any other run's script (an earlier run of the app, a sign-in whose window started after it ended), by its pid file
         // (one whose sign-in still waits for it, `endLateScript`, once its login runs: 2 s at most)
         for f in Self.pidFiles(in: work) where f.standardizedFileURL != ended {
-            if Self.pendingLate.contains(f.standardizedFileURL.path) {
+            if Self.lateRuns[f.standardizedFileURL.path] != nil {
                 let until = Date().addingTimeInterval(2)
                 while Date() < until, !loginStarted(f) { usleep(50_000) }
             }
@@ -264,7 +268,8 @@ public final class ClaudeSignIn {
         }
         emit(.opening)
         guard makeWork() else { return finish(.failed(.notOpened)) }
-        for u in [statusURL, declinedURL, pidURL, settingsURL, scriptURL] { try? FileManager.default.removeItem(at: u) }
+        for u in [statusURL, declinedURL, pidURL, settingsURL] { try? FileManager.default.removeItem(at: u) }
+        sweepScripts()                                                     // nothing refuses the start now
         started = Date()
         ownsScript = true                                                  // from here the script, its window and the pid file are this sign-in's
         _ = watch.look(stamp: auth.recordStamp()) { auth.record() }
@@ -395,10 +400,12 @@ public final class ClaudeSignIn {
             case .declined, .failed: endScript(shell: false)
             }
             // Terminal may still be starting it (a stop or a timeout before its pid, or `notOpened` at the grace's end)
-            if unstarted, opened { lateEnd = true; endLateScript(until: max(started.addingTimeInterval(startGrace), Date().addingTimeInterval(5))) }
+            if unstarted, opened { beginLateWait() }
         }
         releaseLock()
-        for u in [statusURL, declinedURL, settingsURL, scriptURL] { try? FileManager.default.removeItem(at: u) }
+        for u in [statusURL, declinedURL, settingsURL] { try? FileManager.default.removeItem(at: u) }
+        // the script goes too, but a late run's: its path holds the closing script until the late wait is over (`lateEnd`)
+        if !lateEnd { try? FileManager.default.removeItem(at: scriptURL) }
         // Terminal's kept profile goes once the window is gone; a window left open to be read keeps it until it is closed
         // (a stop, the next start)
         if !Self.workBusy(work) { sweepProfiles(late: true) }
@@ -505,6 +512,17 @@ public final class ClaudeSignIn {
 
     // MARK: the window
 
+    /// The sign-in scripts left in the work folder go, in either shape of name (an app that crashed or quit leaves one that
+    /// holds an address): all but the closing scripts of the runs whose late wait is on. Called once nothing refuses the
+    /// start; only files whose name is a script's (`scriptKey`) are touched (`unlink`: never a folder).
+    private func sweepScripts() {
+        let kept = Set(Self.lateRuns.values.filter(\.lateActive).map(\.scriptURL.lastPathComponent))
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: work.path)) ?? []
+        where Self.scriptKey(fileName: name) != nil && !kept.contains(name) {
+            unlink(work.appendingPathComponent(name).path)
+        }
+    }
+
     /// The work folder: made owner only, or one already there made owner only; never a link.
     private func makeWork() -> Bool {
         guard (try? FileManager.default.createDirectory(at: work, withIntermediateDirectories: true,
@@ -582,6 +600,7 @@ public final class ClaudeSignIn {
             let base = pidURL.deletingPathExtension()
             for ext in ["pid", "status", "declined"] { try? FileManager.default.removeItem(at: base.appendingPathExtension(ext)) }
             closeWindow()
+            Self.windowEnded(pidURL)
             return
         }
         let under = Self.descendants(of: pid, in: ProcessTable.table() ?? [])
@@ -598,17 +617,43 @@ public final class ClaudeSignIn {
         if shell, !ProcessTable.runs(pid) {
             try? FileManager.default.removeItem(at: pidURL)
             closeWindow()
+            Self.windowEnded(pidURL)
         }
     }
 
+    /// A run's window is gone, ended by its own sign-in or by another's start: its late wait, if one is on, is over.
+    private static func windowEnded(_ pidFile: URL) {
+        guard let run = lateRuns[pidFile.standardizedFileURL.path] else { return }
+        run.lateEnd = false
+        run.removeRunFiles()
+    }
+
+    /// What a late run's script path holds (`beginLateWait`): a window that opens the path only now closes itself, with a
+    /// clean end. It starts no login and writes no pid file, and holds neither the address nor the folder.
+    private static let closingScript = "#!/bin/sh\nrm -f -- \"$0\"\nexit 0\n"
+
+    /// The run ended before its window showed, with the window asked for. The script at its path is replaced by the closing
+    /// script (`SignInScript.write`: the path is never missing or half written, and a shell that has the script open keeps
+    /// reading it), or deleted when that can't be written. A window that does show is ended (`endLateScript`); the wait lasts
+    /// until `startGrace` after the start, and at least 5 s after the end.
+    private func beginLateWait() {
+        if !SignInScript.write(Data(Self.closingScript.utf8), to: scriptURL, mode: 0o700) {
+            try? FileManager.default.removeItem(at: scriptURL)
+        }
+        lateUntil = max(started.addingTimeInterval(startGrace), Date().addingTimeInterval(5))
+        lateEnd = true
+        endLateScript(until: lateUntil)
+        // the closing script goes with the wait's end, also while a window that did show is still being asked to end
+        Self.queue.asyncAfter(deadline: .now() + lateUntil.timeIntervalSinceNow) { [script = scriptURL] in unlink(script.path) }
+    }
+
     /// A script whose sign-in ended before it wrote its pid (a stop or a timeout while Terminal was still starting it, or
-    /// `notOpened` at the grace's end: its shell may already have the script open, so removing the file doesn't keep it from
+    /// `notOpened` at the grace's end: its shell may already have the script open, so replacing the file doesn't keep it from
     /// running) ends as soon as it shows: its own pid file is looked at every `poll` (half a second at most) until `until`
-    /// (`startGrace` after the start, and at least 5 s after the end), also once a later sign-in has started (the files are
-    /// this one's alone). Once its `claude auth login` runs (2 s at most after the pid showed): asked to end between its pid
-    /// and its login, the script's shell would end and leave the login it was just starting behind, not among the children
-    /// asked to end. Ended, window and all, its profile is swept (and late). A shell that outlives the ask is asked again, a
-    /// few times.
+    /// (`beginLateWait`), also once a later sign-in has started (the files are this one's alone). Once its `claude auth
+    /// login` runs (2 s at most after the pid showed): asked to end between its pid and its login, the script's shell would
+    /// end and leave the login it was just starting behind, not among the children asked to end. Ended, window and all, its
+    /// profile is swept (and late). A shell that outlives the ask is asked again, a few times.
     private func endLateScript(until: Date, seen: Date? = nil, tries: Int = 3) {
         Self.queue.asyncAfter(deadline: .now() + min(poll, 0.5)) { [self] in
             guard lateEnd, phase == .ended else { return }
@@ -623,11 +668,22 @@ public final class ClaudeSignIn {
     }
 
     /// A script Terminal started after its sign-in ended (`endLateScript`): pending until it is ended or the wait is over.
-    /// Its pid file is in `pendingLate` meanwhile (a start that ends it for it waits for its login too).
+    /// The run is in `lateRuns` meanwhile, by its pid file (a start that ends it for it waits for its login too); over, its
+    /// closing script goes.
     private var lateEnd = false {
-        didSet { if lateEnd { Self.pendingLate.insert(pidURL.standardizedFileURL.path) } else { Self.pendingLate.remove(pidURL.standardizedFileURL.path) } }
+        didSet {
+            let key = pidURL.standardizedFileURL.path
+            if lateEnd { Self.lateRuns[key] = self; return }
+            Self.lateRuns[key] = nil
+            unlink(scriptURL.path)
+        }
     }
-    private static var pendingLate: Set<String> = []
+    private static var lateRuns: [String: ClaudeSignIn] = [:]
+    /// The end of the late wait (`beginLateWait`).
+    private var lateUntil = Date.distantPast
+    /// The late wait is on: the window not ended yet and the time not over (a window that showed in time may still be asked
+    /// to end a moment longer).
+    private var lateActive: Bool { lateEnd && Date() < lateUntil }
     /// The window was asked of Terminal (`startSignIn` opened it): only then can a script start late.
     private var opened = false
 

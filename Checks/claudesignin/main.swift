@@ -102,6 +102,8 @@ final class FakeTerminal {
     /// a window whose shell the check shapes (one that ignores TERM). Nothing is passed to it but that path. Made when the
     /// window opens (the sign-in's own file names are known by then).
     var shellBody: (() -> String)?
+    /// The script the window's command names, also for a window that never runs it.
+    private(set) var script = ""
     init(conf: URL) { self.conf = conf }
 
     func open(_ url: URL) -> Bool {
@@ -109,6 +111,9 @@ final class FakeTerminal {
         opened.append(url)
         if let d = try? Data(contentsOf: url), let p = (try? PropertyListSerialization.propertyList(from: d, format: nil)) as? [String: Any] {
             prefs.keep(file: url, plist: p)
+            // the command is "exec '<script>'": the script's path is what a window's shell carries in its command line
+            let c = p["CommandString"] as? String ?? ""
+            script = c.hasPrefix("exec '") && c.hasSuffix("'") ? String(c.dropFirst(6).dropLast()) : c
         }
         if neverStarts { return true }
         guard let d = try? Data(contentsOf: url),
@@ -118,9 +123,7 @@ final class FakeTerminal {
         let sh = Process(), input = Pipe()
         sh.executableURL = URL(fileURLWithPath: "/bin/sh")
         if let body = shellBody?() {
-            // the command is "exec '<script>'": the script's path is what a window's shell carries in its command line
-            let path = cmd.hasPrefix("exec '") && cmd.hasSuffix("'") ? String(cmd.dropFirst(6).dropLast()) : cmd
-            sh.arguments = ["-c", body, "stand-in", path]
+            sh.arguments = ["-c", body, "stand-in", script]
         } else {
             sh.arguments = ["-c", cmd]
         }
@@ -147,9 +150,10 @@ final class Case {
     var states: [ClaudeSignIn.State] = []
     var signIn: ClaudeSignIn!
 
-    init(_ name: String, login: [String: String], make: Bool = true) {
+    /// `on`: another case's name, for a second sign-in on that case's folder (its stand-in login's settings stay its own).
+    init(_ name: String, login: [String: String], make: Bool = true, on: String? = nil) {
         self.name = name
-        folder = home.appendingPathComponent(".claude-\(name)")
+        folder = home.appendingPathComponent(".claude-\(on ?? name)")
         work = base.appendingPathComponent("work")                       // one work folder: the app's own (one per app)
         conf = base.appendingPathComponent("conf-\(name)")
         terminal = FakeTerminal(conf: conf)
@@ -225,6 +229,11 @@ final class Case {
 /// A running claude's word, as SignedInAccount.process makes it from its `initialize` answer.
 func said(_ email: String, _ org: String = "Sample Org") -> ClaudeSignIn.Confirm { { _ in SignedInAccount.process(["email": email, "organization": org]) } }
 func wantedID(_ id: String) -> SignedInAccount { SignedInAccount(accountID: id, origin: .record) }
+/// A case's script by the names' rule: the folder's lock key and the run's id (the one its pid file carries).
+func scriptFile(_ c: Case) -> URL {
+    let run = c.signIn.pidURL.deletingPathExtension().lastPathComponent.dropFirst("sign-in-".count)
+    return c.work.appendingPathComponent("sign-in-\(ClaudeSignIn.lockKey(c.authFolder))-\(run).command")
+}
 
 check("the stand-in claude is there", fm.isExecutableFile(atPath: claude), claude)
 
@@ -253,8 +262,8 @@ do {
     check("window: the file is named after the app (\"<title> sign-in.terminal\")", c.terminal.opened.last?.lastPathComponent == "Sample app sign-in.terminal", "\(c.terminal.opened)")
     check("window: Window Settings, closed when the shell exits cleanly (shellExitAction 1), run inside the shell",
           p["type"] as? String == "Window Settings" && p["shellExitAction"] as? Int == 1 && p["RunCommandAsShell"] as? Bool == false, "\(p)")
-    let script = c.work.appendingPathComponent("sign-in-\(ClaudeSignIn.lockKey(c.authFolder)).command")
-    check("window: its command execs the script (named after the folder's lock key) in place of the login shell",
+    let script = scriptFile(c)
+    check("window: its command execs the script (named after the folder's lock key and the run) in place of the login shell",
           p["CommandString"] as? String == "exec '\(script.path)'", "\(String(describing: p["CommandString"]))")
     let name = p["name"] as? String ?? ""
     check("window: the plist's name is the file's base name (Terminal names the profile after the file)",
@@ -304,7 +313,7 @@ do {
     spin(until: { c.states.contains(.waitingForBrowser) })
     func mode(_ u: URL) -> Int? { ((try? fm.attributesOfItem(atPath: u.path))?[.posixPermissions] as? NSNumber)?.intValue }
     let settings = c.work.appendingPathComponent("Sample app sign-in.terminal")
-    let script = c.work.appendingPathComponent("sign-in-\(ClaudeSignIn.lockKey(c.authFolder)).command")
+    let script = scriptFile(c)
     check("files: the Terminal settings file is owner read and write only (0600; it isn't run)", mode(settings) == 0o600, "\(String(describing: mode(settings)))")
     check("files: …the script stays executable, owner only (0700)", mode(script) == 0o700, "\(String(describing: mode(script)))")
     c.signIn.stop(); c.waitEnd()
@@ -782,12 +791,14 @@ do {
     c.start(wanted: wantedID(uuid(1)))
     spin(until: { c.states.contains(.waitingForBrowser) })
     check("late quit: the window's shell held the script", waitHeld(quitGate), "shell pid \(c.terminal.last?.processIdentifier ?? -1)")
-    // stopNow blocks, so the gate is opened from another queue: as soon as the stop has landed (it removes the script file),
-    // which leaves nearly all of stopNow's 3 s to the late script and its login
-    let script = c.work.appendingPathComponent("sign-in-\(ClaudeSignIn.lockKey(c.authFolder)).command").path
+    // stopNow blocks, so the gate is opened from another queue: as soon as the stop has landed (the file at the script's path
+    // is no longer the sign-in's: it is replaced), which leaves nearly all of stopNow's 3 s to the late script and its login
+    let script = c.terminal.script
+    func signsIn() -> Bool { (try? String(contentsOfFile: script, encoding: .utf8))?.contains(" auth login ") == true }
+    check("late quit: …and the script at the path is the sign-in's before the stop", signsIn(), script)
     DispatchQueue.global().async {
         let until = Date().addingTimeInterval(5)
-        while FileManager.default.fileExists(atPath: script), Date() < until { usleep(10_000) }
+        while signsIn(), Date() < until { usleep(10_000) }
         open(gate: quitGate)
     }
     c.signIn.stopNow()
@@ -1095,6 +1106,152 @@ do {
                          terminalProfiles: prefs.tool, lateSweep: 0.3, locks: locks, poll: 0.2)
     s.start { g.outcome = $0 }
     check("the app's guard says no (cl_audit's FolderGuard): refused", g.waitEnd() == .failed(.folderNotReady) && guarded == 1 && g.terminal.count == 0)
+}
+
+// ── a stopped sign-in's slow window: its own script, a closing one, and the next start ────────────────────
+/// Like `gatedStart`, but the shell is held BEFORE it opens the script's path, as a login shell still starting is: what it
+/// finds there once the check makes `gate` is what it runs.
+func heldStart(_ gate: String, then: String = "exec \"$1\"") -> String {
+    ": > \(SignInScript.q(gate + ".held")); i=0; while [ ! -e \(SignInScript.q(gate)) ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done; " + then
+}
+/// A window that shows (writes the sign-in's pid) and ends when asked, leaving the script's path alone: what is there then
+/// is the kit's to remove.
+func shows(_ c: Case) -> String {
+    "trap 'exit 0' TERM HUP; printf '%s\\n' $$ > \(SignInScript.q(c.signIn.pidURL.path)); while :; do sleep 0.1; done"
+}
+func text(_ path: String) -> String { (try? String(contentsOfFile: path, encoding: .utf8)) ?? "" }
+func there(_ path: String) -> Bool { fm.fileExists(atPath: path) }
+/// A late sign-in: its window was asked for, and it was stopped before the window showed.
+func lateStop(_ c: Case, startGrace: TimeInterval = 10, wanted: SignedInAccount? = nil) {
+    c.start(wanted: wanted ?? wantedID(uuid(1)), startGrace: startGrace)
+    spin(until: { c.states.contains(.waitingForBrowser) })
+    c.signIn.stop(); c.waitEnd()
+}
+do {
+    // the same folder: A's window hasn't opened its script when A is stopped and B started; B's window is held too, so A's
+    // is let go while B's script is still to be run
+    let a = Case("held-a", login: ["login": "hang"])
+    let aGate = gate("held-a"), bGate = gate("held-b")
+    a.terminal.shellBody = { heldStart(aGate) }
+    a.start(wanted: wantedID(uuid(1)))
+    spin(until: { a.states.contains(.waitingForBrowser) })
+    check("same folder: A's window is held before it opens the script", waitHeld(aGate))
+    a.signIn.stop()
+    let b = Case("held-b", login: ["login": "hang"], on: "held-a")
+    b.terminal.shellBody = { heldStart(bGate) }
+    b.start(wanted: wantedID(uuid(1)))
+    check("same folder: …A stopped, B waits for the browser", a.waitEnd() == .stopped
+          && spin(until: { b.states.contains(.waitingForBrowser) || b.outcome != nil }) && b.outcome == nil && waitHeld(bGate),
+          "\(String(describing: a.outcome)) \(String(describing: b.outcome))")
+    check("same folder: …the two runs have a script each", !a.terminal.script.isEmpty && a.terminal.script != b.terminal.script,
+          "\(a.terminal.script) \(b.terminal.script)")
+    open(gate: aGate)
+    check("same folder: A's shell ends with 0, and A's login never ran", a.shellEnded() == 0 && a.loginPid == -1,
+          "\(String(describing: a.shellEnded(0))) login \(a.loginPid)")
+    check("same folder: …B's script is untouched, still to be run", text(b.terminal.script).contains(" auth login "), text(b.terminal.script))
+    open(gate: bGate)
+    let bLogin = b.waitLogin()
+    check("same folder: …B's window runs B's script: its login runs, its pid is in B's pid file, and B has no outcome",
+          pidAlive(bLogin) && text(b.signIn.pidURL.path).trimmingCharacters(in: .whitespacesAndNewlines)
+              == b.terminal.last.map { "\($0.processIdentifier)" } && b.outcome == nil, "login \(bLogin) \(String(describing: b.outcome))")
+    b.stopAndSettle()
+    a.cleanUp(); b.cleanUp()
+}
+do {
+    // the same with no B
+    let a = Case("held-alone", login: ["login": "hang"])
+    let aGate = gate("held-alone")
+    a.terminal.shellBody = { heldStart(aGate) }
+    let began = Date()
+    lateStop(a)
+    check("alone: the window was held before it opened the script", waitHeld(aGate))
+    let script = a.terminal.script
+    open(gate: aGate)
+    check("alone: the shell that opens the path after the stop ends with 0, no login, no pid file",
+          a.shellEnded() == 0 && a.loginPid == -1 && !there(a.signIn.pidURL.path),
+          "\(String(describing: a.shellEnded(0))) login \(a.loginPid)")
+    check("alone: …and the closing script is already gone, before the late wait is over",
+          !there(script) && Date().timeIntervalSince(began) < 9, "\(there(script)) after \(Date().timeIntervalSince(began))")
+    a.cleanUp()
+}
+do {
+    // a late end whose window has not come: what is at the path, and for how long
+    let a = Case("closing", login: ["login": "hang"])
+    a.terminal.neverStarts = true
+    lateStop(a, startGrace: 2, wanted: SignedInAccount(email: "closing@example.com", origin: .record))
+    let script = a.terminal.script
+    let mode = ((try? fm.attributesOfItem(atPath: script))?[.posixPermissions] as? NSNumber)?.intValue
+    check("closing script: at the run's own path, executable, owner only", mode == 0o700 && access(script, X_OK) == 0,
+          "\(String(describing: mode)) \(script)")
+    check("closing script: …holds no address, no folder path, no login",
+          !text(script).isEmpty && !text(script).contains("closing@example.com") && !text(script).contains(a.folder.path)
+              && !text(script).contains("auth login"), text(script))
+    spin(3)
+    check("closing script: …stays while the late wait is active (5 s after the end at least)", there(script))
+    check("closing script: …and once the wait is over no script file is left", spin(until: { !there(script) }, max: 5), script)
+    a.cleanUp()
+}
+do {
+    // a late window that shows and is ended: the kit removes what is at the path (this stand-in leaves it)
+    let a = Case("closing-shown", login: ["login": "hang"])
+    let aGate = gate("closing-shown")
+    a.terminal.shellBody = { heldStart(aGate, then: shows(a)) }
+    let began = Date()
+    lateStop(a)
+    let script = a.terminal.script
+    check("closing script, window shown: it is there while the window is still to show", waitHeld(aGate) && there(script), script)
+    open(gate: aGate)
+    check("closing script, window shown: …the window is ended", a.shellEnded(12) == 0)
+    check("closing script, window shown: …and no script file is left, without waiting for the late wait's end",
+          spin(until: { !there(script) }, max: 2) && Date().timeIntervalSince(began) < 9, "\(there(script)) after \(Date().timeIntervalSince(began))")
+    a.cleanUp()
+}
+do {
+    // quitting on a late run whose window doesn't come within stopNow's limit: the closing script stays for it
+    let a = Case("quit-slow", login: ["login": "hang"])
+    let aGate = gate("quit-slow")
+    a.terminal.shellBody = { heldStart(aGate) }
+    a.start(wanted: wantedID(uuid(1)))
+    spin(until: { a.states.contains(.waitingForBrowser) })
+    check("quit, slow window: the window was held before it opened the script", waitHeld(aGate))
+    let script = a.terminal.script
+    let asked = Date()
+    a.signIn.stopNow()
+    let took = Date().timeIntervalSince(asked)
+    check("quit, slow window: stopNow returns within its limit, the closing script still there",
+          took < 4.5 && there(script) && !text(script).contains("auth login"), "\(took) \(there(script))")
+    open(gate: aGate)
+    check("quit, slow window: …and the held shell, let go afterwards, ends with 0", a.shellEnded() == 0 && a.loginPid == -1,
+          "\(String(describing: a.shellEnded(0))) login \(a.loginPid)")
+    a.waitEnd(); a.cleanUp()
+}
+do {
+    // the leftovers of a crashed app (each holds an address) go at the next start that isn't refused
+    let late = Case("leftover-late", login: ["login": "hang"])
+    late.terminal.neverStarts = true
+    lateStop(late, startGrace: 20)
+    let work = late.work, closing = late.terminal.script
+    let old = work.appendingPathComponent("sign-in-0f0f0f0f.command").path
+    let new = work.appendingPathComponent("sign-in-0F0F0F0F-12345678.command").path
+    let others = ["notes.command", "sign-in-0f0f0f0f-.command", "sign-in-0f0f0f0f.command.txt"].map { work.appendingPathComponent($0).path }
+    for f in [old, new] + others {
+        _ = SignInScript.write(Data("#!/bin/zsh -l\nclaude auth login --claudeai --email 'left@example.com'\n".utf8), to: URL(fileURLWithPath: f))
+    }
+    let refused = Case("leftover-refused", login: ["login": "hang"])
+    refused.start(wanted: wantedID(uuid(1)), processTable: { nil })          // the last refusal a start can give
+    check("leftovers: a refused start removes no other run's script",
+          refused.waitEnd() == .failed(.processesUnreadable) && there(old) && there(new) && there(closing),
+          "\(String(describing: refused.outcome)) \(there(old)) \(there(new)) \(there(closing))")
+    let next = Case("leftover-next", login: ["login": "hang"])
+    next.start(wanted: wantedID(uuid(1)))
+    spin(until: { next.states.contains(.waitingForBrowser) || next.outcome != nil })
+    check("leftovers: a start that isn't refused removes both, in either shape", next.outcome == nil && !there(old) && !there(new),
+          "\(String(describing: next.outcome)) \(there(old)) \(there(new))")
+    check("leftovers: …and keeps the closing script of a late wait that is active, and every file that isn't a sign-in script",
+          there(closing) && others.allSatisfy(there), "\(there(closing)) \(others.map(there))")
+    next.stopAndSettle()
+    for f in others { try? fm.removeItem(atPath: f) }
+    late.cleanUp(); refused.cleanUp(); next.cleanUp()
 }
 
 // ── the script's file name: one rule, over generated names ──────────────────────────────────────────────
