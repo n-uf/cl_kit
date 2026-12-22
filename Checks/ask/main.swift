@@ -311,23 +311,57 @@ final class Proc {
     }
     func signal(_ sig: Int32) { if p.isRunning { kill(pid, sig) } }
 }
+/// A program in a session of its own (posix_spawn with POSIX_SPAWN_SETSID, which Foundation's Process can't ask for), so it
+/// has no controlling terminal whatever the suite is run from. Its streams are /dev/null; `pid` is the program's own.
+final class OwnSession {
+    private(set) var pid: Int32 = 0
+    private var reaped = false
+    static var all: [OwnSession] = []
+    init(_ command: [String]) {
+        var attr: posix_spawnattr_t?, files: posix_spawn_file_actions_t?
+        posix_spawnattr_init(&attr); posix_spawn_file_actions_init(&files)
+        defer { posix_spawnattr_destroy(&attr); posix_spawn_file_actions_destroy(&files) }
+        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT))
+        for fd: Int32 in 0...2 { posix_spawn_file_actions_addopen(&files, fd, "/dev/null", O_RDWR, 0) }
+        let argv = command.map { strdup($0) } + [nil], envp = [strdup("PATH=/usr/bin:/bin"), nil]
+        defer { (argv + envp).forEach { free($0) } }
+        var child: pid_t = 0
+        guard posix_spawn(&child, command[0], &files, &attr, argv, envp) == 0 else { return }
+        pid = child
+        OwnSession.all.append(self)
+    }
+    /// Signals it by its pid while it is still ours (not reaped, so the pid can't be another's); a killed one is reaped.
+    func signal(_ sig: Int32) {
+        var status: Int32 = 0
+        guard pid > 0, !reaped else { return }
+        if waitpid(pid, &status, WNOHANG) != 0 { reaped = true; return }
+        kill(pid, sig)
+        if sig == SIGKILL { waitpid(pid, &status, 0); reaped = true }
+    }
+}
 /// A stand-in claude: a process that only sleeps. Its pid is what the helper is told. With a tty (the default) it runs under
 /// `script`, which gives it a pseudo-terminal of its own as its controlling terminal (nothing on the real screen or keyboard):
-/// the helper asks only for a session on a terminal. Without one it is a plain `sleep` and has none.
+/// the helper asks only for a session on a terminal. Without one it is a `sleep` in a session of its own, so it has none even
+/// when the suite runs in a terminal (a plain child would inherit that one).
 final class FakeClaude {
-    let holder: Proc
+    private let holder: Proc?, alone: OwnSession?
     private(set) var pid: Int32 = 0
     /// `command`: what it runs instead of `sleep 300` (its arguments are what `ps` shows: a stand-in for `claude -p`).
     init(tty: Bool = true, command: [String] = ["/bin/sleep", "300"]) {
-        if !tty { holder = Proc(command[0], Array(command.dropFirst())); pid = holder.pid; return }
-        holder = Proc("/usr/bin/script", ["-q", "/dev/null"] + command, keepStdin: true, quiet: true)
+        if !tty { let s = OwnSession(command); holder = nil; alone = s; pid = s.pid; return }
+        let script = Proc("/usr/bin/script", ["-q", "/dev/null"] + command, keepStdin: true, quiet: true)
+        holder = script; alone = nil
         let end = now() + 5
         while pid == 0 && now() < end {
-            let r = Proc("/usr/bin/pgrep", ["-P", String(holder.pid)]).finish(3)
+            let r = Proc("/usr/bin/pgrep", ["-P", String(script.pid)]).finish(3)
             if let n = Int32((r?.out ?? "").trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n").first ?? "") { pid = n } else { pause(0.05) }
         }
     }
-    func signal(_ sig: Int32) { if pid > 0 { kill(pid, sig) }; if holder.running { holder.signal(SIGKILL) } }
+    func signal(_ sig: Int32) {
+        if let alone { alone.signal(sig); return }
+        if pid > 0 { kill(pid, sig) }
+        if holder?.running == true { holder?.signal(SIGKILL) }
+    }
 }
 func fakeClaude(tty: Bool = true, command: [String] = ["/bin/sleep", "300"]) -> FakeClaude { FakeClaude(tty: tty, command: command) }
 
@@ -466,6 +500,10 @@ do {
     // ---- only the terminal CLI, on a terminal: the entrypoint and a tty
     do {
         let a = newAsk(), tty = fakeClaude(), plain = fakeClaude(tty: false)
+        // first, so a stand-in that got a terminal is named here and not by the cases that rely on it having none
+        let ps = Proc("/bin/ps", ["-o", "tty=", "-p", String(plain.pid)]).finish(3)
+        let plainTTY = ps?.out.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        check(ps?.status == 0 && plainTTY == "??", "the stand-in claude without a tty has no controlling terminal (ps: \(plainTTY))")
         func refused(_ what: String, claude: FakeClaude, env: [String: String], folder: String = home + "/cf-none") {
             let t = now()
             let r = askHelper(a, input: perm(), claude: claude.pid, folder: folder, env: env).finish(5)
@@ -1798,5 +1836,6 @@ do {
 }
 
 for p in Proc.all where p.running { kill(p.pid, SIGKILL) }   // only what this suite started, by pid
+for s in OwnSession.all { s.signal(SIGKILL) }
 print("ask: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
