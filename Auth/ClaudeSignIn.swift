@@ -263,7 +263,9 @@ public final class ClaudeSignIn {
         // sweep, no second window: one per app), and nothing is started on top of it. Left out: a late run on another folder
         // whose window has only just shown, which its own late wait ends
         if Self.scriptRuns(in: work, leftOut: lateElsewhere()) { return finish(.failed(.windowStillOpen)) }
-        sweepProfiles()                                                    // what earlier runs left in Terminal's preferences
+        // what earlier runs left in Terminal's preferences. Not while the window left out above is up: a profile in use is
+        // kept (`workBusy`), and a later end or start takes it
+        if !Self.scriptRuns(in: work) { sweepProfiles() }
         guard auth.tools.mayLaunch("login", folder) else { return finish(.failed(.folderNotReady)) }
         guard takeLock() else { return finish(.failed(.locked)) }
         switch loginRuns() {
