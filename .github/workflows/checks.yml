@@ -47,6 +47,11 @@ jobs:
       - name: swift test --parallel
         run: swift test --parallel
 
+      # AgentUsageExchange can reach no direct read. (The tests of the two modules that call agent-usage's library need the library, which
+      # isn't in this repository: tools/agent-usage.sh test, where there is one.)
+      - name: agent-usage's two halves
+        run: tools/agent-usage.sh split
+
       - name: App extensions (ProfileCore, SafeFS, AddressPrivacy)
         run: tools/package-mac.sh extensions
 
