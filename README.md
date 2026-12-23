@@ -25,10 +25,13 @@ The kit holds only what both apps need (with small, necessary exceptions); what 
 | [`Hooks/`](Hooks/README.md) | ClaudeHooks | the settings writer that adds an app's hooks to a profile's Claude Code; Waiting on you (the sessions that wait for the person, from a hook helper's log and Claude Code's status files), heard as it happens; and, apart from those, the ask piece (answering a permission prompt from an app's buttons: one PermissionRequest entry, its helper and the app's listener; only cl_quick installs it) | Foundation, os, CryptoKit, ClaudeAuth, Runs, SafeFS |
 | [`Lifecycle/`](Lifecycle/README.md) | AppLifecycle | the app moved to the Trash, or only being updated; the gate its writers go through and the removal of its data after it; whether a newer release is out (it only tells); the doctor's report, redacted on its way out | Foundation, os, SafeFS |
 | [`Privacy/`](Privacy/README.md) | AddressPrivacy | an account address on screen: the one fixed stand-in or "hidden address" in its place, never the real address blurred or masked; views, labels and plain text; the setting as a value the app passes in | Foundation, AppKit, CoreImage, Combine, SwiftUI |
+| [`Exchange/`](Exchange/README.md) | AgentUsageExchange | the readings this user's programs share, through agent-usage's library: looked at, published with a proof of whose they are, asked for once for everyone, heard as they change. It can reach no sign-in | Foundation, os, CAgentUsageV2, ProfileCore, SafeFS, ClaudeAuth, AppLifecycle |
+| [`Direct/`](Direct/README.md) | AgentUsageDirect | reading with an app's own credential: the reader and its saved state, the one type that holds a token, the network as the app gives it, the library's rules as calls. Only cl_audit uses it | Foundation, os, CAgentUsageDirect, AgentUsageExchange and what it imports |
 | [`MenuRows/`](MenuRows/README.md) | MenuRows | one account row of a menu bar menu: the address through AddressPrivacy (sharp only with the pointer on the row, or after a click on it), the app's note under it, the tick for the account in use; no rule of its own | Foundation, AppKit, AddressPrivacy |
 
 The layers: ProfileCore, SafeFS and Runs import nothing of ours; ClaudeAuth sits on ProfileCore and Runs; ClaudeHooks on
-ClaudeAuth, Runs and SafeFS; AppLifecycle on SafeFS. They have no AppKit or SwiftUI, carry no app's paths, words or global
+ClaudeAuth, Runs and SafeFS; AppLifecycle on SafeFS; AgentUsageExchange on ProfileCore, SafeFS, ClaudeAuth and AppLifecycle, and
+AgentUsageDirect on that. They have no AppKit or SwiftUI, carry no app's paths, words or global
 state, and never log. AddressPrivacy stands apart: it draws, so it uses Apple's UI frameworks, but it imports no module of ours, no
 layer imports it, it names no app and never logs. MenuRows sits on top of AddressPrivacy and imports only it (and
 AppKit); nothing of ours imports it, it names no app and never logs. The suites' lints and `tools/static-gates.py` hold all of
@@ -38,10 +41,43 @@ Everything is compiled in the Swift 6 language mode. Shared state is behind the 
 (`OSAllocatedUnfairLock`), an actor or the main actor: no `NSLock`, no `nonisolated(unsafe)`. What an app hands in as a closure
 is `@Sendable` and marked `@preconcurrency`, so an app still in the Swift 5 mode compiles as before.
 
+## agent-usage's library
+
+AgentUsageExchange and AgentUsageDirect call the C library of [agent-usage](https://github.com/n-uf/agent-usage), which comes in two
+variants. The kit holds copies of the headers (`CAgentUsageV2/`, `CAgentUsageDirect/`: 0.2.0's, never edited here) and never the library:
+`swift build` needs none, as a static library is only looked at when a program is linked.
+
+| An app that uses | links | and has |
+| --- | --- | --- |
+| AgentUsageExchange | `libagent_usage-mac-minimal.a` | the shared readings. No direct read is in its library, its headers or its package graph |
+| AgentUsageDirect | `libagent_usage-mac-consumer.a` (alone: it has the other's calls too) | both |
+
+The app names the variant in its own target and gives the folder on the command line, which a manifest may not:
+
+```swift
+linkerSettings: [.linkedLibrary("agent_usage-mac-minimal")]       // the app's executable target
+```
+
+```bash
+swift build -Xlinker -L"<folder with the library>"
+```
+
+The two modules' own tests are programs, so they need the library as well. `AGENT_USAGE_LOCAL` names the folder that has it (a
+release's assets, or `dist/` of a checkout of agent-usage); without it their tests aren't in the package and `swift test` runs the rest:
+
+```bash
+AGENT_USAGE_LOCAL=~/agent-usage/dist tools/agent-usage.sh test --parallel   # swift test, with both modules' tests in it
+AGENT_USAGE_LOCAL=~/agent-usage/dist tools/agent-usage.sh link              # a program on each, linked as an app is
+tools/agent-usage.sh split                                                 # the same split from the kit alone (CI)
+```
+
+Each module's tests are linked with their own variant only. A library whose headers aren't the ones here is refused.
+
 ## No Keychain read, no token
 
 The kit never reads the Keychain. ClaudeAuth reaches a stored sign-in only through `StoredSignInReader`, which an app
-that reads one passes in (cl_audit's own Keychain reader); cl_quick passes none. And no type here can carry the key itself: a
+that reads one passes in (cl_audit's own Keychain reader); cl_quick passes none. And no type here can carry the key itself, but for
+AgentUsageDirect's `DirectCredential`, which only cl_audit links (the gates allow it in that one file, and no other module may name it): a
 reader hands over `SignInMetadata` (8 hex characters of the key's SHA-256, when it runs out, the plan). The kit holds no
 session or chat reader either. The `nokeychain` suite checks all of it, on the libraries and on the source.
 
@@ -67,7 +103,8 @@ ProfileCore, SafeFS and AddressPrivacy may be linked into an app extension. The 
 
 An app's own build sources `scripts/modules.sh` from its vendored copy and calls `kit_build OUT [flags]` and
 `kit_link OUT`, for AddressPrivacy `kit_build_privacy OUT [flags]` and `kit_privacy_link OUT`, and for MenuRows (after
-AddressPrivacy, into the same OUT) `kit_build_menurows OUT [flags]` and `kit_menurows_link OUT` (see the file's header).
+AddressPrivacy, into the same OUT) `kit_build_menurows OUT [flags]` and `kit_menurows_link OUT`; for the two on agent-usage's library
+`kit_build_exchange`, `kit_exchange_link OUT LIBRARY`, `kit_build_direct` and `kit_direct_link OUT LIBRARY` (see the file's header).
 
 ## Checks
 
@@ -90,6 +127,7 @@ and runs every suite on each pull request and push to main.
 
 - `package-mac.sh`: the compiler and linker flags a manifest may not hold (`flags app|extension`), and the proof that a module may
   be linked into an app extension (`extensions`).
+- `agent-usage.sh`: agent-usage's library for the two modules that call it (`split`, `link`, `test`; above).
 - `ui-guard.sh` (with `swift-scan.awk`): new UI goes in an app's UI module; `--root APP --module NAME`.
 - `secret-scan.py`: finds words that must never be public by their salted hashes (`forbidden-hashes.txt`), naming neither the
   word nor what it is. **The list is empty so far, and the scan says so.** Words are added with `--add`, from standard input.
