@@ -1,4 +1,4 @@
-// ClaudeAuth · Waiting on you: a profile's Claude Code sessions that wait for the person, a permission, a question or a
+// ClaudeHooks · Waiting on you: a profile's Claude Code sessions that wait for the person, a permission, a question or a
 // turn that has finished, as rows an app lists under the profile's usage.
 //
 // Where the rows come from: hooks in the profile's settings.json (WaitingHooks.swift) run one small helper, which appends
@@ -17,6 +17,7 @@
 // Kept per row: the session's id, its folder, the reason, the time, the pid and whether a person is attached. Never a
 // message, a prompt, a tool's input, an answer or a transcript's path; nothing is logged or posted from here.
 
+import ClaudeAuth
 import Foundation
 
 public enum Waiting {
@@ -27,7 +28,7 @@ public enum Waiting {
 
     // MARK: the rows
 
-    public enum Reason: String, CaseIterable, Equatable {
+    public enum Reason: String, CaseIterable, Equatable, Sendable {
         /// Claude Code asks to run a tool (or a worker of it does).
         case needsPermission
         /// Claude Code asks a question (a dialog or a link to open, or an agent waiting for input).
@@ -44,8 +45,8 @@ public enum Waiting {
     }
 
     /// One line of the log: one hook event, as the helper wrote it.
-    public struct Event: Equatable {
-        public enum Kind: Equatable { case wait(Reason), clear }
+    public struct Event: Equatable, Sendable {
+        public enum Kind: Equatable, Sendable { case wait(Reason), clear }
 
         public var time: Date
         /// Claude Code's event name (Notification, Stop, PostToolBatch, …).
@@ -115,7 +116,7 @@ public enum Waiting {
     }
 
     /// A session waiting: one row per session, the reason its latest.
-    public struct Row: Equatable, Identifiable {
+    public struct Row: Equatable, Identifiable, Sendable {
         public var session: String
         public var reason: Reason
         /// When Claude Code told the hooks (about 6 s after the ask, for a permission or a question).
@@ -150,7 +151,7 @@ public enum Waiting {
     // MARK: the reducer
 
     /// The rows the events add up to. Pure: the clock and Claude Code's status come in as parameters.
-    public struct State: Equatable {
+    public struct State: Equatable, Sendable {
         public private(set) var bySession: [String: Row] = [:]
         /// Each session's latest clearing event: an older event landing after it is old news.
         var cleared: [String: Date] = [:]
@@ -214,7 +215,7 @@ public enum Waiting {
     // MARK: Claude Code's own status
 
     /// What Claude Code says about a row's process now.
-    public struct Look: Equatable {
+    public struct Look: Equatable, Sendable {
         /// The process is gone, or its status file is (once it had one).
         public var gone: Bool
         public var file: SessionFile?
@@ -230,8 +231,8 @@ public enum Waiting {
 
     /// Claude Code's `<folder>/sessions/<pid>.json`, read tolerantly: its fields aren't documented, so each is taken only
     /// when it has the expected kind, and anything else is ignored.
-    public struct SessionFile: Equatable {
-        public enum Status: Equatable { case busy, shell, idle, waiting, other(String) }
+    public struct SessionFile: Equatable, Sendable {
+        public enum Status: Equatable, Sendable { case busy, shell, idle, waiting, other(String) }
 
         public var sessionId: String?
         public var status: Status?
@@ -272,7 +273,7 @@ public enum Waiting {
     }
 
     /// A process is there (signal 0: no signal is sent; EPERM means there, another user's).
-    public static func isAlive(_ pid: Int32) -> Bool {
+    @Sendable public static func isAlive(_ pid: Int32) -> Bool {
         guard pid > 0 else { return false }
         return kill(pid, 0) == 0 || errno == EPERM
     }
@@ -284,6 +285,8 @@ public enum Waiting {
         let alive: (Int32) -> Bool
         /// The pids whose status file was seen: its going away then means the session ended.
         var seen = Set<Int32>()
+        /// The pids the kernel said have ended (`BoardWatch`): one not reaped yet still answers a signal.
+        private var over = Set<Int32>()
 
         public init(folder: AuthFolder, alive: @escaping (Int32) -> Bool = Waiting.isAlive) {
             self.folder = folder.path; self.alive = alive
@@ -295,7 +298,7 @@ public enum Waiting {
 
         public func look(_ row: Row) -> Look {
             guard let pid = row.pid else { return .unknown }
-            guard alive(pid) else { seen.remove(pid); return Look(gone: true) }
+            guard !over.contains(pid), alive(pid) else { seen.remove(pid); return Look(gone: true) }
             let path = (folder as NSString).appendingPathComponent("sessions/\(pid).json")
             switch Self.read(path) {
             case .missing: return seen.contains(pid) ? Look(gone: true) : .unknown
@@ -308,8 +311,11 @@ public enum Waiting {
             }
         }
 
+        /// The process has ended: its rows are gone at the next look.
+        func ended(_ pid: Int32) { over.insert(pid) }
+
         /// Forget the pids no row has any more.
-        public func keep(pids: [Int32]) { seen.formIntersection(pids) }
+        public func keep(pids: [Int32]) { seen.formIntersection(pids); over.formIntersection(pids) }
 
         enum Read { case missing, unreadable, read(Data, Date) }
 
@@ -420,7 +426,7 @@ public enum Waiting {
     // MARK: one profile's board
 
     /// One profile's rows: its log and its Claude Code folder's status files, with an injected clock. One caller at a
-    /// time (the app's own queue).
+    /// time (the app's own queue). `BoardWatch` looks at one whenever something about it changes.
     public final class Board {
         public let log: Log
         public let sessions: Sessions
@@ -429,7 +435,7 @@ public enum Waiting {
         var first = true
         public private(set) var rows: [Row] = []
 
-        public struct Update: Equatable {
+        public struct Update: Equatable, Sendable {
             /// Every row waiting, the longest first.
             public let rows: [Row]
             /// The rows whose id is new since the last refresh (on the first one, only those younger than `launchWindow`):

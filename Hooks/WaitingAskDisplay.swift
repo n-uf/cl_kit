@@ -1,4 +1,4 @@
-// ClaudeAuth · Waiting on you, "ask": what a request shows the person before Allow. Foundation only, pure value types.
+// ClaudeHooks · Waiting on you, "ask": what a request shows the person before Allow. Foundation only, pure value types.
 //
 // The danger is a view that is shorter or tidier than what runs: `ls` then a second line `rm -rf ~/x` behind a line break, a
 // right-to-left override that reorders what is read, a zero-width character inside a name, a control character that moves
@@ -15,7 +15,7 @@ import Foundation
 
 extension Waiting.Ask {
     /// A text as a person is shown it.
-    public struct Display: Equatable {
+    public struct Display: Equatable, Sendable {
         /// One line: the first line, escaped and cut at `maxSummary`, then " ⏎ N more lines" when there are more.
         public var summary: String
         /// All of it, every line, each escaped; lines are separated by real line breaks. Never cut.

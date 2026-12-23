@@ -1431,10 +1431,13 @@ do {
     let pidFile = a.work.appendingPathComponent("sign-in-12345678.pid")
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/bin/sh")
-    p.arguments = ["-c", "trap 'exit 0' TERM HUP; while :; do sleep 0.1; done", "stand-in", script]
+    // (it says itself that it runs: /bin/sh starts as one program and turns into another, and in between the process table shows
+    // no command line, so its being seen once doesn't mean it is seen at the look that matters)
+    let ready = a.work.deletingLastPathComponent().appendingPathComponent("earlier-shell-runs").path
+    p.arguments = ["-c", "trap 'exit 0' TERM HUP; : > \"$1\"; while :; do sleep 0.1; done", "stand-in", ready, script]
     p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
     try? p.run()
-    spin(until: { ProcessTable.launch(of: p.processIdentifier)?.args.contains(script) == true }, max: 3)
+    spin(until: { fm.fileExists(atPath: ready) && ProcessTable.launch(of: p.processIdentifier)?.args.contains(script) == true }, max: 10)
     let b = Case("earlier-shell-b", login: ["login": "hang"])
     let pid = p.processIdentifier
     b.beforeWindowCheck = { try? "\(pid)\n".write(to: pidFile, atomically: true, encoding: .utf8) }

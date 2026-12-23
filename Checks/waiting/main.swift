@@ -1,13 +1,14 @@
-// Waiting checks for ClaudeAuth's Waiting on you (Auth/Waiting.swift, Auth/WaitingHooks.swift) and the settings writer
-// it adds its hooks with (Auth/Settings.swift): compiled against ClaudeAuth, Runs and ProfileCore only. Sample data
+// Waiting checks for ClaudeHooks' Waiting on you (Hooks/Waiting.swift, Hooks/WaitingHooks.swift) and the settings writer
+// it adds its hooks with (Hooks/Settings.swift): compiled against ClaudeHooks and the layers below it only. Sample data
 // only: a throwaway home, made-up session ids and folders, a sample managed-settings file; never a real Claude Code
 // folder, its settings or its sessions. The helper runs with zsh as it would under Claude Code, with an empty
 // environment but what each check gives it.
 //
 // Runs with HOME at Checks/.work/waiting/home (Checks/run.sh sets and guards it); it makes files only there.
 
+import ClaudeAuth
+@testable import ClaudeHooks
 import Foundation
-@testable import ClaudeAuth
 
 setbuf(stdout, nil)
 let home = NSHomeDirectory()

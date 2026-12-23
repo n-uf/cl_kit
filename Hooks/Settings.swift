@@ -1,4 +1,4 @@
-// ClaudeAuth · a profile's Claude Code settings file (<folder>/settings.json), edited the way a careful person would: the
+// ClaudeHooks · a profile's Claude Code settings file (<folder>/settings.json), edited the way a careful person would: the
 // file read with every check first (never through a link, a plain file only, writable, bounded, JSON with an object at
 // the top), the change planned in memory and shown before anything is written, then written only if the file is still
 // what was read, after a backup, through a temp file and an atomic rename.
@@ -17,9 +17,10 @@
 // Generic on purpose: Waiting on you adds its hooks with it; a permissions editor appends to and removes from
 // `permissions.allow` the same way. Project files (.claude/settings.json, settings.local.json) are never touched here.
 
+import ClaudeAuth
 import Foundation
 
-public struct ClaudeSettings {
+public struct ClaudeSettings: Sendable {
     /// The largest settings file read (a settings file is small; one past this is refused, not cut).
     public static let max = 1 << 20
 
@@ -32,17 +33,17 @@ public struct ClaudeSettings {
     // MARK: what an edit names
 
     /// One step into the JSON: an object's key or an array's index.
-    public enum Key: Hashable, ExpressibleByStringLiteral, ExpressibleByIntegerLiteral {
+    public enum Key: Hashable, Sendable, ExpressibleByStringLiteral, ExpressibleByIntegerLiteral {
         case key(String), index(Int)
         public init(stringLiteral s: String) { self = .key(s) }
         public init(integerLiteral n: Int) { self = .index(n) }
     }
 
     /// A JSON value with its keys in order (they are written as given).
-    public indirect enum Value: Equatable {
+    public indirect enum Value: Equatable, Sendable {
         case string(String), int(Int), bool(Bool), null, array([Value]), object([Member])
 
-        public struct Member: Equatable {
+        public struct Member: Equatable, Sendable {
             public var key: String
             public var value: Value
             public init(_ key: String, _ value: Value) { self.key = key; self.value = value }
@@ -106,7 +107,7 @@ public struct ClaudeSettings {
 
     // MARK: a change
 
-    public struct Change: Equatable {
+    public struct Change: Equatable, Sendable {
         public let path: String
         /// The file as it was read; nil: there was none.
         public let before: Data?

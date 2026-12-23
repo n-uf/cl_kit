@@ -5,11 +5,12 @@
 
 import Foundation
 import ProfileCore
+import os
 
 /// Reads folders' records. Safe from any thread; a parse runs on the caller's thread (off the main thread for a large file).
 public final class FolderRecordReader: @unchecked Sendable {
     /// One look at a record.
-    public struct Look: Equatable {
+    public struct Look: Equatable, Sendable {
         /// The account the record names now (guessed); nil when it names nobody, isn't there or can't be read.
         public var account: SignedInAccount?
         /// The record's stamp the account was read at.
@@ -23,15 +24,16 @@ public final class FolderRecordReader: @unchecked Sendable {
         public var changed: Bool
     }
 
-    private let parse: (String) -> [String: Any]?
-    private let stampOf: (String) -> RecordStamp
+    private let parse: @Sendable (String) -> [String: Any]?
+    private let stampOf: @Sendable (String) -> RecordStamp
+    /// Read and changed with `lock` held only (this is what the class's `@unchecked Sendable` rests on).
     private var cache: [String: (stamp: RecordStamp, account: SignedInAccount?, generation: Int)] = [:]
-    private let lock = NSLock()
+    private let lock = OSAllocatedUnfairLock()
 
     /// `parse` reads a record file's oauthAccount block (bounded, never blocking on a FIFO: RecordFile's by default);
     /// `stamp` is the file's stamp now (RecordStamp.of). Both are parameters for the checks.
-    public init(parse: @escaping (String) -> [String: Any]? = { RecordFile.oauthAccount($0) },
-                stamp: @escaping (String) -> RecordStamp = { RecordStamp.of($0) }) {
+    @preconcurrency public init(parse: @escaping @Sendable (String) -> [String: Any]? = { RecordFile.oauthAccount($0) },
+                                stamp: @escaping @Sendable (String) -> RecordStamp = { RecordStamp.of($0) }) {
         self.parse = parse; self.stampOf = stamp
     }
 

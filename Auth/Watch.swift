@@ -5,7 +5,7 @@
 import Foundation
 
 /// The record's date, size and file (Claude Code writes it by renaming a new file over it): equal while it is unchanged.
-public struct RecordStamp: Equatable {
+public struct RecordStamp: Equatable, Sendable {
     public var modified: Date?
     public var size: UInt64?
     public var file: UInt64?
@@ -26,7 +26,7 @@ public struct RecordStamp: Equatable {
 }
 
 /// One folder's watch. Keep one per folder and look at it on every tick (or when the folder's directory changes).
-public struct SignInChangeWatch {
+public struct SignInChangeWatch: Sendable {
     /// The last account the record named.
     public private(set) var seen: SignedInAccount?
     private var stamp = RecordStamp.none

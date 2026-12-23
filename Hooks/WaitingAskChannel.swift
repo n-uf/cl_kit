@@ -1,4 +1,4 @@
-// ClaudeAuth · Waiting on you, "ask": the app's side of the channel the helper (WaitingAsk.swift) speaks through. Foundation
+// ClaudeHooks · Waiting on you, "ask": the app's side of the channel the helper (WaitingAsk.swift) speaks through. Foundation
 // only, no views: value types an app's UI draws, a listener that says "somebody is here" and reads what is asked, and the
 // one call that answers.
 //
@@ -28,15 +28,18 @@
 // started listener that doesn't include questions takes it away, and one left behind (a crash, a hang) is dead within
 // `Waiting.Ask.fresh` seconds. `Request.parse` is a parser of one file and reads a question like any request.
 
-import Foundation
 import CryptoKit
+import Foundation
+import Runs
+import SafeFS
+import os
 
 extension Waiting.Ask {
     /// What the person chose.
-    public enum Decision: String, Equatable { case allow, deny }
+    public enum Decision: String, Equatable, Sendable { case allow, deny }
 
     /// How a request ended.
-    public enum End: String, Equatable, CaseIterable {
+    public enum End: String, Equatable, CaseIterable, Sendable {
         /// An answer was delivered to Claude Code (allow or deny, whichever it was).
         case answered
         /// The person answered in the terminal (or the session went on by itself): the buttons are useless.
@@ -50,7 +53,7 @@ extension Waiting.Ask {
     }
 
     /// One request, as the helper wrote it.
-    public struct Request: Equatable, Identifiable {
+    public struct Request: Equatable, Identifiable, Sendable {
         public var id: String
         public var session: String
         /// The session's folder, as Claude Code gave it.
@@ -118,8 +121,8 @@ extension Waiting.Ask {
         public var isQuestion: Bool { tool == Self.questionTool }
 
         /// One question of an AskUserQuestion, as the session shows it.
-        public struct Question: Equatable {
-            public struct Option: Equatable {
+        public struct Question: Equatable, Sendable {
+            public struct Option: Equatable, Sendable {
                 public var label: String
                 public var description: String
                 public init(label: String, description: String = "") { self.label = label; self.description = description }
@@ -219,13 +222,13 @@ extension Waiting.Ask {
     }
 
     /// A request that ended, and how.
-    public struct Ended: Equatable {
+    public struct Ended: Equatable, Sendable {
         public var id: String
         public var end: End
     }
 
     /// What one look at the folder found.
-    public struct Update: Equatable {
+    public struct Update: Equatable, Sendable {
         /// The requests still waiting for an answer, the oldest first.
         public var requests: [Request]
         /// The ones that ended since the last look, once each.
@@ -233,16 +236,23 @@ extension Waiting.Ask {
     }
 
     /// The app side: the heartbeat, the requests, the answers. One per ask folder, owned by the app that installed the
-    /// entry; thread-safe (its timer runs on its own queue).
-    public final class Listener {
+    /// entry; thread-safe: every property that changes is read and changed with `lock` held only (what its `@unchecked
+    /// Sendable` rests on), and its looks run on a queue of its own.
+    public final class Listener: @unchecked Sendable {
         /// Seconds between two renewals of the heartbeat.
         public static let beat: TimeInterval = 3
+        /// Seconds between two looks that nothing asked for (a disk that sends no events, a request past its time).
+        public static let sweep: TimeInterval = 30
 
         public let folder: String
-        let alive: (Int32) -> Bool
-        let now: () -> Date
-        let lock = NSLock()
+        let alive: @Sendable (Int32) -> Bool
+        let now: @Sendable () -> Date
+        let lock = OSAllocatedUnfairLock()
         var known: [String: Request] = [:]
+        /// The helpers the kernel said have ended: one its parent hasn't reaped yet still answers a signal.
+        var over = Set<Int32>()
+        private var files: FileWatch?
+        private var helpers: ExitWatch?
         /// Whether `poll()` lists questions (AskUserQuestion) too. Off by default: an existing caller sees permissions only.
         public let includesQuestions: Bool
         /// Questions this listener found and doesn't list (`includesQuestions` off): left in place for the helper, never
@@ -253,15 +263,16 @@ extension Waiting.Ask {
         var lastBeat: Date?
         /// Set by `stop()` under the lock: nothing beats after it, whatever was already queued.
         var stopped = true
-        /// A renewal is queued on `beatQueue` and hasn't run (a hung queue gets one, not one a second).
+        /// A renewal is queued on `beatQueue` and hasn't run (a hung queue gets one, not one a beat).
         var beatQueued = false
 
         /// `includesQuestions`: list a question (AskUserQuestion) as a request, to be answered with `answer(id:answers:)`.
         /// Leave it off (the default) to see permission requests only, exactly what a listener saw before questions were
         /// asked. It is also what the helper goes by: `start` writes the `questions` stamp only for a listener that includes
         /// them (see `questionsStamp`), and without it the helper leaves a question to Claude Code's own dialog, as before.
-        public init(folder: String, includesQuestions: Bool = false, alive: @escaping (Int32) -> Bool = Waiting.isAlive,
-                    now: @escaping () -> Date = Date.init) {
+        @preconcurrency
+        public init(folder: String, includesQuestions: Bool = false, alive: @escaping @Sendable (Int32) -> Bool = Waiting.isAlive,
+                    now: @escaping @Sendable () -> Date = { Date() }) {
             self.folder = folder; self.includesQuestions = includesQuestions; self.alive = alive; self.now = now
         }
 
@@ -284,49 +295,71 @@ extension Waiting.Ask {
 
         // MARK: listening
 
-        /// The folder and its three made owner only (anything else in the way of one is replaced), the heartbeat begun, and
-        /// the timer: every `every` seconds it renews the heartbeat when it is due, looks, and tells `onChange` (on `queue`)
-        /// whenever the requests changed or one ended. False when the folder couldn't be made or the heartbeat couldn't be
-        /// written; nothing then listens.
+        /// The folder and its three made owner only (anything else in the way of one is replaced), the heartbeat begun and
+        /// renewed every `beat` seconds, and the folder watched: a request or an end mark that comes, or a helper that ends, is
+        /// looked at as it happens (the kernel's word: FileWatch, ExitWatch), and every `every` seconds whatever happened.
+        /// `onChange` is told (on `queue`) whenever the requests changed or one ended. False when the folder couldn't be made or
+        /// the heartbeat couldn't be written; nothing then listens.
         ///
         /// The heartbeat is renewed on `beatQueue`, the main queue by default, on purpose: it says "this app can show the
         /// buttons right now", and an app whose main thread hangs can't. Renewed from the timer's own queue it would go
         /// on beating for a frozen window, and the helper would ask for answers nobody can give; renewed from the main
         /// queue it goes stale within `Waiting.Ask.fresh` seconds and the helper stops asking. Pass another queue only where
         /// there is no main run loop (a command-line tool, a check).
-        @discardableResult
-        public func start(every: TimeInterval = 1, queue: DispatchQueue = .main, beatQueue: DispatchQueue = .main,
-                          onChange: @escaping (Update) -> Void) -> Bool {
+        @preconcurrency @discardableResult
+        public func start(every: TimeInterval = Listener.sweep, queue: DispatchQueue = .main, beatQueue: DispatchQueue = .main,
+                          onChange: @escaping @Sendable (Update) -> Void) -> Bool {
             stop()
             guard prepare() else { return false }
             // a listener that doesn't take questions leaves no "takes questions" stamp behind, whoever wrote it
             if !includesQuestions { unlink(questionsStamp) }
             lock.lock(); stopped = false; lock.unlock()
             guard beat(force: true) else { lock.lock(); stopped = true; lock.unlock(); return false }
-            let t = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "ClaudeAuth.Waiting.Ask.Listener"))
-            t.schedule(deadline: .now(), repeating: every)
-            t.setEventHandler { [weak self] in
+            let looks = DispatchQueue(label: "cl_kit.hooks.ask")
+            let look: @Sendable () -> Void = { [weak self] in self?.look(tell: { u in queue.async { onChange(u) } }) }
+            let t = DispatchSource.makeTimerSource(queue: looks)
+            t.schedule(deadline: .now() + Self.beat, repeating: Self.beat, leeway: .milliseconds(250))
+            t.setEventHandler { [weak self] in self?.queueBeat(on: beatQueue) }
+            let f = FileWatch([requestsDir, endsDir], queue: looks, sweep: every, onChange: look)
+            let h = ExitWatch(queue: looks) { [weak self] pid in
                 guard let self else { return }
-                self.queueBeat(on: beatQueue)
-                let u = self.poll()
-                self.lock.lock()
-                let changed = u != self.last || !u.ended.isEmpty
-                self.last = u
-                self.lock.unlock()
-                if changed { queue.async { onChange(u) } }
+                self.lock.lock(); self.over.insert(pid); self.lock.unlock()
+                look()
             }
-            lock.lock(); timer = t; last = nil; lock.unlock()
+            lock.lock()
+            let still = !stopped
+            if still { timer = t; files = f; helpers = h; last = nil }
+            lock.unlock()
             t.resume()
+            // (stopped from another thread meanwhile: nothing is left running)
+            guard still else { t.cancel(); f.stop(); h.stop(); return false }
+            looks.async(execute: look)
             return true
         }
 
-        /// Stops the timer and takes the heartbeat away (only if it is this process's): nobody listens from here on.
+        /// One look on the listener's own queue: told when something changed, and the helpers now waited on watched.
+        private func look(tell: (Update) -> Void) {
+            let u = poll()
+            lock.lock()
+            let changed = !stopped && (u != last || !u.ended.isEmpty)
+            last = u
+            let pids = Set(known.values.map(\.helperPid)).union(hidden.values.map(\.helperPid)), h = helpers
+            over.formIntersection(pids)
+            lock.unlock()
+            h?.watch(pids)
+            if changed { tell(u) }
+        }
+
+        /// Stops the timer and the watches and takes the heartbeat away (only if it is this process's): nobody listens from
+        /// here on.
         public func stop() {
             // under the lock, the same one a renewal takes: a renewal already queued finds `stopped` and does nothing, so
             // it can't write the heartbeat again after this has taken it away
             lock.lock(); defer { lock.unlock() }
             stopped = true
             timer?.cancel(); timer = nil
+            files?.stop(); files = nil
+            helpers?.stop(); helpers = nil
             for p in [heartbeat, questionsStamp] {
                 if let d = Waiting.Ask.read(p, max: 16), String(decoding: d, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == String(getpid()) {
                     unlink(p)
@@ -345,7 +378,8 @@ extension Waiting.Ask {
             lock.lock()
             let t = now()
             if stopped || beatQueued { lock.unlock(); return }
-            if let l = lastBeat, t.timeIntervalSince(l) < Self.beat, t >= l { lock.unlock(); return }
+            // (half a beat: the timer that asks comes a little early now and then, and a beat skipped for that would double the gap)
+            if let l = lastBeat, t.timeIntervalSince(l) < Self.beat / 2, t >= l { lock.unlock(); return }
             beatQueued = true
             lock.unlock()
             queue.async { [weak self] in
@@ -388,8 +422,8 @@ extension Waiting.Ask {
         // MARK: looking
 
         /// One look at the folder: the end marks (read once, taken away), the requests (each file read once), the ones whose
-        /// helper died without a word ended as `gone`, and the old leftovers swept. Safe to call whenever; `start`'s timer
-        /// does it every second.
+        /// helper died without a word ended as `gone`, and the old leftovers swept. Safe to call whenever; a started listener
+        /// does it by itself.
         public func poll() -> Update {
             lock.lock(); defer { lock.unlock() }
             let t = now()
@@ -421,7 +455,8 @@ extension Waiting.Ask {
             }
             // an unlisted question whose helper is gone without its end mark, or past its time, is swept like a stale one
             let listed = Set(names.map(\.0))
-            for (id, r) in hidden where !listed.contains(id) || !alive(r.helperPid) || t > r.staleAfter {
+            func isOver(_ r: Request) -> Bool { over.contains(r.helperPid) || !alive(r.helperPid) || t > r.staleAfter }
+            for (id, r) in hidden where !listed.contains(id) || isOver(r) {
                 var st = stat()
                 if lstat(endsDir + "/" + id, &st) == 0 { continue }
                 unlink(requestsDir + "/" + id); unlink(answersDir + "/" + id)
@@ -431,8 +466,7 @@ extension Waiting.Ask {
             // with no deadline, cap 0: past the helper's last-resort limit plus 30 s, `Request.staleAfter`)
             for (id, r) in known {
                 let vanished = !listed.contains(id)
-                let dead = !alive(r.helperPid) || t > r.staleAfter
-                guard vanished || dead else { continue }
+                guard vanished || isOver(r) else { continue }
                 // a helper ending now has its end mark (written first): the next look reads it
                 var st = stat()
                 if lstat(endsDir + "/" + id, &st) == 0 { continue }

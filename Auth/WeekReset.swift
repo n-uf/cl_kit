@@ -12,6 +12,7 @@
 
 import Foundation
 import ProfileCore
+import os
 
 public enum WeekReset {
     // MARK: the gate
@@ -23,7 +24,7 @@ public enum WeekReset {
     public static let maxAhead: TimeInterval = 5 * 60
 
     /// What a folder's record says about the two features, its named keys only.
-    public struct Flags: Equatable {
+    public struct Flags: Equatable, Sendable {
         /// `tengu_cedar_ember` is on: its value an object whose `enabled` is the boolean true.
         public var cedar: Bool
         /// `tengu_nifty_lemur` is on, the same way.
@@ -106,7 +107,8 @@ public enum WeekReset {
     /// by fstat): one per app, shared by its menus and keys. It keeps only what it read; the last sign-in is the app's
     /// (`notBefore`, passed in on each look), and the age is judged on each look, never kept.
     public final class Gate: @unchecked Sendable {
-        private let lock = NSLock()
+        /// `kept` is read and changed with it held only.
+        private let lock = OSAllocatedUnfairLock()
         private var kept: [String: (stamp: FileStamp, flags: Flags?)] = [:]
 
         public init() {}

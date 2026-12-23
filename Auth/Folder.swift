@@ -9,8 +9,7 @@
 // and cl_quick can both build it, and the checks run it with fakes.
 //
 // One profile, one folder: nothing here makes a second or hidden Claude Code folder, and nothing copies or moves a
-// sign-in or a Keychain item from one folder to another. A token is never printed, logged, kept on disk or returned
-// beyond the Login it was read into.
+// sign-in or a Keychain item from one folder to another. No type here can hold a token (StoredSignIn.swift).
 
 import CryptoKit
 import Foundation
@@ -18,7 +17,7 @@ import Runs
 
 /// One Claude Code folder, as `claude` is pointed at it: the default one (~/.claude, run with CLAUDE_CONFIG_DIR unset) or
 /// any other (run with CLAUDE_CONFIG_DIR set to `path`).
-public struct AuthFolder: Equatable, Hashable {
+public struct AuthFolder: Equatable, Hashable, Sendable {
     /// The folder's path, expanded (no ~), as CLAUDE_CONFIG_DIR is set to it: the Keychain item's name is made from it.
     public let path: String
     /// Claude Code's default folder: run with CLAUDE_CONFIG_DIR UNSET. Set to ~/.claude, Claude Code takes it for a custom

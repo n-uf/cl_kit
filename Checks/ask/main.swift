@@ -1,4 +1,4 @@
-// Ask checks for ClaudeAuth's "ask" (Auth/WaitingAsk.swift, Auth/WaitingAskChannel.swift): the PermissionRequest entry, the
+// Ask checks for ClaudeHooks' "ask" (Hooks/WaitingAsk.swift, Hooks/WaitingAskChannel.swift): the PermissionRequest entry, the
 // helper Claude Code runs for it, and the app's side of the channel. Compiled against ClaudeAuth, Runs and ProfileCore only.
 // Sample data only: a throwaway home, made-up sessions, a stand-in claude (a `sleep` whose pid is handed to the helper) and
 // stand-in transcripts; never a real Claude Code folder, its settings or its sessions. Silent and headless: nothing here
@@ -6,8 +6,9 @@
 //
 // Runs with HOME at Checks/.work/ask/home (Checks/run.sh sets and guards it); it makes files only there.
 
+import ClaudeAuth
+@testable import ClaudeHooks
 import Foundation
-@testable import ClaudeAuth
 
 setbuf(stdout, nil)
 let home = NSHomeDirectory()
@@ -425,7 +426,7 @@ func perm(_ extra: [String: Any] = [:], transcript: String? = nil) -> String {
     return payloadJSON(o.merging(extra) { $1 })
 }
 let allowJSON = #"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}"#
-let denyJSON = #"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied from cl_quick"}}}"#
+let denyJSON = #"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied by the person"}}}"#
 /// The cap of every case that isn't about the cap: more than a case's own work can take on the slowest runner (its waits,
 /// its pauses, a helper slow to start), so the cap never ends a request before the case has had its say. A case about
 /// the cap gives its own short one.
@@ -480,7 +481,7 @@ do {
     check(Waiting.Ask.writeHelper(to: URL(fileURLWithPath: helper)), "the helper written")
     check(mode(helper) == 0o700, "the helper: owner only, runnable: \(String(mode(helper), radix: 8))")
     check(Waiting.Ask.helperScript.hasPrefix("#!/bin/zsh -f\n") && !Waiting.Ask.helperScript.contains("\\#("), "the helper is zsh, its interpolations filled")
-    check(Waiting.Ask.denyMessage == "Denied from cl_quick" && Waiting.Ask.denyMessage.allSatisfy { $0.isLetter || $0 == " " || $0 == "_" }, "the denial's words: fixed, JSON-safe")
+    check(Waiting.Ask.denyMessage == "Denied by the person" && Waiting.Ask.denyMessage.allSatisfy { $0.isLetter || $0 == " " }, "the denial's words: fixed, JSON-safe, no app's name")
 
     // ---- nobody listening: nothing, at once
     var worst = 0.0

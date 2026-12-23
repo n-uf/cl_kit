@@ -9,29 +9,30 @@ import Runs
 
 /// The tools an authenticator works with. `system` is the real Mac's, without a stored sign-in reader (an app that reads
 /// one sets `stored` to its own).
-public struct AuthTools {
+public struct AuthTools: Sendable {
     /// Reads the folder's stored sign-in (StoredSignIn.swift); nil: this app never reads it (cl_quick).
-    public var stored: StoredSignInReader?
+    public var stored: (any StoredSignInReader)?
     /// Runs `claude` (AuthRun.Runner).
-    public var run: AuthRun.Runner
+    @preconcurrency public var run: AuthRun.Runner
     /// Opens a sign-in script in Terminal: true when it opened.
-    public var openTerminal: (URL) -> Bool
+    @preconcurrency public var openTerminal: @Sendable (URL) -> Bool
     /// Asked right before anything is started on the folder ("login", "renew", "logout"): false and nothing starts.
     /// Never makes the folder.
-    public var mayLaunch: (_ what: String, _ folder: AuthFolder) -> Bool
+    @preconcurrency public var mayLaunch: @Sendable (_ what: String, _ folder: AuthFolder) -> Bool
     /// Reads a record file's oauthAccount block (bounded; never blocking on a FIFO).
-    public var readRecord: (_ path: String) -> [String: Any]?
+    @preconcurrency public var readRecord: @Sendable (_ path: String) -> [String: Any]?
     /// The one folder reader the app shares (FolderRecordReader): when set, the record is read through it (one parse per
     /// write for every part of the app), and `readRecord` isn't asked.
     public var reader: FolderRecordReader?
     /// The environment `claude` runs are made from (AuthFolder.environment cleans it).
-    public var environment: () -> [String: String]
+    @preconcurrency public var environment: @Sendable () -> [String: String]
     /// The user's account name, which Claude Code stores the Keychain item under.
     public var userName: String
 
-    public init(stored: StoredSignInReader? = nil, run: @escaping AuthRun.Runner, openTerminal: @escaping (URL) -> Bool,
-                mayLaunch: @escaping (String, AuthFolder) -> Bool, readRecord: @escaping (String) -> [String: Any]?,
-                environment: @escaping () -> [String: String], userName: String) {
+    @preconcurrency
+    public init(stored: (any StoredSignInReader)? = nil, run: @escaping AuthRun.Runner, openTerminal: @escaping @Sendable (URL) -> Bool,
+                mayLaunch: @escaping @Sendable (String, AuthFolder) -> Bool, readRecord: @escaping @Sendable (String) -> [String: Any]?,
+                environment: @escaping @Sendable () -> [String: String], userName: String) {
         self.stored = stored; self.run = run; self.openTerminal = openTerminal; self.mayLaunch = mayLaunch
         self.readRecord = readRecord; self.environment = environment; self.userName = userName
     }
@@ -47,7 +48,7 @@ public struct AuthTools {
     }
 }
 
-public struct Authenticator {
+public struct Authenticator: Sendable {
     public let folder: AuthFolder
     public var tools: AuthTools
 
@@ -78,7 +79,7 @@ public struct Authenticator {
 
     // MARK: runs
 
-    public enum Outcome: Equatable {
+    public enum Outcome: Equatable, Sendable {
         case done
         /// The folder isn't there as a plain folder (or the app's guard said no): nothing started.
         case folderNotReady

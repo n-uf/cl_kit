@@ -46,16 +46,19 @@
 import Foundation
 import ProfileCore
 import Runs
+import os
 
-public final class ClaudeSignIn {
-    public enum State: Equatable {
+/// (`@unchecked Sendable`: every property that changes is read and changed on `queue`, the one serial queue below, and what
+/// the sign-ins of the process share is behind `shared`'s lock.)
+public final class ClaudeSignIn: @unchecked Sendable {
+    public enum State: Equatable, Sendable {
         /// The guards passed; the script and the window are being made.
         case opening
         /// Terminal has the sign-in: the person finishes it in the browser.
         case waitingForBrowser
     }
 
-    public enum Failure: Equatable {
+    public enum Failure: Equatable, Sendable {
         /// The folder isn't there as a plain folder, or the app's guard said no: nothing started, nothing made.
         case folderNotReady
         /// Another sign-in (this app's or another's) holds the folder's sign-in lock.
@@ -77,7 +80,7 @@ public final class ClaudeSignIn {
         case windowClosed
     }
 
-    public enum Outcome: Equatable {
+    public enum Outcome: Equatable, Sendable {
         /// The folder is signed in to the account wanted (or to someone, when none was), as the app's word confirmed it.
         case signedIn(SignedInAccount)
         /// Another account signed in (the browser was signed in as someone else), by SignedInAccount.match, as the app's word
@@ -99,10 +102,10 @@ public final class ClaudeSignIn {
     /// The app's verified word on the folder's account now, or nil when it can't tell. Blocks; called on a queue of its own,
     /// never the sign-in's. cl_audit: its Keychain read and Anthropic's reply (`server`); cl_quick: a short `claude` on the
     /// folder and its `initialize` account (`process`).
-    public typealias Confirm = (AuthFolder) -> SignedInAccount?
+    public typealias Confirm = @Sendable (AuthFolder) -> SignedInAccount?
 
     /// How the window is opened.
-    public enum Window: Equatable {
+    public enum Window: Equatable, Sendable {
         /// A Terminal settings file, opened like a document (no permission to control Terminal asked).
         case settingsFile
         /// Terminal's AppleScript: asks for permission to control Terminal the first time.
@@ -158,11 +161,12 @@ public final class ClaudeSignIn {
     /// often the word is asked after the login ended) are parameters for the checks, and so is `processTable` (the processes
     /// the login guard looks through: the kernel's table unless a check hands in one of its own, to say what a process whose
     /// environment can't be read looks like, whatever this Mac gives).
+    @preconcurrency
     public init(folder: AuthFolder, wanted: SignedInAccount?, timeout: TimeInterval = 600, tools: AuthTools, claude: String,
                 confirm: @escaping Confirm, work: URL, window: Window = .settingsFile, title: String = "Claude Code",
                 shown: String? = nil, startGrace: TimeInterval = 25, terminalProfiles: TerminalProfiles = .system,
                 lateSweep: TimeInterval = 6, locks: URL = ClaudeSignIn.sharedLocks, poll: TimeInterval = 2, confirmTries: Int = 3,
-                processTable: @escaping () -> [ProcessTable.Entry]? = { ProcessTable.settledTable() }) {
+                processTable: @escaping @Sendable () -> [ProcessTable.Entry]? = { ProcessTable.settledTable() }) {
         self.processTable = processTable
         self.folder = folder; self.wanted = wanted; self.timeout = timeout
         self.claude = claude; self.confirm = confirm; self.work = work; self.window = window; self.title = title
@@ -175,13 +179,25 @@ public final class ClaudeSignIn {
 
     /// Every sign-in's work, one at a time.
     private static let queue = DispatchQueue(label: "n-uf.claude-auth.sign-in")
+
+    /// What the process's sign-ins share.
+    private struct Shared {
+        var current: ClaudeSignIn?
+        var lateRuns: [String: ClaudeSignIn] = [:]
+        var askedToEnd: Set<String> = []
+    }
+    private static let shared = OSAllocatedUnfairLock(uncheckedState: Shared())
     /// The app's sign-in now (or the last one, while its window stays open to be read).
-    private static var current: ClaudeSignIn?
+    private static var current: ClaudeSignIn? {
+        get { shared.withLockUnchecked { $0.current } }
+        // (the earlier one is let go outside the lock)
+        set { _ = shared.withLockUnchecked { s in defer { s.current = newValue }; return s.current } }
+    }
 
     private enum Phase { case idle, running, ended }
     private var phase = Phase.idle
-    private var onState: (State) -> Void = { _ in }
-    private var onEnd: (Outcome) -> Void = { _ in }
+    private var onState: @Sendable (State) -> Void = { _ in }
+    private var onEnd: @Sendable (Outcome) -> Void = { _ in }
     private var timer: DispatchSourceTimer?
     private var lockFD: Int32 = -1
     private var started = Date()
@@ -205,7 +221,8 @@ public final class ClaudeSignIn {
 
     /// Starts it: the app's earlier sign-in ends, the guards are asked, the window opens, and the folder is looked at every
     /// `poll` seconds. `onState` and `onEnd` come on the main queue; `onEnd` once.
-    public func start(onState: @escaping (State) -> Void = { _ in }, onEnd: @escaping (Outcome) -> Void) {
+    @preconcurrency
+    public func start(onState: @escaping @Sendable (State) -> Void = { _ in }, onEnd: @escaping @Sendable (Outcome) -> Void) {
         Self.queue.async { self.begin(onState, onEnd) }
     }
 
@@ -241,7 +258,7 @@ public final class ClaudeSignIn {
         }
     }
 
-    private func begin(_ onState: @escaping (State) -> Void, _ onEnd: @escaping (Outcome) -> Void) {
+    private func begin(_ onState: @escaping @Sendable (State) -> Void, _ onEnd: @escaping @Sendable (Outcome) -> Void) {
         guard phase == .idle else { return }
         phase = .running
         self.onState = onState; self.onEnd = onEnd
@@ -326,7 +343,7 @@ public final class ClaudeSignIn {
         let g = generation, confirm = self.confirm, folder = self.folder
         Self.confirmQueue.async { [weak self] in
             let word = confirm(folder)
-            Self.queue.async { self?.answered(word, generation: g) }
+            Self.queue.async { [weak self] in self?.answered(word, generation: g) }
         }
     }
 
@@ -619,7 +636,8 @@ public final class ClaudeSignIn {
         let under = Self.descendants(of: pid, in: ProcessTable.table() ?? [])
         if shell {
             kill(pid, SIGTERM)
-            Self.askedToEnd.insert(pidURL.standardizedFileURL.path)
+            let key = pidURL.standardizedFileURL.path
+            Self.shared.withLockUnchecked { _ = $0.askedToEnd.insert(key) }
         }
         for p in under { kill(p, SIGTERM) }
         let gone = { under.allSatisfy { !ProcessTable.runs($0) } && (!shell || !ProcessTable.runs(pid)) }
@@ -641,7 +659,7 @@ public final class ClaudeSignIn {
     /// forgotten, and its late wait, if one is on, is over.
     private static func windowEnded(_ pidFile: URL) {
         let key = pidFile.standardizedFileURL.path
-        askedToEnd.remove(key)
+        shared.withLockUnchecked { _ = $0.askedToEnd.remove(key) }
         guard let run = lateRuns[key] else { return }
         run.lateEnd = false
         run.removeRunFiles()
@@ -695,12 +713,15 @@ public final class ClaudeSignIn {
     private var lateEnd = false {
         didSet {
             let key = pidURL.standardizedFileURL.path
-            if lateEnd { Self.lateRuns[key] = self; return }
-            Self.lateRuns[key] = nil
+            if lateEnd { return Self.setLateRun(self, for: key) }
+            Self.setLateRun(nil, for: key)
             unlink(scriptURL.path)
         }
     }
-    private static var lateRuns: [String: ClaudeSignIn] = [:]
+    private static var lateRuns: [String: ClaudeSignIn] { shared.withLockUnchecked { $0.lateRuns } }
+    private static func setLateRun(_ run: ClaudeSignIn?, for key: String) {
+        _ = shared.withLockUnchecked { s in defer { s.lateRuns[key] = run }; return s.lateRuns[key] }
+    }
     /// The end of the late wait (`beginLateWait`).
     private var lateUntil = Date.distantPast
     /// The late wait is on: the window not ended yet and the time not over (a window that showed in time may still be asked
@@ -708,7 +729,7 @@ public final class ClaudeSignIn {
     private var lateActive: Bool { lateEnd && Date() < lateUntil }
     /// The runs whose script's shell was asked to end (SIGTERM, by any sign-in of the process) and whose pid file is still
     /// there, by their pid files. Read by the checks.
-    private(set) static var askedToEnd: Set<String> = []
+    static var askedToEnd: Set<String> { shared.withLockUnchecked { $0.askedToEnd } }
 
     /// The late runs this start's open-window check leaves out, by their pid files: runs of this process whose late wait is
     /// on, never asked to end, on another folder than this start's.
@@ -821,13 +842,14 @@ public final class ClaudeSignIn {
 /// leftover per sign-in. `remove(commandsRunningIn:)` takes out the ones whose command runs in a folder only the app's
 /// sign-ins use, and nothing else. Read and write are the only parts that touch the preferences, so an app or a check can
 /// hand in its own (a check must never write this Mac's Terminal preferences).
-public struct TerminalProfiles {
+public struct TerminalProfiles: Sendable {
     /// The profiles by name, and the names Terminal's default and startup settings point at; nil when unreadable.
-    public var read: () -> (profiles: [String: Any], inUse: Set<String>)?
+    @preconcurrency public var read: @Sendable () -> (profiles: [String: Any], inUse: Set<String>)?
     /// Sets "Window Settings" to these profiles.
-    public var write: ([String: Any]) -> Void
+    @preconcurrency public var write: @Sendable ([String: Any]) -> Void
 
-    public init(read: @escaping () -> (profiles: [String: Any], inUse: Set<String>)?, write: @escaping ([String: Any]) -> Void) {
+    @preconcurrency
+    public init(read: @escaping @Sendable () -> (profiles: [String: Any], inUse: Set<String>)?, write: @escaping @Sendable ([String: Any]) -> Void) {
         self.read = read; self.write = write
     }
 
