@@ -67,7 +67,9 @@ final class Bell: Sendable {
         let first = look(link)
         #expect(rename(s.path + "/next", link) == 0)
         #expect(await bell.passes(0), "another link in its place")
-        #expect(held(look(link)) == 1 && held(first) == 0 && held(look(s.path + "/two")) == 0)
+        // (the old link's descriptor is closed by the source's cancel handler, a moment after the bell)
+        #expect(await until { held(first) == 0 }, "the link that is gone is let go")
+        #expect(held(look(link)) == 1 && held(look(s.path + "/two")) == 0)
         try? await Task.sleep(for: .milliseconds(100))
         let n = bell.count
         #expect(unlink(link) == 0)
