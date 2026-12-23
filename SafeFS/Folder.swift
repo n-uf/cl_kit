@@ -114,7 +114,11 @@ public final class Folder: Sendable {
 
     /// Temporary files left by a run that ended half-way go, once they are `olderThan` seconds old.
     public func sweepTemporaries(olderThan age: TimeInterval = 3600, now: Date = Date()) {
-        for name in (try? FileManager.default.contentsOfDirectory(atPath: path)) ?? [] where Self.isTemporary(name) {
+        // the open folder itself, wherever it is by now, never its path; opened anew and not dup'ed: a dup shares its place in the
+        // list, so a second sweep, or one beside it, would begin where the first one stood
+        let fd = retrying { openat(descriptor, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC) }
+        guard fd >= 0 else { return }
+        for name in DiskSize.names(ofOpen: fd) ?? [] where Self.isTemporary(name) {
             var st = stat()
             guard fstatat(descriptor, name, &st, AT_SYMLINK_NOFOLLOW) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_uid == geteuid(),
                   now.timeIntervalSince1970 - modified(st) >= age else { continue }

@@ -53,7 +53,9 @@ public actor UpdateChecker {
         /// The release's own page when it is one of this repository's on github.com, else `page`.
         func page(_ given: String?) -> URL {
             guard let given, let u = URL(string: given), u.scheme == "https", u.host == "github.com", u.user == nil, u.port == nil,
-                  u.path.lowercased().hasPrefix("/\(owner)/\(name)/releases/".lowercased()), !u.path.contains("/../") else { return page }
+                  u.path.lowercased().hasPrefix("/\(owner)/\(name)/releases/".lowercased()),
+                  // (no way up, at the end either, nor one written with an encoded slash, which only `path` shows)
+                  !u.pathComponents.contains(".."), !u.path.split(separator: "/").contains("..") else { return page }
             return u
         }
     }
@@ -105,17 +107,20 @@ public actor UpdateChecker {
         return Update(version: v, page: repository.page(kept.page))
     }
 
-    /// Asks, if it is on and a day has passed since it last asked; else nothing at all. The newer release, as `available`.
+    /// Asks, if it is on and a day has passed since it last asked; else nothing at all. The newer release, as `available`. In a
+    /// task that was cancelled nothing is asked, and an answer that comes after is dropped: nothing is noted or written any more.
     @discardableResult
     public func checkIfDue() async -> Update? {
         let t = now()
-        guard enabled(), !asking, kept.lastCheck.map({ t < $0 || t.timeIntervalSince($0) >= Self.interval }) ?? true else { return available }
+        guard !Task.isCancelled, enabled(), !asking, kept.lastCheck.map({ t < $0 || t.timeIntervalSince($0) >= Self.interval }) ?? true else { return available }
         asking = true
         defer { asking = false }
         // written down before the answer: a restart meanwhile doesn't ask again
         kept.lastCheck = t
         save()
-        switch await ask(repository) {
+        let answer = await ask(repository)
+        guard !Task.isCancelled else { return available }
+        switch answer {
         case .release(let tag, let page):
             kept.latest = ReleaseVersion.shown(tag)
             kept.page = kept.latest == nil ? nil : page

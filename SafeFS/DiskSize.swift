@@ -47,7 +47,7 @@ public struct DiskSize: Equatable, Sendable {
                 }
                 if (st.st_mode & S_IFMT) == S_IFDIR {
                     out.folders += 1
-                    guard let names = names(in: at.path) else { out.unreadable += 1; continue }
+                    guard let names = names(in: at.path, being: st) else { out.unreadable += 1; continue }
                     let base = at.path.hasSuffix("/") ? at.path : at.path + "/"
                     next += names.map { (base + $0, st.st_dev) }
                     continue
@@ -65,8 +65,19 @@ public struct DiskSize: Equatable, Sendable {
     /// A file, whatever it is called: its disk and its number there.
     private struct Identity: Hashable { var device: UInt64, file: UInt64 }
 
-    private static func names(in folder: String) -> [String]? {
-        guard let dir = opendir(folder) else { return nil }
+    /// The names in a folder that was just looked at (`being`), or nil when it can't be read or something else has its place by
+    /// now: a link put there meanwhile is never followed.
+    static func names(in folder: String, being seen: stat) -> [String]? {
+        let fd = retrying { open(folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) }
+        guard fd >= 0 else { return nil }
+        var st = stat()
+        guard fstat(fd, &st) == 0, st.st_dev == seen.st_dev, st.st_ino == seen.st_ino else { close(fd); return nil }
+        return names(ofOpen: fd)
+    }
+
+    /// The names in an open folder but "." and "..", nil when it can't be read. The descriptor is closed.
+    static func names(ofOpen fd: Int32) -> [String]? {
+        guard let dir = fdopendir(fd) else { close(fd); return nil }
         defer { closedir(dir) }
         var out: [String] = []
         while let e = readdir(dir) {

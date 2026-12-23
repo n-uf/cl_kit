@@ -102,18 +102,22 @@ public final class RunningProgram: Sendable {
 
     /// Starts it and tells what happens as one stream, ending after `exited`; the stream throws a `StartError` when it can't
     /// start. It takes the callbacks' place: use one or the other. A reader that stops early (its task cancelled, the
-    /// loop left) stops the program, `grace` seconds between asking and killing. What isn't read yet is kept in memory.
+    /// loop left) stops the program, `grace` seconds between asking and killing. What isn't read yet is kept in memory. Asked for
+    /// again, or after `start`, the stream throws `alreadyStarted` and the run that is on goes on as it was, still telling whoever
+    /// it told.
     public func events(outputQoS: DispatchQoS.QoSClass = .userInitiated, grace: TimeInterval = 1) -> AsyncThrowingStream<ProcessEvent, Error> {
         AsyncThrowingStream { told in
-            onOutput = { chunk in told.yield(chunk.map { .output($0) } ?? .outputEnded) }
-            onErrors = { told.yield(.errors($0)) }
-            onExit = { status, signaled in
-                told.yield(.exited(status: status, signaled: signaled))
-                told.finish()
-            }
-            told.onTermination = { why in if case .cancelled = why { self.stop(grace: grace) } }
             do {
-                try begin(outputQoS) { told.yield(.started(pid: $0)) }
+                try claim { s in
+                    s.onOutput = { chunk in told.yield(chunk.map { .output($0) } ?? .outputEnded) }
+                    s.onErrors = { told.yield(.errors($0)) }
+                    s.onExit = { status, signaled in
+                        told.yield(.exited(status: status, signaled: signaled))
+                        told.finish()
+                    }
+                }
+                told.onTermination = { why in if case .cancelled = why { self.stop(grace: grace) } }
+                try launch(outputQoS) { told.yield(.started(pid: $0)) }
             } catch {
                 told.finish(throwing: error)
             }
@@ -121,11 +125,24 @@ public final class RunningProgram: Sendable {
     }
 
     /// Starts it; throws a `StartError` when it can't start.
-    public func start(outputQoS: DispatchQoS.QoSClass = .userInitiated) throws { try begin(outputQoS) { _ in } }
+    public func start(outputQoS: DispatchQoS.QoSClass = .userInitiated) throws {
+        try claim { _ in }
+        try launch(outputQoS) { _ in }
+    }
 
-    /// `started` is told the pid before anything else is.
-    private func begin(_ outputQoS: DispatchQoS.QoSClass, started: (pid_t) -> Void) throws {
-        guard state.withLockUnchecked({ s in defer { s.begun = true }; return !s.begun }) else { throw StartError.alreadyStarted }
+    /// Takes this object's one run, and sets who hears it in the same step: a second caller changes nothing of the first one's.
+    private func claim(_ set: (inout State) -> Void) throws {
+        let mine = state.withLockUnchecked { s in
+            guard !s.begun else { return false }
+            s.begun = true
+            set(&s)
+            return true
+        }
+        if !mine { throw StartError.alreadyStarted }
+    }
+
+    /// Starts the run just claimed. `started` is told the pid before anything else is.
+    private func launch(_ outputQoS: DispatchQoS.QoSClass, started: (pid_t) -> Void) throws {
         signal(SIGPIPE, SIG_IGN)
         let child = try Spawned.start(program, input: true, output: true, errors: true)
         let outputQueue = DispatchQueue(label: "cl_kit.runs.output", qos: DispatchQoS(qosClass: outputQoS, relativePriority: 0))
@@ -143,27 +160,37 @@ public final class RunningProgram: Sendable {
             self.state.withLockUnchecked { $0.errorsEnded = true }
             self.tellExit(on: outputQueue)
         }
-        // its end, from the kernel; asked once more right after the source is set up, for one that ended before it was
-        let endQueue = DispatchQueue(label: "cl_kit.runs.end", qos: .userInitiated)
+        // its end, from the kernel; asked once more right after the source is set up, for one that ended before it was. Whichever
+        // notices first lets go of the source, which holds this object through its handler
+        let endQueue = DispatchQueue(label: "cl_kit.runs.end", qos: .userInitiated), once = Once()
         let source = DispatchSource.makeProcessSource(identifier: child.pid, eventMask: .exit, queue: endQueue)
-        source.setEventHandler {
+        @Sendable func over() {
+            guard once.first() else { return }
+            source.setEventHandler(handler: nil)
             source.cancel()
             self.ended(outputQueue)
         }
+        source.setEventHandler { over() }
         source.resume()
-        endQueue.async { if Runner.ended(child.pid) { self.ended(outputQueue) } }
+        endQueue.async { if Runner.ended(child.pid) { over() } }
         if let grace = state.withLockUnchecked({ $0.stopOnceStarted }) { end(grace: grace) }
     }
 
-    /// The process has ended: reaped (once), and told.
+    /// The process has ended: reaped, its input closed (something it started may hold the other end), and told. Called once.
     private func ended(_ outputQueue: DispatchQueue) {
-        let told = state.withLockUnchecked { s -> (tell: @Sendable (Int32, Bool) -> Void, end: (status: Int32, signaled: Bool))? in
-            guard s.end == nil else { return nil }
-            // (under the lock: no signal can be sent between the reaping and the note of it, to a pid given to someone else)
-            let end = Runner.reaped(s.pid)
-            s.end = end
-            return (s.onTermination, end)
-        }
+        let pid = self.pid
+        var told: (tell: @Sendable (Int32, Bool) -> Void, end: (status: Int32, signaled: Bool))?
+        repeat {
+            // (waited for outside the lock, so nobody asking or writing meanwhile is held up; it stays unreaped, its pid its own)
+            Runner.awaitEnd(pid)
+            told = state.withLockUnchecked { s in
+                // (under the lock: no signal can be sent between the reaping and the note of it, to a pid given to someone else)
+                guard let end = Runner.reapedNow(pid) else { return nil }
+                s.end = end
+                return (s.onTermination, end)
+            }
+        } while told == nil
+        takeInput()?.close(flags: .stop)
         guard let told else { return }
         told.tell(told.end.status, told.end.signaled)
         tellExit(on: outputQueue)
@@ -244,7 +271,7 @@ public final class RunningProgram: Sendable {
         let now = state.withLockUnchecked { s in
             guard s.begun, !s.stopping, s.end == nil else { return false }
             s.stopping = true
-            // (asked while it is being started, from another thread: `begin` does it once there is something to stop)
+            // (asked while it is being started, from another thread: `launch` does it once there is something to stop)
             if s.pid == 0 { s.stopOnceStarted = grace }
             return s.pid != 0
         }

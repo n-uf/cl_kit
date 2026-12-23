@@ -2,9 +2,10 @@
 // second. macOS only.
 //
 // Each path is opened for events only (O_EVTONLY: it keeps no disk from being ejected and reads nothing) and never through a
-// link. A path that isn't there is watched for through the nearest folder above it that is. A file replaced by a rename is
-// another file: its watch is set up again on the new one. Whatever the kernel might not say (a disk that sends no events), a
-// look every `sweep` seconds catches.
+// link: where a link has the name, the link itself is watched (replaced, removed), not what it points at. A path that isn't there
+// is watched for through the nearest folder above it that is (a link to a folder there, as /tmp is one, is looked through). When
+// there is nothing to watch, nothing stays open. A file replaced by a rename is another file: its watch is set up again on the new
+// one. Whatever the kernel might not say (a disk that sends no events), a look every `sweep` seconds catches.
 
 #if canImport(Darwin)
 import Foundation
@@ -73,24 +74,31 @@ public final class FileWatch: Sendable {
             guard !s.stopped else { return }
             for (path, w) in s.watched where !s.paths.contains(path) { w.source.cancel(); s.watched[path] = nil }
             for path in s.paths {
-                guard let now = Self.nearest(path) else { continue }
-                if let w = s.watched[path], w.at == now.at, w.device == now.device, w.file == now.file { continue }
+                let now = Self.nearest(path)
+                if let w = s.watched[path], let now, w.at == now.at, w.device == now.device, w.file == now.file { continue }
                 s.watched[path]?.source.cancel()
-                s.watched[path] = open(now)
+                s.watched[path] = now.flatMap(open)
             }
         }
     }
 
+    /// What there is to watch at `at`, and how it is opened: `follow` for a link on the way to a path, `link` for one that has the
+    /// path's own name.
+    private struct Nearest { var at: String; var device: dev_t; var file: ino_t; var follow = false, link = false }
+
     /// What there is to watch for a path: itself, else the nearest folder above it.
-    private static func nearest(_ path: String) -> (at: String, device: dev_t, file: ino_t)? {
+    private static func nearest(_ path: String) -> Nearest? {
+        // (with a slash at its end the system looks at a link through it)
+        let path = TempFolder.unslashed(path)
         var p = path
         while true {
             var st = stat()
             if lstat(p, &st) == 0 {
-                if p == path || (st.st_mode & S_IFMT) == S_IFDIR { return (p, st.st_dev, st.st_ino) }
+                let kind = st.st_mode & S_IFMT
+                if p == path || kind == S_IFDIR { return Nearest(at: p, device: st.st_dev, file: st.st_ino, link: kind == S_IFLNK) }
                 // (a link on the way, /tmp and the like, is looked through; anything else in the way is the end of it)
-                guard (st.st_mode & S_IFMT) == S_IFLNK, stat(p, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { return nil }
-                return (p, st.st_dev, st.st_ino)
+                guard kind == S_IFLNK, stat(p, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { return nil }
+                return Nearest(at: p, device: st.st_dev, file: st.st_ino, follow: true)
             }
             let up = (p as NSString).deletingLastPathComponent
             guard !up.isEmpty, up != p else { return nil }
@@ -98,8 +106,9 @@ public final class FileWatch: Sendable {
         }
     }
 
-    private func open(_ what: (at: String, device: dev_t, file: ino_t)) -> Watched? {
-        let fd = Darwin.open(what.at, O_EVTONLY | O_CLOEXEC | O_NONBLOCK)
+    private func open(_ what: Nearest) -> Watched? {
+        // (O_SYMLINK opens a link itself; with O_NOFOLLOW beside it the system refuses one)
+        let fd = Darwin.open(what.at, O_EVTONLY | O_CLOEXEC | O_NONBLOCK | (what.follow ? 0 : what.link ? O_SYMLINK : O_NOFOLLOW))
         guard fd >= 0 else { return nil }
         var st = stat()
         guard fstat(fd, &st) == 0, st.st_dev == what.device, st.st_ino == what.file else { close(fd); return nil }

@@ -2,8 +2,8 @@
 # requires.capabilities.
 #
 # Only what reads the repository runs here (tools/static-gates.py: Python 3 and git):
-#   - source: no Keychain read, no carrier of a raw token, no app named, no nonisolated(unsafe) or NSLock, each module's imports,
-#     and the gates' own self-test first (a planted breach of each is found);
+#   - source: no Keychain read, no carrier of a raw token, no app named, no nonisolated(unsafe) or NSLock, no network
+#     in ClaudeAuth and ClaudeHooks, each module's imports, and the gates' own self-test first (a planted breach of each is found);
 #   - package: Package.swift has no unsafeFlags, no dependency and Swift 6 only; the shared tools are as tools/SHA256SUMS lists them;
 #   - secrets: the salted-hash scan's self-test, then the scan.
 # The build, the suites and the tests need macOS: .github/workflows/checks.yml runs them.
@@ -17,7 +17,7 @@ env:
 checks:
   quick:
     - { name: self-test, run: [python3, -I, -B, tools/static-gates.py, --self-test], timeout: 1m, proving: true }
-    - { name: source, run: [python3, -I, -B, tools/static-gates.py, keychain, tokens, apps, unsafe, imports], timeout: 1m, proving: true }
+    - { name: source, run: [python3, -I, -B, tools/static-gates.py, keychain, tokens, apps, unsafe, network, imports], timeout: 1m, proving: true }
     - { name: package, run: [python3, -I, -B, tools/static-gates.py, package, tools], timeout: 1m, proving: true }
     - { name: secrets, run: [python3, -I, -B, tools/static-gates.py, secrets], timeout: 1m, proving: true }
   full: [self-test, source, package, secrets]

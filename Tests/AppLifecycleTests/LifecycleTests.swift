@@ -70,6 +70,30 @@ import os
         try await Task.sleep(for: .milliseconds(50))
         #expect(world.answers.count == 2 && !w.isActive)
     }
+
+    /// A look still under way when its wait is cancelled and another begun says nothing to the new one: neither that the app is
+    /// there, which would end it, nor when it was first seen away.
+    @Test func aLookOfACancelledWaitCountsForNothing() {
+        for sawGone in [false, true] {
+            let looks = OSAllocatedUnfairLock(initialState: 0), told = OSAllocatedUnfairLock(initialState: [String]())
+            let looking = DispatchSemaphore(value: 0), go = DispatchSemaphore(value: 0)
+            // (the first look is held; the clock it reads after is far behind the later ones')
+            let w = TrashWatcher(queue: DispatchQueue(label: "trash"), every: 0.005, uptime: { looks.withLock { $0 } == 1 ? 0 : 2 * TrashWatch.wait }, gone: {
+                guard looks.withLock({ $0 += 1; return $0 }) == 1 else { return true }
+                looking.signal(); go.wait()
+                return sawGone
+            })
+            w.begin { a in told.withLock { $0.append("first \(a)") } }
+            #expect(looking.wait(timeout: .now() + 5) == .success)
+            w.cancel()
+            w.begin { a in told.withLock { $0.append("second \(a)") } }
+            go.signal()
+            let end = Date().addingTimeInterval(5)
+            while looks.withLock({ $0 }) < 5, w.isActive, Date() < end { usleep(2_000) }
+            #expect(w.isActive && told.withLock { $0 }.isEmpty, "\(sawGone): \(told.withLock { $0 })")
+            w.cancel()
+        }
+    }
 }
 
 @Suite(.timeLimit(.minutes(1))) struct UpdateCheckerTests {
@@ -88,7 +112,9 @@ import os
         for bad in ["", "a", "a/b/c", "../b", "a/..", "a/b?x", "a/b#c", "a b/c", "a/", "/b", "é/b"] { #expect(Repository(bad) == nil) }
         #expect(Self.repo.page("https://github.com/example/app/releases/tag/v1.0.0").path == "/example/app/releases/tag/v1.0.0")
         for bad in [nil, "http://github.com/example/app/releases/tag/v1", "https://evil.example/example/app/releases/x", "https://github.com/other/app/releases/x",
-                    "https://github.com@evil.example/example/app/releases/x", "https://github.com/example/app/releases/../../x/y"] { #expect(Self.repo.page(bad) == Self.repo.page, "\(bad ?? "nil")") }
+                    "https://github.com@evil.example/example/app/releases/x", "https://github.com/example/app/releases/../../x/y",
+                    "https://github.com/example/app/releases/..", "https://github.com/example/app/releases/tag/..", "https://github.com/example/app/releases/tag/%2e%2e",
+                    "https://github.com/example/app/releases/..%2F..%2Fx"] { #expect(Self.repo.page(bad) == Self.repo.page, "\(bad ?? "nil")") }
     }
 
     @Test func githubsReplies() {
@@ -135,6 +161,33 @@ import os
         #expect(w.asked == 5)
     }
 
+    /// Cancelled while it asks: the answer is dropped, and nothing is written after (the file, removed meanwhile, stays away).
+    @Test func aCancelledCheckWritesNothing() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("updates-" + UUID().uuidString), file = folder.appendingPathComponent("updates.json")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let asked = OSAllocatedUnfairLock(initialState: 0)
+        for answer in [UpdateChecker.Answer.release(tag: "v26.11.9", page: nil), .offline, .none] {
+            let c = UpdateChecker(repository: Self.repo, current: "26.11.1", file: file, enabled: { true }, ask: { _ in
+                asked.withLock { $0 += 1 }
+                while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+                return answer
+            })
+            let n = asked.withLock { $0 }, check = Task { await c.checkIfDue() }
+            while asked.withLock({ $0 }) == n { try await Task.sleep(for: .milliseconds(2)) }
+            #expect(FileManager.default.fileExists(atPath: file.path), "that it asked is written down first")
+            try FileManager.default.removeItem(at: file)
+            check.cancel()
+            #expect(await check.value == nil)
+            #expect(await c.available == nil && !FileManager.default.fileExists(atPath: file.path), "\(answer)")
+        }
+        // cancelled before it began: nothing is asked
+        let w = World(), c = w.checker(file: file)
+        let late = Task { while !Task.isCancelled { await Task.yield() }; return await c.checkIfDue() }
+        late.cancel()
+        #expect(await late.value == nil && w.asked == 0 && !FileManager.default.fileExists(atPath: file.path))
+    }
+
     @Test func neverMakesItsFolderAgain() async {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("updates-" + UUID().uuidString), w = World()
         w.answer(.release(tag: "v26.11.3", page: nil))
@@ -161,10 +214,85 @@ import os
     }
 
     @Test func leavesWhatHelps() {
-        for t in ["Claude Code 2.1.326 is too old; 2.1.330 or later is needed.", "settings.json isn't valid JSON", "3 of 6 hooks are there", "macOS 27.0 (26A8425)", "~/.claude-work"] {
+        for t in ["Claude Code 2.1.326 is too old; 2.1.330 or later is needed.", "settings.json isn't valid JSON", "3 of 6 hooks are there", "macOS 27.0 (26A8425)", "~/.claude-work",
+                  "word/1", "averyveryverylongwordindeed/1", "AVeryVeryVeryLongWordIndeed/1", "/opt/homebrew/Cellar/node/24.1.0/bin/node", "/Applications/Example.app/Contents/MacOS/Example"] {
             #expect(Self.redactor.redact(t) == t)
         }
         #expect(Self.redactor.redact("/Users/kim.sample/.claude/settings.json") == "~/.claude/settings.json")
+    }
+
+    @Test func aKeyByWhateverNameAndForm() {
+        for name in ["oauth_token", "anthropic_api_key", "client_secret", "ANTHROPIC_API_KEY", "x-db-password", "clientSecret", "token", "api key", "_key", "кtoken"] {
+            for (open, close) in [("=", ""), (": ", ""), (" = ", "."), ("\": \"", "\""), ("=\"", "\",")] {
+                let r = Self.redactor.redact("see \(name)\(open)hunter2\(close) then")
+                #expect(!r.contains("hunter2") && r.contains(name) && r.hasSuffix(" then"), "\(r)")
+            }
+        }
+        // base64, its slashes wherever they are
+        for s in ["q7Rt/Zk2Lm9/Xw4Pb8Nd1/Vf6Hs3Jc5Ty", "/q7RtZk2Lm9Xw4Pb8Nd1Vf6Hs3Jc5T+/", "Ab/Cd/Ef/Gh/Ij/Kl/Mn/Op/Q7r/St=="] {
+            let r = Self.redactor.redact("read \(s) there")
+            #expect(r.contains("<id>") && !r.contains(s.dropFirst().prefix(8)) && !r.contains(s.suffix(8)), "\(r)")
+        }
+    }
+
+    /// The home folder in each way it may be written, the longer first: none leaves a part of another behind.
+    @Test func theHomeFolderHoweverItIsWritten() throws {
+        for home in ["/tmp/u", "/private/tmp/u", "/tmp/u/"] {
+            let r = Redactor(home: home, user: "", names: [])
+            #expect(r.redact("/private/tmp/u/x and /tmp/u/y, /private/tmp/u") == "~/x and ~/y, ~", "\(home): \(r.redact("/private/tmp/u/x and /tmp/u/y"))")
+        }
+        #expect(Redactor(home: "/", user: "").redact("/usr/bin") == "/usr/bin")
+    }
+
+    /// Whatever stands around it, however it is made: nothing of a secret is left, the words around it are, and a second pass
+    /// changes nothing.
+    @Test func leavesNothingOfASecretWhateverIsAroundIt() {
+        let letters = Array("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"), digits = Array("0123456789")
+        func some(_ from: [Character], _ n: ClosedRange<Int>) -> String { String((0..<Int.random(in: n)).map { _ in from.randomElement()! }) }
+        func shuffledCase(_ s: String) -> String { String(s.map { Bool.random() ? Character($0.uppercased()) : $0 }) }
+        /// (what is put in the text, what may not be left of it)
+        let kinds: [(String, () -> (String, [String]))] = [
+            ("a named key", {
+                let value = some(letters + digits, 8...40)
+                let name = ["", "oauth_", "anthropic_api_", "client_", "x-", some(letters, 1...9) + "_"].randomElement()! + ["token", "key", "secret", "password"].randomElement()!
+                return (shuffledCase(name) + ["=", ": ", " = ", "\": \"", "=\""].randomElement()! + value, [value])
+            }),
+            ("base64", {
+                while true {
+                    let s = Data((0..<Int.random(in: 24...64)).map { _ in UInt8.random(in: 0...255) }).base64EncodedString()
+                    // (what makes it one: a small and a capital letter, and a digit beside a letter)
+                    guard s.contains("/"), s.contains(where: \.isLowercase), s.contains(where: \.isUppercase),
+                          s.range(of: "[A-Za-z][0-9]|[0-9][A-Za-z]", options: .regularExpression) != nil else { continue }
+                    return (s, [String(s.prefix(10)), String(s.suffix(10))])
+                }
+            }),
+            ("a long id", { let s = some(letters + digits, 24...60) + "1a"; return (s, [String(s.prefix(10)), String(s.suffix(10))]) }),
+            ("an address", { let a = some(letters, 3...9), b = some(letters, 3...9); return ("\(a).\(b)@example.com", ["\(a).\(b)", "example.com"]) }),
+            ("an account id", { let s = UUID().uuidString; return (s, [s, String(s.suffix(12))]) }),
+            ("a home folder", { let n = some(letters, 5...12) + "." + some(letters, 5...12); return ("/Users/\(n)", [n]) }),
+            ("the user", { ("/Users/kim.sample", ["kim", "sample"]) }),
+            ("a name", { (shuffledCase("Acme Payroll"), ["Acme", "acme", "Payroll", "payroll"]) }),
+        ]
+        for (kind, make) in kinds {
+            for _ in 0..<400 {
+                let (secret, parts) = make()
+                let text = "before" + [" ", "\n", " (", " \"", " <", ": ", " path="].randomElement()! + secret + [" ", "\n", ") ", "\" ", "> ", ", ", "; "].randomElement()! + "after"
+                let r = Self.redactor.redact(text)
+                #expect(!parts.contains { r.contains($0) }, "\(kind) in \(text): \(r)")
+                #expect(r.hasPrefix("before") && r.hasSuffix("after") && Self.redactor.redact(r) == r, "\(kind) in \(text): \(r)")
+            }
+        }
+    }
+
+    /// What was found goes to JSON or text only through the redactor: an encoder can't be given a report, or a part of one.
+    @Test func aReportCannotBeEncodedAsItIs() throws {
+        let r = Doctor.Report(app: "App", version: "1", system: "macOS", madeAt: Date(timeIntervalSince1970: 0),
+                              sections: [.init("S", [.init("n", .failed, "client_secret=hunter2")])])
+        let parts: [Any] = [r, r.sections, r.sections[0], r.sections[0].findings, r.sections[0].findings[0]]
+        for p in parts { #expect(!(p is any Encodable), "\(type(of: p))") }
+        let json = try #require(try JSONSerialization.jsonObject(with: r.exportJSON(Self.redactor)) as? NSDictionary)
+        #expect(json == ["app": "App", "version": "1", "system": "macOS", "madeAt": "1970-01-01T00:00:00Z",
+                         "sections": [["title": "S", "findings": [["name": "n", "status": "failed", "detail": "client_secret=<key>"]]]]] as NSDictionary)
     }
 
     @Test func isRedactedOnlyOnItsWayOut() async throws {

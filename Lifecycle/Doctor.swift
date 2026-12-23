@@ -1,15 +1,16 @@
 // AppLifecycle · the doctor: what an app found out about itself, as one value to show, and a text of it that can be sent to
 // someone else. It only reads: the checks are the app's own closures, each a look that changes nothing.
 //
-// Two forms, never mixed up: a `Report` holds what was found, for the app's own screen; `export()` is the only way to text or
-// JSON, and it is always redacted (Redactor): no address, account id, key, home folder or user name leaves with it.
+// Two forms, never mixed up: a `Report` holds what was found, for the app's own screen; `export()` and `exportJSON()` are the only
+// way to text or JSON, and they always redact (Redactor): no address, account id, key, home folder or user name leaves with them.
+// A report and its parts are not `Encodable` on purpose: an encoder given one directly would write what was found as it is.
 
 import Foundation
 
 public enum Doctor {
     public enum Status: String, Codable, Sendable, CaseIterable { case ok, note, warning, failed }
 
-    public struct Finding: Codable, Equatable, Sendable {
+    public struct Finding: Equatable, Sendable {
         /// What was looked at ("Hooks", "Sign-in folder").
         public var name: String
         public var status: Status
@@ -17,7 +18,7 @@ public enum Doctor {
         public init(_ name: String, _ status: Status, _ detail: String = "") { self.name = name; self.status = status; self.detail = detail }
     }
 
-    public struct Section: Codable, Equatable, Sendable {
+    public struct Section: Equatable, Sendable {
         public var title: String
         public var findings: [Finding]
         public init(_ title: String, _ findings: [Finding]) { self.title = title; self.findings = findings }
@@ -33,7 +34,7 @@ public enum Doctor {
         }
     }
 
-    public struct Report: Codable, Equatable, Sendable {
+    public struct Report: Equatable, Sendable {
         public var app: String
         public var version: String
         public var system: String
@@ -76,7 +77,20 @@ public enum Doctor {
         public func exportJSON(_ redactor: Redactor = Redactor()) throws -> Data {
             let e = JSONEncoder()
             e.outputFormatting = [.prettyPrinted, .sortedKeys]; e.dateEncodingStrategy = .iso8601
-            return try e.encode(redacted(redactor))
+            return try e.encode(Redacted(self, redactor))
+        }
+    }
+
+    /// The JSON's form: only ever made from a report by redacting it.
+    private struct Redacted: Encodable {
+        struct Finding: Encodable { var name: String, status: Status, detail: String }
+        struct Section: Encodable { var title: String, findings: [Finding] }
+        var app: String, version: String, system: String, madeAt: Date, sections: [Section]
+
+        init(_ report: Report, _ redactor: Redactor) {
+            let r = report.redacted(redactor)
+            app = r.app; version = r.version; system = r.system; madeAt = r.madeAt
+            sections = r.sections.map { s in Section(title: s.title, findings: s.findings.map { Finding(name: $0.name, status: $0.status, detail: $0.detail) }) }
         }
     }
 
@@ -109,23 +123,40 @@ public struct Redactor: Sendable {
         // a key by its start, or named as one ("token: …", "Bearer …")
         (#"\b(?:sk|pk|rk|ghp|gho|ghs|ghu|github_pat|xox[a-z])[-_][A-Za-z0-9_\-]{6,}"#, "<key>"),
         (#"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=\-]{6,}"#, "$1 <key>"),
-        (#"(?i)\b((?:access|refresh|id|api|auth|secret|session)?[_\- ]?(?:token|key|secret|password))("?\s*[:=]\s*"?)[^\s",;}]+"#, "$1$2<key>"),
+        // (whatever the name begins with: oauth_token, anthropic_api_key, client_secret)
+        (#"(?i)(?<![A-Za-z0-9_\-])([A-Za-z0-9_\-]*(?:token|key|secret|password))("?\s*[:=]\s*"?)[^\s",;}]+"#, "$1$2<key>"),
         (#"\beyJ[A-Za-z0-9_\-]+(?:\.[A-Za-z0-9_\-]+)*"#, "<key>"),
         // an address, whatever script it is written in
         (#"[^\s<>"'(),;:\[\]{}]+@[^\s<>"'(),;:\[\]{}]+"#, "<address>"),
         (#"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"#, "<id>"),
-        // a long run of letters and digits together: a key or an id of a form not known here
-        (#"\b(?=[A-Za-z0-9_\-+/=]*[0-9])(?=[A-Za-z0-9_\-+/=]*[A-Za-z])[A-Za-z0-9_\-+=]{24,}"#, "<id>"),
-        // anyone's home folder
+        // anyone's home folder (before the long runs: one of them could take a part of a name and leave the rest)
         (#"/(?:Users|home)/[^/\s"':,;)]+"#, "~"),
+        // a long run of letters and digits together: a key or an id of a form not known here. First base64 with its slashes: small
+        // and capital letters, and a digit right beside a letter, which a plain path (node/24, word/1) doesn't have
+        (#"\b(?=[A-Za-z0-9_\-+/=]*[a-z])(?=[A-Za-z0-9_\-+/=]*[A-Z])(?=[A-Za-z0-9_\-+/=]*(?:[A-Za-z+][0-9]|[0-9][A-Za-z+]))[A-Za-z0-9_\-+/=]{24,}"#, "<id>"),
+        (#"\b(?=[A-Za-z0-9_\-+=]*[0-9])(?=[A-Za-z0-9_\-+=]*[A-Za-z])[A-Za-z0-9_\-+=]{24,}"#, "<id>"),
     ]
+
+    /// This user's home folder as a text may have it: as given, its links resolved, and with and without the /private that the
+    /// system's /tmp, /var and /etc lead to. The longest first, as one may be a part of another.
+    private var homes: [String] {
+        var all = Set<String>()
+        for var h in [home, URL(fileURLWithPath: home).resolvingSymlinksInPath().path] {
+            while h.count > 1, h.hasSuffix("/") { h.removeLast() }
+            guard h.count > 1 else { continue }
+            all.insert(h)
+            for top in ["/tmp/", "/var/", "/etc/"] {
+                if h.hasPrefix(top) { all.insert("/private" + h) }
+                if h.hasPrefix("/private" + top) { all.insert(String(h.dropFirst("/private".count))) }
+            }
+        }
+        return all.sorted { $0.count > $1.count }
+    }
 
     public func redact(_ text: String) -> String {
         var t = text
         // this user's home first, by its exact path (it may hold spaces)
-        for h in Set([home, URL(fileURLWithPath: home).resolvingSymlinksInPath().path]) where h.count > 1 {
-            t = t.replacingOccurrences(of: h, with: "~", options: .caseInsensitive)
-        }
+        for h in homes { t = t.replacingOccurrences(of: h, with: "~", options: .caseInsensitive) }
         for (pattern, with) in Self.patterns { t = t.replacingOccurrences(of: pattern, with: with, options: .regularExpression) }
         // names, whole words only, the longest first (a name inside another)
         for name in (names + [user]).filter({ $0.count > 1 }).sorted(by: { $0.count > $1.count }) {

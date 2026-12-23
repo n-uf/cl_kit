@@ -10,7 +10,7 @@ SafeFS only, no app's paths, names or words: everything of the app is a paramete
 | `LifecycleGate.swift` | `LifecycleGate`: every background write goes through `write { … }`; `drain()` lets no more begin, cancels the ones under way and returns when the last has ended |
 | `DataRemoval.swift` | `DataRemoval([steps]).run(gate:)`: drains the gate, then runs the app's steps in order, and says what was done, failed or was skipped after a required one failed |
 | `UpdateChecker.swift` | `UpdateChecker(repository: .init("owner/name")!, …)`: once a day, whether GitHub has a newer release. Anonymous, nothing kept by the session, nothing downloaded, opened or installed; off, it asks nothing |
-| `Doctor.swift` | `Doctor.examine` runs the app's read-only looks into a `Report`; `Report.export()` is the only way to text, and is always redacted (`Redactor`: addresses, ids, keys, home folders, the user's name, names the app adds) |
+| `Doctor.swift` | `Doctor.examine` runs the app's read-only looks into a `Report`; `Report.export()` and `exportJSON()` are the only way to text or JSON (a report isn't `Encodable`), and always redact (`Redactor`: addresses, ids, keys, home folders, the user's name, names the app adds) |
 
 ## Stopping before removing
 
