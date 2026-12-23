@@ -1,7 +1,8 @@
 name: Checks
 
-# Builds cl_kit's modules and runs every suite, on each push to main and each pull request. No secrets are used; the
-# suites read no Keychain and no real Claude Code folder.
+# Reads cl_kit's source (the static gates), builds its modules both ways (the package, swiftc), and runs its tests and every
+# suite, on each push to main and each pull request. No secrets are used; the suites read no Keychain and no real Claude Code
+# folder.
 on:
   push:
     branches: [main]
@@ -20,8 +21,36 @@ defaults:
     shell: bash
 
 jobs:
-  checks:
+  # The package: tests in parallel, and the modules an app extension may link proved with the flag its manifest can't hold.
+  package:
     # Apple silicon (the modules target arm64-apple-macos13.0), the same image cl_quick's CI uses; its default Xcode as it comes.
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          swiftc --version
+
+      # no Keychain read, no carrier of a raw token (Login.token), no app named, no nonisolated(unsafe); first that each gate can fail
+      - name: Static gates
+        run: |
+          python3 -I -B tools/static-gates.py --self-test
+          python3 -I -B tools/static-gates.py
+
+      - name: swift build
+        run: swift build
+
+      - name: swift test --parallel
+        run: swift test --parallel
+
+      - name: App extensions (ProfileCore, SafeFS, AddressPrivacy)
+        run: tools/package-mac.sh extensions
+
+  checks:
     runs-on: macos-26
     timeout-minutes: 20
     steps:

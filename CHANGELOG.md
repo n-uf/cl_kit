@@ -3,6 +3,58 @@
 All notable changes to cl_kit are listed here, newest first. Calendar versions, `YY.M.R`, tagged `vYY.M.R` (see README ▸
 Versions and release).
 
+## Unreleased: cl_kit 2.0
+
+**A SwiftPM package in the Swift 6 language mode, three new modules, and no way left to carry a token.** The swiftc build
+(`scripts/modules.sh`) and every suite stay while the apps move over.
+
+**What an app changes when it takes it:**
+
+- **`Login.token(String, expiresAt:, plan:)` is gone.** `Login` is `.signedIn(SignInMetadata)`, `.notFound`, `.denied` or
+  `.unreadable`. `SignInMetadata(keyHash8:expiresAt:plan:)` takes the first 8 hex characters of the key's SHA-256
+  (`AuthFolder.sha8(key)`) and is nil for anything else. A reader (cl_audit's) computes it where it has the key; the code that asks
+  Anthropic with the key gets it from that module, not through `Authenticator.readSignIn()`. `StoredSignInReader` is `Sendable`.
+- **`import ClaudeHooks`** in each file that uses `ClaudeSettings`, `Waiting`, `Waiting.Hook`, `Waiting.Ask` or its `Listener`. The
+  names and what they do are the same; they moved out of ClaudeAuth, which can't hand them on (it is below ClaudeHooks).
+- **More libraries.** `kit_build` also builds SafeFS, ClaudeHooks and AppLifecycle, and `kit_link` links them. A build that stamps
+  its outputs or links the kit by name adds the three.
+- **ProfileCore has a `Feed`.** An app module with one of its own (cl_audit's `audit_ui`) drops it, or names it in full where both
+  are imported. The kit's is on the main actor.
+- **`AddressPrivacy`, `AddressBlurStore`** are on the main actor (`@preconcurrency`: an app in the Swift 5 mode compiles as
+  before). `AddressText` stays callable from anywhere. `AddressRevealGate(seen:)` and `click(counter:)` lost their default
+  arguments to `AddressRevealGate()` and `click()`, which are on the main actor.
+- **`Waiting.Ask.denyMessage`** is "Denied by the person" (it named an app). A helper already written says the old words until
+  it is written again.
+- **`Waiting.Ask.Listener.start(every:)`** is how often it looks whatever happened, 30 s by default (it was its timer, 1 s): it
+  hears of requests and ends from the kernel. Drop an `every: 1`.
+- `RunningProgram.write` hands the data over and returns at once: true no longer means the program has read it. `start` throws
+  a `StartError`, and also when the same one is started again.
+
+**Deprecated, to go in the next release:** `Freshness`, `AtLimit`, `Pace`, `Credits.parse` (agent-usage-model gives these worked
+out) and `ClaudeAsk` (agent-usage owns it). They answer as before.
+
+New:
+
+- **Package.swift**: one library per module, by path, no dependency, no `unsafeFlags`. `swift test --parallel` runs `Tests/`.
+- **SafeFS**: `Folder` (files by descriptor, whole writes, never through a link, clones), `TempFolder` (the one temporary folder
+  agent-usage uses too), `DiskSize` (what deleting would give back), `FileWatch` (kqueue).
+- **AppLifecycle**: `TrashWatch` and `TrashWatcher`, `LifecycleGate`, `DataRemoval`, `UpdateChecker`, `Doctor` and `Redactor`.
+- **ProfileCore**: `ExactDecimal`, `SurfaceSnapshot.degraded(at:)`, `Feed`; every value is `Sendable`, `Level` is `Codable`.
+- **Runs**: `RunningProgram.events()`, one `AsyncThrowingStream<ProcessEvent, Error>` for a whole run; no thread waits for it
+  (DispatchIO, `NOTE_EXIT`), and no signal can reach a pid that was given to someone else. `ExitWatch`.
+- **ClaudeAuth**: `AccountSwitcher`, where a switch of account stands; a word from an earlier switch changes nothing.
+- **ClaudeHooks**: `Waiting.BoardWatch`, a board looked at as it changes.
+- **AddressPrivacy, MenuRows**: `revealTrigger: .hover` or `.click` on every view (each keeps its default), and `privacy:` for a
+  setting of the app's own. A menu row with `.click` needs no wrapper view.
+- **tools/**: `package-mac.sh`, `ui-guard.sh`, `secret-scan.py` (its list is still empty) and `static-gates.py`, listed in
+  `SHA256SUMS`. `nuf.yaml` runs the gates on a free Linux runner.
+
+Under it: `NSLock` is `OSAllocatedUnfairLock` everywhere; no `nonisolated(unsafe)`.
+
+Checks:
+
+- `nokeychain`: all six layers, `Login`'s symbols, and the source of every module read for a Keychain call or a token's carrier.
+
 ## 26.12.5
 
 **ClaudeAuth: a stopped sign-in's slow window no longer stays open or gets in the next sign-in's way.** No public name
