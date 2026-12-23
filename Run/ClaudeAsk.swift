@@ -7,7 +7,9 @@
 // `claude` (a stream engine that sends messages) stays in the app.
 
 import Foundation
+import os
 
+@available(*, deprecated, message: "Owned by agent-usage vNext")
 public enum ClaudeAsk {
     /// `claude`'s arguments for the ask: stream-json in and out, nothing kept, nothing loaded, no tools.
     public static let arguments = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
@@ -28,7 +30,7 @@ public enum ClaudeAsk {
     public static let replyMax = 256 << 10
 
     /// The answer to one of the requests in `also`.
-    public enum Reply: Equatable {
+    public enum Reply: Equatable, Sendable {
         /// Its `response` object, as JSON with sorted keys (`{}` when it gave none, at most `replyMax`): the app reads it.
         case response(Data)
         /// An error answer, its text ("too large" for a reply over `replyMax`).
@@ -36,7 +38,7 @@ public enum ClaudeAsk {
     }
 
     /// How the ask ended.
-    public enum End: Equatable {
+    public enum End: Equatable, Sendable {
         /// Every answer asked for came (an error answer to a request in `also` counts: it said no).
         case answered
         /// The time ran out with an answer still missing (a complete answer read as it ended, after the stop, is
@@ -49,7 +51,7 @@ public enum ClaudeAsk {
     }
 
     /// How `claude` came to an end after the ask: by itself, once its input was closed, by SIGTERM, or by SIGKILL.
-    public enum Stop: Equatable {
+    public enum Stop: Equatable, Sendable {
         /// It ended before the ask stopped it (it had ended, or its output had and it ended within `grace`).
         case byItself
         /// It ended once its input was closed (the usual end: a stream-json `claude` ends at the end of its input).
@@ -61,7 +63,7 @@ public enum ClaudeAsk {
     }
 
     /// `initialize`'s answer, its named fields only: whether it named an account and a model list, as `claude` said them.
-    public struct Initialize: Equatable {
+    public struct Initialize: Equatable, Sendable {
         /// The `account` object's `email` and `organization` (non-empty strings only); nil: no `account` object at all.
         public var account: [String: String]?
         /// The models' `value`s, in order; nil: no `models` list at all (an empty list is []).
@@ -69,7 +71,7 @@ public enum ClaudeAsk {
         public init(account: [String: String]?, models: [String]?) { self.account = account; self.models = models }
     }
 
-    public struct Answer: Equatable {
+    public struct Answer: Equatable, Sendable {
         /// `initialize`'s `account`: `email` and `organization` (its name), each only when given and not empty; nil when
         /// no answer came. Empty when it names nobody (a key, a token). As a running claude's own word, for ClaudeAuth's
         /// `SignedInAccount.process`.
@@ -161,7 +163,7 @@ public enum ClaudeAsk {
     }
 
     /// One line of `claude`'s output, as the ask reads it.
-    public enum Event: Equatable {
+    public enum Event: Equatable, Sendable {
         /// `initialize` answered: its account (see `Answer.account`).
         case account([String: String])
         /// Another request answered (its id), with its `response` object as JSON (sorted keys).
@@ -195,8 +197,8 @@ public enum ClaudeAsk {
     }
 
     /// What has come so far, from the output queue.
-    final class Collected {
-        private let lock = NSLock()
+    final class Collected: @unchecked Sendable {
+        private let lock = OSAllocatedUnfairLock()
         private var buffer = Data()
         /// The line under way grew past `lineMax`: what is left of it, up to its newline, is dropped.
         private var overlong = false

@@ -14,32 +14,49 @@
 // nothing is sent to its group.
 
 import Foundation
+import os
 
-extension Runner {
-    static func runGroup(_ p: Program, poll: () -> Bool, pollEvery: TimeInterval, started: (pid_t) -> Void) -> Ran? {
+/// A program just started with posix_spawn: its pid and our ends of its pipes (-1: that one is /dev/null).
+struct Spawned: Sendable {
+    var pid: pid_t
+    var input: Int32, output: Int32, errors: Int32
+
+    /// Starts `p` as the leader of a process group of its own, with a pipe for each of the three that is asked for. Throws
+    /// `StartError.couldNotStart`.
+    static func start(_ p: Program, input: Bool, output: Bool, errors: Bool) throws -> Spawned {
         var actions: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&actions)
         defer { posix_spawn_file_actions_destroy(&actions) }
         var childSides: [Int32] = [], ourSides: [Int32] = []
-        func closeAll() { (childSides + ourSides).forEach { close($0) } }
+        func failed(_ code: Int32) -> StartError {
+            (childSides + ourSides).forEach { close($0) }
+            return .couldNotStart(code: code)
+        }
         /// One of the program's standard descriptors: a pipe (our end returned) or /dev/null.
-        func wire(_ fd: Int32, pipe wanted: Bool, reading: Bool) -> Int32? {
+        func wire(_ fd: Int32, pipe wanted: Bool, reading: Bool) throws -> Int32 {
             guard wanted else {
-                return posix_spawn_file_actions_addopen(&actions, fd, "/dev/null", reading ? O_RDONLY : O_WRONLY, 0) == 0 ? -1 : nil
+                let code = posix_spawn_file_actions_addopen(&actions, fd, "/dev/null", reading ? O_RDONLY : O_WRONLY, 0)
+                if code != 0 { throw failed(code) }
+                return -1
             }
             var f: [Int32] = [0, 0]
-            guard pipe(&f) == 0 else { return nil }
+            guard pipe(&f) == 0 else { throw failed(errno) }
             // close-on-exec in the caller: a program another thread starts meanwhile never gets an end of them (dup2 clears it
             // on the program's own 0, 1, 2)
             f.forEach { _ = fcntl($0, F_SETFD, FD_CLOEXEC) }
             let (theirs, ours) = reading ? (f[0], f[1]) : (f[1], f[0])
             childSides.append(theirs); ourSides.append(ours)
-            return posix_spawn_file_actions_adddup2(&actions, theirs, fd) == 0 ? ours : nil
+            let code = posix_spawn_file_actions_adddup2(&actions, theirs, fd)
+            if code != 0 { throw failed(code) }
+            return ours
         }
-        guard let inW = wire(0, pipe: p.input != nil, reading: true),
-              let outR = wire(1, pipe: p.keepOutput, reading: false),
-              let errR = wire(2, pipe: p.keepErrors, reading: false) else { closeAll(); return nil }
-        if let dir = p.folderURL?.path, posix_spawn_file_actions_addchdir_np(&actions, dir) != 0 { closeAll(); return nil }
+        let inW = try wire(0, pipe: input, reading: true)
+        let outR = try wire(1, pipe: output, reading: false)
+        let errR = try wire(2, pipe: errors, reading: false)
+        if let dir = p.folderURL?.path {
+            let code = posix_spawn_file_actions_addchdir_np(&actions, dir)
+            if code != 0 { throw failed(code) }
+        }
         var attr: posix_spawnattr_t?
         posix_spawnattr_init(&attr)
         defer { posix_spawnattr_destroy(&attr) }
@@ -55,12 +72,20 @@ extension Runner {
         let argv: [UnsafeMutablePointer<CChar>?] = ([p.executable] + p.arguments).map { strdup($0) } + [nil]
         let envp: [UnsafeMutablePointer<CChar>?] = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
         defer { argv.forEach { free($0) }; envp.forEach { free($0) } }
+        var pid: pid_t = 0
+        let code = posix_spawn(&pid, p.executable, &actions, &attr, argv, envp)
+        if code != 0 { throw failed(code) }
+        childSides.forEach { close($0) }
+        return Spawned(pid: pid, input: inW, output: outR, errors: errR)
+    }
+}
+
+extension Runner {
+    static func runGroup(_ p: Program, poll: () -> Bool, pollEvery: TimeInterval, started: (pid_t) -> Void) -> Ran? {
         // a program that ends before reading its input must not take the caller with it
         if p.input != nil { signal(SIGPIPE, SIG_IGN) }
-        var pid: pid_t = 0
-        let rc = posix_spawn(&pid, p.executable, &actions, &attr, argv, envp)
-        childSides.forEach { close($0) }; childSides = []
-        guard rc == 0 else { closeAll(); return nil }
+        guard let child = try? Spawned.start(p, input: p.input != nil, output: p.keepOutput, errors: p.keepErrors) else { return nil }
+        let pid = child.pid, outR = child.output, errR = child.errors
         started(pid)
 
         let out = Capture(cap: p.outputCap), err = Capture(cap: p.outputCap), read = DispatchGroup()
@@ -69,8 +94,8 @@ extension Runner {
             let h = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             DispatchQueue.global(qos: .utility).async { box.drain(h); read.leave() }
         }
-        if inW >= 0, let data = p.input {
-            let h = FileHandle(fileDescriptor: inW, closeOnDealloc: true)
+        if child.input >= 0, let data = p.input {
+            let h = FileHandle(fileDescriptor: child.input, closeOnDealloc: true)
             DispatchQueue.global(qos: .utility).async { try? h.write(contentsOf: data); try? h.close() }
         }
 
@@ -98,9 +123,15 @@ extension Runner {
         let o = out.snapshot(), e = err.snapshot()
         // a leader someone else reaped: gone, how it ended unknown (never read as a clean exit)
         guard let s = status ?? nil else { return Ran(status: -1, output: o.data, errors: e.data, complete: false, stopped: stoppedByPoll) }
-        let sig = s & 0x7f
-        return Ran(status: sig == 0 ? (s >> 8) & 0xff : sig, signaled: sig != 0 && !stoppedByPoll,
+        let end = decoded(s)
+        return Ran(status: end.status, signaled: end.signaled && !stoppedByPoll,
                    output: o.data, errors: e.data, complete: outR < 0 || o.whole, stopped: stoppedByPoll)
+    }
+
+    /// A raw wait status: the exit status, or the signal that ended it.
+    static func decoded(_ raw: Int32) -> (status: Int32, signaled: Bool) {
+        let sig = raw & 0x7f
+        return sig == 0 ? ((raw >> 8) & 0xff, false) : (sig, true)
     }
 
     /// The group's leader: still running, ended and not yet reaped (its pid still the group's), or gone (someone else reaped it).
@@ -120,12 +151,20 @@ extension Runner {
     static func finish(_ pid: pid_t, killGroup: Bool = true) -> Int32? {
         guard leader(pid) == .ended else { return nil }
         if killGroup { kill(-pid, SIGKILL) }
+        return reap(pid)
+    }
+
+    /// Waits for a child that has ended or is ending: its raw wait status, nil when someone else reaped it.
+    private static func reap(_ pid: pid_t) -> Int32? {
         var status: Int32 = 0
         while waitpid(pid, &status, 0) < 0 {
             if errno != EINTR { return nil }
         }
         return status
     }
+
+    /// The same, decoded; -1 when someone else reaped it (how it ended unknown, never read as a clean exit).
+    static func reaped(_ pid: pid_t) -> (status: Int32, signaled: Bool) { reap(pid).map(decoded) ?? (-1, false) }
 
     /// Stops the group: SIGTERM to all of it; after `grace`, SIGKILL to all of it (unless `kill` is false); the leader is waited
     /// for a second more. `.some(status)` when it ended (its raw wait status, nil if someone else reaped it); nil when it is
@@ -150,7 +189,7 @@ extension Runner {
     static func reapLater(_ pid: pid_t) {
         let once = Once()
         let src = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .global(qos: .utility))
-        func done() {
+        @Sendable func done() {
             guard once.first() else { return }
             _ = finish(pid)
             src.setEventHandler(handler: nil)
@@ -163,8 +202,7 @@ extension Runner {
 }
 
 /// True the first time only, from any thread.
-final class Once: @unchecked Sendable {
-    private let lock = NSLock()
-    private var used = false
-    func first() -> Bool { lock.lock(); defer { lock.unlock() }; if used { return false }; used = true; return true }
+final class Once: Sendable {
+    private let used = OSAllocatedUnfairLock(initialState: false)
+    func first() -> Bool { used.withLock { u in defer { u = true }; return !u } }
 }

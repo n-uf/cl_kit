@@ -12,11 +12,12 @@
 // reading never takes the caller with it.
 
 import Foundation
+import os
 
 /// A program to run.
-public struct Program: Equatable {
+public struct Program: Equatable, Sendable {
     /// Where it runs.
-    public enum Folder: Equatable {
+    public enum Folder: Equatable, Sendable {
         /// The temporary folder (nothing of the caller's folder for it to touch).
         case temporary
         /// The caller's own working folder.
@@ -75,7 +76,7 @@ public struct Program: Equatable {
 }
 
 /// How a program ended.
-public struct Ran: Equatable {
+public struct Ran: Equatable, Sendable {
     /// Its exit status, or the signal that ended it (`signaled`).
     public var status: Int32
     /// Ended by a signal it didn't get from the runner (it crashed, or something else stopped it).
@@ -179,9 +180,10 @@ public enum Runner {
 }
 
 /// What a program writes to one of its pipes, read while it runs, up to a cap.
-final class Capture: @unchecked Sendable {
-    private var data = Data(), eof = false, cut = false
-    private let lock = NSLock(), cap: Int
+final class Capture: Sendable {
+    private struct Read { var data = Data(), eof = false, cut = false }
+    private let read = OSAllocatedUnfairLock(initialState: Read())
+    private let cap: Int
 
     init(cap: Int) { self.cap = cap }
 
@@ -189,17 +191,16 @@ final class Capture: @unchecked Sendable {
     func drain(_ h: FileHandle) {
         while true {
             let d = h.availableData
-            lock.lock()
-            if d.isEmpty { eof = true; lock.unlock(); return }
-            if data.count + d.count > cap { cut = true }
-            if data.count < cap { data.append(d.prefix(cap - data.count)) }
-            lock.unlock()
+            let end = read.withLock { r in
+                if d.isEmpty { r.eof = true; return true }
+                if r.data.count + d.count > cap { r.cut = true }
+                if r.data.count < cap { r.data.append(d.prefix(cap - r.data.count)) }
+                return false
+            }
+            if end { return }
         }
     }
 
     /// What was read so far, and whether it is all of it (its end reached, nothing cut).
-    func snapshot() -> (data: Data, whole: Bool) {
-        lock.lock(); defer { lock.unlock() }
-        return (data, eof && !cut)
-    }
+    func snapshot() -> (data: Data, whole: Bool) { read.withLock { ($0.data, $0.eof && !$0.cut) } }
 }
