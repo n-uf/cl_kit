@@ -44,6 +44,72 @@ final class Bell: Sendable {
         #expect(await !bell.passes(n, within: 0.3), "stopped: nothing more is told")
     }
 
+    /// How many of this process's descriptors are open on the file or folder `st` is of.
+    private func held(_ st: stat) -> Int {
+        (0..<getdtablesize()).filter { fd in var s = stat(); return fstat(fd, &s) == 0 && s.st_dev == st.st_dev && s.st_ino == st.st_ino }.count
+    }
+    private func look(_ path: String) -> stat { var st = stat(); #expect(lstat(path, &st) == 0, "\(path)"); return st }
+    private func until(_ done: () -> Bool) async -> Bool {
+        let end = ContinuousClock.now + .seconds(5)
+        while !done(), ContinuousClock.now < end { try? await Task.sleep(for: .milliseconds(5)) }
+        return done()
+    }
+
+    /// A link with the path's own name is watched itself: another put in its place is told; what it points at is never opened.
+    @Test func watchesALinkAndNeverThroughIt() async throws {
+        let s = try Scratch(), bell = Bell(), link = s.path + "/link"
+        s.put("one", "1"); s.put("two", "2")
+        #expect(symlink("one", link) == 0 && symlink("two", s.path + "/next") == 0)
+        let w = FileWatch([link], queue: DispatchQueue(label: "watch"), sweep: 3600) { bell.ring() }
+        #expect(held(look(link)) == 1 && held(look(s.path + "/one")) == 0)
+        try Data("changed".utf8).write(to: URL(fileURLWithPath: s.path + "/one"))
+        #expect(await !bell.passes(0, within: 0.3), "what the link points at isn't the link")
+        let first = look(link)
+        #expect(rename(s.path + "/next", link) == 0)
+        #expect(await bell.passes(0), "another link in its place")
+        #expect(held(look(link)) == 1 && held(first) == 0 && held(look(s.path + "/two")) == 0)
+        try? await Task.sleep(for: .milliseconds(100))
+        let n = bell.count
+        #expect(unlink(link) == 0)
+        #expect(await bell.passes(n), "the link removed")
+        // a slash at the end changes nothing of this
+        #expect(symlink(".", link) == 0)
+        let slashed = FileWatch([link + "/"], queue: DispatchQueue(label: "watch"), sweep: 3600) {}
+        #expect(held(look(link)) >= 1)
+        slashed.stop(); w.stop()
+        let last = look(link)
+        #expect(await until { held(last) == 0 }, "stopped: nothing stays open")
+    }
+
+    /// A link to a folder on the way to a path that isn't there is looked through, as /tmp is.
+    @Test func looksThroughALinkOnTheWay() async throws {
+        let s = try Scratch(), bell = Bell()
+        try FileManager.default.createDirectory(atPath: s.path + "/real", withIntermediateDirectories: true)
+        #expect(symlink("real", s.path + "/alias") == 0)
+        let w = FileWatch([s.path + "/alias/late"], queue: DispatchQueue(label: "watch"), sweep: 3600) { bell.ring() }
+        #expect(held(look(s.path + "/real")) == 1)
+        s.put("real/late", "x")
+        #expect(await bell.passes(0))
+        w.stop()
+    }
+
+    /// A path that leaves nothing to watch (a file now stands where its folder was) lets go of what was watched for it; and it is
+    /// watched again once there is something.
+    @Test func nothingStaysOpenForAPathThatVanished() async throws {
+        let s = try Scratch(), bell = Bell(), folder = s.path + "/folder"
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        s.put("folder/log", "1"); s.put("other", "x")
+        let file = look(folder + "/log"), was = look(folder)
+        let w = FileWatch([folder + "/log", folder + "/late"], queue: DispatchQueue(label: "watch"), sweep: 0.2) { bell.ring() }
+        #expect(held(file) == 1 && held(was) == 1)
+        #expect(rename(folder, s.path + "/moved") == 0 && rename(s.path + "/other", folder) == 0)
+        #expect(await until { held(file) == 0 && held(was) == 0 }, "\(held(file)) and \(held(was)) still open")
+        #expect(unlink(folder) == 0 && rename(s.path + "/moved", folder) == 0)
+        #expect(await until { held(file) == 1 && held(was) == 1 }, "there again: watched again")
+        w.stop()
+        #expect(await until { held(file) == 0 && held(was) == 0 })
+    }
+
     @Test func sweepsWhateverTheKernelSays() async throws {
         let s = try Scratch(), bell = Bell()
         let w = FileWatch([s.path], queue: DispatchQueue(label: "watch"), sweep: 0.05) { bell.ring() }

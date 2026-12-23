@@ -55,7 +55,22 @@ public final class TrashWatcher: Sendable {
         case ask
     }
 
-    private struct State { var watch = TrashWatch(); var timer: (any DispatchSourceTimer)?; var told: (@Sendable (Answer) -> Void)? }
+    private struct State {
+        var watch = TrashWatch()
+        var timer: (any DispatchSourceTimer)?
+        var told: (@Sendable (Answer) -> Void)?
+        /// Which wait this is, counting up with each `begin`: a look that began in an earlier one changes nothing.
+        var generation: UInt64 = 0
+
+        /// The wait is over: what it held, nil when there was none.
+        mutating func finish(_ last: TrashWatch.Step = .idle) -> Ended? {
+            guard let t = timer else { return nil }
+            defer { watch = TrashWatch(); timer = nil; told = nil }
+            return Ended(timer: t, told: told, last: last)
+        }
+    }
+    /// A wait that is over, and what its last look said.
+    private struct Ended { var timer: any DispatchSourceTimer; var told: (@Sendable (Answer) -> Void)?; var last: TrashWatch.Step }
     private let state = OSAllocatedUnfairLock(uncheckedState: State())
     private let queue: DispatchQueue
     private let every: TimeInterval
@@ -77,34 +92,33 @@ public final class TrashWatcher: Sendable {
     public func begin(_ answer: @escaping @Sendable (Answer) -> Void) {
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now(), repeating: every)
-        timer.setEventHandler { [weak self] in self?.step() }
-        let mine = state.withLockUnchecked { s in
-            guard s.timer == nil else { return false }
+        let mine = state.withLockUnchecked { s -> UInt64? in
+            guard s.timer == nil else { return nil }
+            s.generation &+= 1
             s.timer = timer; s.told = answer; s.watch = TrashWatch()
-            return true
+            return s.generation
         }
+        if let mine { timer.setEventHandler { [weak self] in self?.step(mine) } }
         timer.resume()
-        if !mine { timer.cancel() }
+        if mine == nil { timer.cancel() }
     }
 
     /// Ends the wait without an answer.
-    public func cancel() { finish()?.timer.cancel() }
+    public func cancel() { state.withLockUnchecked { $0.finish() }?.timer.cancel() }
 
-    private func finish() -> (timer: any DispatchSourceTimer, told: (@Sendable (Answer) -> Void)?)? {
-        state.withLockUnchecked { s in
-            guard let t = s.timer else { return nil }
-            defer { s = State() }
-            return (t, s.told)
-        }
-    }
-
-    private func step() {
-        guard isActive else { return }                                           // cancelled while this look was on its way
+    /// One look of the wait `generation`. What it saw counts only while that wait is still on: cancelled meanwhile, and perhaps
+    /// begun again, it says nothing about the new one.
+    private func step(_ generation: UInt64) {
+        guard state.withLockUnchecked({ $0.timer != nil && $0.generation == generation }) else { return }
         let gone = self.gone(), now = uptime()
-        let next = state.withLockUnchecked { $0.watch.look(gone: gone, uptime: now) }
-        guard next != .waiting, let done = finish() else { return }
+        let done = state.withLockUnchecked { s -> Ended? in
+            guard s.timer != nil, s.generation == generation else { return nil }
+            let next = s.watch.look(gone: gone, uptime: now)
+            return next == .waiting ? nil : s.finish(next)
+        }
+        guard let done else { return }
         done.timer.cancel()
-        switch next {
+        switch done.last {
         case .back: done.told?(.back)
         case .ask: done.told?(.ask)
         case .idle, .waiting: break

@@ -105,6 +105,27 @@ func failure(_ f: () throws -> Void) -> FSError? { do { try f(); return nil } ca
         #expect(s.names == [".other.tmp", young].sorted())
     }
 
+    /// The folder it was opened as is swept, not whatever has its path now; and each sweep sees all of it.
+    @Test func sweepsTheOpenFolderWhereverItIs() throws {
+        let s = try Scratch(), f = try Folder(s.path), moved = s.path + "-moved"
+        func leave(_ folder: String) throws -> String {
+            let path = folder + "/" + Folder.temporaryName()
+            FileManager.default.createFile(atPath: path, contents: Data())
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-7200)], ofItemAtPath: path)
+            return path
+        }
+        #expect(rename(s.path, moved) == 0)
+        defer { try? FileManager.default.removeItem(atPath: moved) }
+        try FileManager.default.createDirectory(atPath: s.path, withIntermediateDirectories: true)
+        let strangers = try leave(s.path)
+        for i in 0..<3 {
+            let mine = try leave(moved)
+            f.sweepTemporaries()
+            #expect(!FileManager.default.fileExists(atPath: mine), "sweep \(i)")
+        }
+        #expect(FileManager.default.fileExists(atPath: strangers))
+    }
+
     #if canImport(Darwin)
     @Test func clonesShareTheirBlocks() throws {
         let s = try Scratch(), f = try Folder(s.path)
@@ -133,6 +154,20 @@ func failure(_ f: () throws -> Void) -> FSError? { do { try f(); return nil } ca
         // (the link counts as itself, a few bytes long; nothing of /usr)
         #expect(m.files == 3 && m.folders == 3 && m.repeated == 3 && m.unreadable == 0 && m.logical == 100_005 + 4, "\(m)")
         #expect(m.allocated >= 100_000 && m.exclusive <= m.allocated)
+    }
+
+    /// A folder swapped for a link, or for another folder, after it was looked at is not read.
+    @Test func neverReadsWhatTookAFoldersPlace() throws {
+        let s = try Scratch(), elsewhere = try Scratch(), path = s.path + "/folder"
+        elsewhere.put("secret", "x")
+        try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+        s.put("folder/a", "x")
+        var st = stat()
+        #expect(lstat(path, &st) == 0 && DiskSize.names(in: path, being: st) == ["a"])
+        #expect(rename(path, s.path + "/away") == 0 && symlink(elsewhere.path, path) == 0)
+        #expect(DiskSize.names(in: path, being: st) == nil)
+        #expect(unlink(path) == 0 && symlink("away", path) == 0 && DiskSize.names(in: path, being: st) == nil, "not even a link to the folder itself")
+        #expect(unlink(path) == 0 && mkdir(path, 0o700) == 0 && DiskSize.names(in: path, being: st) == nil)
     }
 
     @Test func saysWhatItCouldNotSee() throws {

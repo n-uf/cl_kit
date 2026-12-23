@@ -9,6 +9,7 @@
   tokens     no module can carry a raw token or key: no case, property or parameter of that kind
   apps       no module's code names an app (comments may say which one a part came from, but for AddressPrivacy)
   unsafe     no nonisolated(unsafe), no NSLock; RunningProgram waits on nothing (no semaphore, no sleep)
+  network    ClaudeAuth and ClaudeHooks ask nothing of the network: no URLSession, no request
   imports    each module imports only what its layer may
   package    Package.swift: no unsafeFlags, no package from elsewhere, Swift 6 everywhere
   tools      the shared tools are the ones SHA256SUMS lists
@@ -41,6 +42,8 @@ KEYCHAIN = re.compile(r"\bimport\s+(Security|LocalAuthentication)\b|\bSec(Item|K
 SECRET = r"(?:\w*[tT]oken|\w*[aA]piKey|\w*[aA]ccessKey|\w*[pP]assword|\w*[sS]ecret|\w*[cC]redential)"
 TOKENS = re.compile(rf"\bcase\s+{SECRET}\s*\(|\b(?:var|let)\s+{SECRET}\s*:\s*(?:String|Data|Substring)|[(,]\s*(?:\w+\s+)?{SECRET}\s*:\s*(?:String|Data|Substring)"
                     r"|\b(?:accessToken|refreshToken)\b")
+NETWORK = re.compile(r"\b(?:NS)?URL(?:Session|Connection|Request)\w*|\bNSMutableURLRequest\b")
+OFFLINE = ("Auth", "Hooks")
 APPS = re.compile(r"cl[_-]?audit|cl[_-]?quick|UsageDock|usage-n-uf", re.I)
 
 
@@ -92,6 +95,7 @@ def grep(files, pattern, what, comments=()):
 def keychain(files): return grep(files, KEYCHAIN, "reads the Keychain")
 def tokens(files): return grep(files, TOKENS, "can carry a token or a key")
 def apps(files): return grep(files, APPS, "names an app", comments=("Privacy",))
+def network(files): return grep([f for f in files if f[0] in OFFLINE], NETWORK, "asks the network")
 
 
 def unsafe(files):
@@ -148,7 +152,7 @@ def secrets():
     return bad
 
 
-SOURCE = {"keychain": keychain, "tokens": tokens, "apps": apps, "unsafe": unsafe, "imports": imports}
+SOURCE = {"keychain": keychain, "tokens": tokens, "apps": apps, "unsafe": unsafe, "network": network, "imports": imports}
 OTHER = {"package": package, "tools": tools, "secrets": secrets}
 
 
@@ -160,10 +164,13 @@ def self_test():
         "apps": [("Hooks", "Hooks/X.swift", 'let m = "Denied from cl_quick"'), ("Run", "Run/X.swift", "enum UsageDock {}"), ("Privacy", "Privacy/X.swift", "// cl_audit's")],
         "unsafe": [("Core", "Core/X.swift", "nonisolated(unsafe) var x = 1"), ("Run", "Run/X.swift", "let l = NSLock()"),
                    ("Run", "Run/Running.swift", "usleep(5)"), ("Run", "Run/Running.swift", "DispatchSemaphore(value: 0)")],
+        "network": [(d, f"{d}/X.swift", s) for d in ("Auth", "Hooks") for s in ("let s = URLSession.shared", "URLSession(configuration: c)", "let c = URLSessionConfiguration.ephemeral",
+                                                                                "var r = URLRequest(url: u)", "NSURLConnection()")],
         "imports": [("Core", "Core/X.swift", "import AppKit"), ("Run", "Run/X.swift", "import ProfileCore"), ("Privacy", "Privacy/X.swift", "@testable import Runs"),
                     ("Hooks", "Hooks/X.swift", "@_exported import ClaudeAuth"), ("SafeFS", "SafeFS/X.swift", "import struct AppKit.NSColor")],
     }
-    clean = [("Auth", "Auth/X.swift", '/* import Security */ // case token(String)\nlet s = "a // b" // cl_quick\nlet keyHash8: String\nimport Foundation')]
+    clean = [("Auth", "Auth/X.swift", '/* import Security */ // case token(String)\nlet s = "a // b" // cl_quick\n// no URLSession here\nlet keyHash8: String\nimport Foundation'),
+             ("Lifecycle", "Lifecycle/X.swift", "let s = URLSession(configuration: c)")]
     bad = []
     for gate, cases in plant.items():
         bad += [f"{gate} misses: {c[2]}" for c in cases if not SOURCE[gate]([c])]

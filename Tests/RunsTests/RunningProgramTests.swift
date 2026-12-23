@@ -132,6 +132,61 @@ private func hear(_ s: AsyncThrowingStream<ProcessEvent, Error>) async throws ->
         }
     }
 
+    /// Waits for `done`, 5 seconds at most.
+    private func until(_ done: () -> Bool) async throws -> Bool {
+        let end = ContinuousClock.now + .seconds(5)
+        while !done(), ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(2)) }
+        return done()
+    }
+
+    /// One that ends at once may be noticed before its process source tells: either way nothing keeps the object once it is over.
+    @Test func aFastEndLetsGoOfEverything() async throws {
+        func begun(_ p: Program) throws -> () -> Bool {
+            let r = RunningProgram(p)
+            try r.start()
+            return { [weak r] in r == nil }
+        }
+        for i in 0..<100 { #expect(try await until(try begun(Program("/usr/bin/true", timeout: .infinity))), "run \(i) is still held") }
+        for i in 0..<20 { #expect(try await until(try begun(sh("echo out; echo err >&2; exit 1"))), "run \(i) is still held") }
+    }
+
+    /// Its input closes with its own end, though nobody closed it and the object is kept: what it left behind reading that input
+    /// (a copy of it: a background job's own is /dev/null) comes to its end.
+    @Test func itsInputClosesWhenItEnds() async throws {
+        let mark = NSTemporaryDirectory() + "runs-" + UUID().uuidString
+        defer { try? FileManager.default.removeItem(atPath: mark) }
+        let r = RunningProgram(sh("exec 3<&0; (cat <&3; : > '\(mark)') >/dev/null 2>&1 & exit 0"))
+        try r.start()
+        #expect(try await until { FileManager.default.fileExists(atPath: mark) })
+        withExtendedLifetime(r) { #expect(!$0.isRunning && !$0.write(Data("x".utf8))) }
+    }
+
+    /// A second caller is refused and changes nothing for the first: its events all come, and the second one's end stops nothing.
+    @Test func aSecondStreamTakesNothingFromTheFirst() async throws {
+        let r = RunningProgram(Program("/bin/cat", timeout: .infinity)), first = r.events()
+        await #expect(throws: StartError.alreadyStarted) { _ = try await hear(r.events()) }
+        let left = Task { try await hear(r.events(grace: 0)) }
+        left.cancel()
+        _ = await left.result
+        #expect(throws: StartError.alreadyStarted) { try r.start() }
+        #expect(r.write(Data("still here".utf8)))
+        r.closeInput()
+        let h = try await hear(first)
+        #expect(h.events.first == .started(pid: r.pid) && text(h.output) == "still here" && h.events.last == .exited(status: 0, signaled: false))
+    }
+
+    /// Waiting for an end leaves the child unreaped, its pid its own; the reaping never waits.
+    @Test func theEndIsWaitedForBeforeItIsReaped() throws {
+        let slow = try Spawned.start(sh("exec sleep 60"), input: false, output: false, errors: false).pid
+        #expect(Runner.reapedNow(slow) == nil)
+        kill(slow, SIGKILL)
+        Runner.awaitEnd(slow)
+        #expect(Runner.leader(slow) == .ended && kill(slow, 0) == 0)
+        let end = try #require(Runner.reapedNow(slow))
+        #expect(end == (SIGKILL, true) && Runner.leader(slow) == .gone)
+        Runner.awaitEnd(slow)                                                         // (gone: at once)
+    }
+
     @Test func getsNothingOfTheCallersDescriptors() async throws {
         let fd = open("/dev/null", O_RDONLY)                                          // (not close-on-exec, as a careless caller leaves one)
         defer { close(fd) }

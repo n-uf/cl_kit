@@ -163,8 +163,24 @@ extension Runner {
         return status
     }
 
-    /// The same, decoded; -1 when someone else reaped it (how it ended unknown, never read as a clean exit).
-    static func reaped(_ pid: pid_t) -> (status: Int32, signaled: Bool) { reap(pid).map(decoded) ?? (-1, false) }
+    /// Waits until a child has ended and leaves it unreaped, its pid still its own (the kernel tells of an end a little before the
+    /// child can be reaped). At once when it has ended, or isn't ours to wait for any more.
+    static func awaitEnd(_ pid: pid_t) {
+        var info = siginfo_t()
+        while waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) != 0, errno == EINTR {}
+    }
+
+    /// Reaps a child without ever waiting: how it ended, decoded; -1 when someone else reaped it (how it ended unknown, never read
+    /// as a clean exit); nil when it hasn't ended.
+    static func reapedNow(_ pid: pid_t) -> (status: Int32, signaled: Bool)? {
+        var status: Int32 = 0
+        while true {
+            let got = waitpid(pid, &status, WNOHANG)
+            if got == pid { return decoded(status) }
+            if got == 0 { return nil }
+            if errno != EINTR { return (-1, false) }
+        }
+    }
 
     /// Stops the group: SIGTERM to all of it; after `grace`, SIGKILL to all of it (unless `kill` is false); the leader is waited
     /// for a second more. `.some(status)` when it ended (its raw wait status, nil if someone else reaped it); nil when it is

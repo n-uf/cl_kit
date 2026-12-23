@@ -15,6 +15,8 @@ public final class Feed<Value: Equatable> {
     private var stored: Value
     private var watchers: [Int: (Value) -> Void] = [:]
     private var nextID = 0
+    /// How often the value has changed.
+    private var changes = 0
 
     public init(_ value: Value) { stored = value }
 
@@ -26,12 +28,19 @@ public final class Feed<Value: Equatable> {
             objectWillChange.send()
             #endif
             stored = newValue
+            changes &+= 1
+            let round = changes
             // (as they stood when the value changed: one that stops itself, or adds another, changes the next round)
-            for id in watchers.keys.sorted() { watchers[id]?(newValue) }
+            for id in watchers.keys.sorted() {
+                watchers[id]?(newValue)
+                // one of them set another value: everyone has been told that one by now, and this one is old
+                guard changes == round else { return }
+            }
         }
     }
 
-    /// Asks to be told each new value, after it is set, until `stop` is given the number returned here.
+    /// Asks to be told each new value, after it is set, until `stop` is given the number returned here. A watcher may set another
+    /// value: those told after it hear only the newer one, never an older one last.
     public func onChange(_ tell: @escaping (Value) -> Void) -> Int {
         nextID += 1
         watchers[nextID] = tell
