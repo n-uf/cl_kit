@@ -260,8 +260,9 @@ import os
             ("base64", {
                 while true {
                     let s = Data((0..<Int.random(in: 24...64)).map { _ in UInt8.random(in: 0...255) }).base64EncodedString()
-                    // (what makes it one: a small and a capital letter, and a digit beside a letter)
-                    guard s.contains("/"), s.contains(where: \.isLowercase), s.contains(where: \.isUppercase),
+                    // (what makes it one: a small and a capital letter, and a digit beside a letter; one with "eyJ" at a start of its own,
+                    // after a slash or a plus, reads as a signed token, whose rule ends at the next slash: another kind than this)
+                    guard s.range(of: #"\beyJ"#, options: .regularExpression) == nil, s.contains("/"), s.contains(where: \.isLowercase), s.contains(where: \.isUppercase),
                           s.range(of: "[A-Za-z][0-9]|[0-9][A-Za-z]", options: .regularExpression) != nil else { continue }
                     return (s, [String(s.prefix(10)), String(s.suffix(10))])
                 }
