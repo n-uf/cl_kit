@@ -4,7 +4,7 @@
 import Foundation
 
 /// One of a profile's other accounts.
-public struct StandbyAccount: Codable, Equatable, Hashable, Identifiable {
+public struct StandbyAccount: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var id: String                 // short and fixed: an app may name what it keeps for the account by it
     public var email: String              // as found or typed; shown
     public var seat: Seat?                // the account and organisation, once a sign-in or the window's records said
@@ -62,7 +62,7 @@ public struct StandbyAccount: Codable, Equatable, Hashable, Identifiable {
 
     /// Known to be full: its week was full when it was last read, and that week hasn't started again yet.
     public func knownFull(now: Date = Date()) -> Bool {
-        guard let w = lastWeek, AtLimit.isFull(w) else { return false }
+        guard let w = lastWeek, LimitRules.isFull(w) else { return false }
         return (lastWeekResets ?? .distantFuture) > now
     }
 }

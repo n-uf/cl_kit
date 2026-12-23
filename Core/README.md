@@ -14,6 +14,27 @@ vendored copy of cl_kit. `Sources/…` paths below are cl_audit's.
 | `Display.swift` | `ProfileDisplay`: the one "what to show" value per profile, `ProfileDisplay.make(answer, read:, sign:, otherAccount:, inUse:, clash:, note:, splitTo:, ages:, now:)` from the headline's answer and what the caller read. It carries `usage` (each limit as the answer lets it show) or `none` (why: `notRead`, `expired`, `signedOut`, `otherReading`, `split`, `hidden`), `readAt`, `tier` (`fresh`, `lastKnown`, `stale`: grey past `Ages.greyAfter`, else, or when it is below `freshFor`, as soon as last known), `full` (only numbers that act; `full(now:)` drops it once its reset passes, for drawing), `lamp`, `key` (`logIn`, `logInCode(to:)`), `line` (`unconfirmed`, `split`, the caller's `given`), `clash` (the other profile's id and name), `split`, `sign`, `otherAccount`; `grey`, `level(_:)`, `needsLogin`. No words: each app says it |
 | `TimeWords.swift` | `TimeWords` (`when`, `back`, `countdown`, with a calendar parameter; always written in the Gregorian calendar, only the time zone is the caller's) and `Level`, the one colour level |
 | `Pace.swift` | `Pace`: how far through its window a limit is against how much of it is used (see Pace below) |
+| `Exact.swift` | `ExactDecimal`: a decimal number of any length kept as it was written, compared by value, saved as text (a JSON number is refused: it may have been rounded already). `approximate` is a Double for drawing only |
+| `Surface.swift` | `SurfaceSnapshot`: what a surface with no usage engine draws (a widget, an icon's badge), worked out by agent-usage-model; `degraded(at:)` ages it (see below) |
+| `Feed.swift` | `Feed`: one live value for a screen, on the main actor, telling its watchers only when it changed; an `ObservableObject` where there is Combine |
+| `Rules.swift` | the limit rules this module's own values use; not public |
+
+**The usage rules are agent-usage-model's from 2.0 on.** `Freshness` (its 60 s of clock skew too), `AtLimit`, `Pace` and
+`Credits.parse` are deprecated: they answer as before for one release, while the apps move to the numbers the model gives already
+worked out, and then go. What they say below holds until then.
+
+## A snapshot, aged (`SurfaceSnapshot.degraded(at:)`)
+
+A widget draws a snapshot long after it was made, so it asks `saved.degraded(at: now)` first. It is agent-usage-model's rule for the
+same record at a later time, and it only takes away:
+
+- an observation more than 5 seconds ahead of this clock, or a limit whose reset has passed (its own instant included), is
+  cleared: the meter keeps its name and its place, and has no number (`isCleared`);
+- a value is fresh while it is younger than `maxAge`, else stale: its number stays, but it says no level and no pace and holds
+  nothing back.
+
+Always ask the snapshot as it was saved. Asked of an answer of its own it can only take more away, which is also why the order of
+the looks doesn't matter (Tests/ProfileCoreTests holds all of this as properties).
 
 Since 26.11.11 the core holds no sign-in at all: a stored sign-in is ClaudeAuth's (Auth/StoredSignIn.swift), and
 reading a stored item's text is cl_audit's own.

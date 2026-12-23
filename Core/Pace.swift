@@ -4,6 +4,7 @@ import Foundation
 
 /// The pace of a usage limit: the share of its window that has passed against the share of the limit used. Pure values and
 /// functions: the time comes in as `now`, every number as a parameter. The words are the one spelling both apps say.
+@available(*, deprecated, message: "Computed by agent-usage-model in vNext; keep for 1-release migration")
 public enum Pace {
     /// The 5-hour and the weekly windows: a limit's window runs from one reset to the next (never the calendar's week).
     public static let fiveHourWindow: TimeInterval = 5 * 3600
@@ -20,7 +21,7 @@ public enum Pace {
     }
 
     /// Where the share used stands against the share of the window gone.
-    public enum Verdict: Equatable, Hashable {
+    public enum Verdict: Equatable, Hashable, Sendable {
         case ahead, onPace, spare
 
         /// "ahead of pace", "on pace", "room to spare".
@@ -49,7 +50,7 @@ public enum Pace {
     /// The pace to show, or nil: no number or no reset known (`used` or `elapsed` nil), an old number (`stale`), under 1% of
     /// the window gone, or a limit at 100% used (as a person reads it, rounded: the time to the reset is what matters then).
     public static func shown(used: Double?, elapsed: Double?, stale: Bool) -> Verdict? {
-        guard !stale, let used, let elapsed, elapsed >= shownFrom, !AtLimit.isFull(used) else { return nil }
+        guard !stale, let used, let elapsed, elapsed >= shownFrom, !LimitRules.isFull(used) else { return nil }
         return verdict(used: used, elapsed: elapsed)
     }
 

@@ -8,7 +8,7 @@ import Foundation
 
 // MARK: - Usage data
 
-public struct Usage: Equatable {
+public struct Usage: Equatable, Sendable {
     public var fiveHour: Double?
     public var fiveHourResets: Date?
     public var weekly: Double?
@@ -29,15 +29,17 @@ public struct Usage: Equatable {
     /// no one's now, so it is never shown as "in 0 min".
     public func current(now: Date = Date()) -> Usage {
         var u = self
-        (u.fiveHour, u.fiveHourResets) = Freshness.current(u.fiveHour, resets: u.fiveHourResets, now: now)
-        (u.weekly, u.weeklyResets) = Freshness.current(u.weekly, resets: u.weeklyResets, now: now)
+        (u.fiveHour, u.fiveHourResets) = LimitRules.current(u.fiveHour, resets: u.fiveHourResets, now: now)
+        (u.weekly, u.weeklyResets) = LimitRules.current(u.weekly, resets: u.weeklyResets, now: now)
         u.scoped = u.scoped.map { $0.current(now: now) }
         return u
     }
 }
 
 /// When saved numbers still count. The thresholds are a caller's (they differ per app and per use); the defaults are the
-/// ones a Claude Code status line file is held to.
+/// ones a Claude Code status line file is held to. Its `skew` is not the contract's: agent-usage-model and
+/// `SurfaceSnapshot` believe a clock at most 5 seconds ahead.
+@available(*, deprecated, message: "Computed by agent-usage-model in vNext; keep for 1-release migration")
 public enum Freshness {
     /// Numbers written longer ago than this are old (the default `within`: a status line file's 15 minutes).
     public static let window: TimeInterval = 15 * 60
@@ -53,18 +55,18 @@ public enum Freshness {
     }
 
     /// A limit's reset time that has passed.
-    public static func passed(_ resets: Date?, now: Date = Date()) -> Bool { resets.map { $0 <= now } ?? false }
+    public static func passed(_ resets: Date?, now: Date = Date()) -> Bool { LimitRules.passed(resets, now: now) }
 
     /// One limit as it may be shown now, the one "reset passed" rule: once its reset time has passed it has no percent and
     /// no reset (a percent from before a reset is no one's now, never a number "in 0 min"); else as read.
     public static func current(_ percent: Double?, resets: Date?, now: Date = Date()) -> (percent: Double?, resets: Date?) {
-        passed(resets, now: now) ? (nil, nil) : (percent, resets)
+        LimitRules.current(percent, resets: resets, now: now)
     }
 }
 
 /// A weekly limit of its own for one model: "Fable" may use up to a share of the week. Full, it holds back only that
 /// model; the profile can still work with the others, so it never takes the full-limit box or the countdown face.
-public struct ScopedLimit: Codable, Equatable {
+public struct ScopedLimit: Codable, Equatable, Sendable {
     public var name: String                     // "Fable"
     public var percent: Double?
     public var resets: Date?
@@ -74,9 +76,9 @@ public struct ScopedLimit: Codable, Equatable {
     /// A stable key for the limit, kept in saved marks (so not wording): "mfable".
     public var key: String { "m" + name.lowercased().filter { $0.isLetter || $0.isNumber } }
 
-    /// As it may be shown now (Freshness.current): past its reset it keeps its name only.
+    /// As it may be shown now: past its reset it keeps its name only.
     public func current(now: Date = Date()) -> ScopedLimit {
-        let c = Freshness.current(percent, resets: resets, now: now)
+        let c = LimitRules.current(percent, resets: resets, now: now)
         return ScopedLimit(name: name, percent: c.percent, resets: c.resets)
     }
 }
@@ -84,9 +86,9 @@ public struct ScopedLimit: Codable, Equatable {
 // MARK: - A refusal
 
 /// The account refused (a limit reached): until when, when it was said, and which window refused it.
-public struct Refusal: Equatable {
+public struct Refusal: Equatable, Sendable {
     /// The window that refused: the 5-hour one, the week, or not said.
-    public enum On: Equatable { case fiveHour, week, unknown }
+    public enum On: Equatable, Sendable { case fiveHour, week, unknown }
     public var until: Date?
     public var at: Date
     public var on: On
@@ -106,12 +108,12 @@ extension Usage {
         fiveHour != nil || week == nil || refusedOn == .fiveHour || heldBack?.window == .fiveHour
     }
 
-    /// The rule for these numbers, a standing refusal's window, and what holds them back now (AtLimit.heldBack). A plan
-    /// without the window (`noFiveHour`) never shows it.
+    /// The rule for these numbers, a standing refusal's window, and what holds them back now. A plan without the window
+    /// (`noFiveHour`) never shows it.
     public func hasFiveHour(refusal: Refusal? = nil, now: Date = Date()) -> Bool {
         !noFiveHour && Usage.hasFiveHour(fiveHour: fiveHour, week: weekly, refusedOn: refusal?.on,
-                          heldBack: AtLimit.heldBack(fiveHour: fiveHour, fiveHourResets: fiveHourResets, weekly: weekly,
-                                                     weeklyResets: weeklyResets, refusal: refusal, now: now))
+                          heldBack: LimitRules.heldBack(fiveHour: fiveHour, fiveHourResets: fiveHourResets, weekly: weekly,
+                                                        weeklyResets: weeklyResets, refusal: refusal, now: now))
     }
 }
 
@@ -121,8 +123,8 @@ extension Usage {
 /// refusal's window is the one the numbers leave: the week when only the 5-hour number is known (below 100), the 5-hour
 /// one when only the week is; `any` when both are known (not known which); with neither known, the window the refusal
 /// named, else `any`. Data only.
-public struct HeldBack: Equatable {
-    public enum Window: Equatable { case fiveHour, week, any }
+public struct HeldBack: Equatable, Sendable {
+    public enum Window: Equatable, Sendable { case fiveHour, week, any }
     public let window: Window
     public let resets: Date?
     /// With a full limit: the other one, when both are full.
@@ -151,9 +153,9 @@ public struct HeldBack: Equatable {
 
 /// The full limit that holds a profile back: of the full ones, the one that resets last (an unknown reset counts as
 /// last). `alsoFull` is the other limit, when both are full. Data only: each app names the limits and words the times.
-public struct FullLimit: Equatable {
+public struct FullLimit: Equatable, Sendable {
     /// Which of the plan's two limits.
-    public enum Kind: Equatable { case fiveHour, week }
+    public enum Kind: Equatable, Sendable { case fiveHour, week }
     public let kind: Kind
     public let resets: Date?
     public let alsoFull: Kind?
@@ -164,54 +166,26 @@ public struct FullLimit: Equatable {
     public func minutesLeft(_ now: Date = Date()) -> Int? { resets.map { TimeWords.minutesLeft($0, now: now) } }
 }
 
+@available(*, deprecated, message: "Computed by agent-usage-model in vNext; keep for 1-release migration")
 public enum AtLimit {
     /// 100% as a person reads it (rounded).
-    public static func isFull(_ p: Double?) -> Bool { p.map { $0.rounded() >= 100 } ?? false }
+    public static func isFull(_ p: Double?) -> Bool { LimitRules.isFull(p) }
 
     /// Full and not yet reset.
-    public static func holding(_ p: Double?, _ resets: Date?, now: Date = Date()) -> Bool {
-        isFull(p) && (resets.map { $0 > now } ?? true)
-    }
+    public static func holding(_ p: Double?, _ resets: Date?, now: Date = Date()) -> Bool { LimitRules.holding(p, resets, now: now) }
 
     /// The full limit that holds the profile back, or nil when nothing is full.
     public static func blocker(fiveHour: Double?, fiveHourResets: Date?, weekly: Double?, weeklyResets: Date?,
                                now: Date = Date()) -> FullLimit? {
-        let five = holding(fiveHour, fiveHourResets, now: now), week = holding(weekly, weeklyResets, now: now)
-        switch (five, week) {
-        case (false, false): return nil
-        case (true, false): return FullLimit(kind: .fiveHour, resets: fiveHourResets)
-        case (false, true): return FullLimit(kind: .week, resets: weeklyResets)
-        case (true, true):
-            // the one that resets last; unknown counts as last, and the week wins a tie
-            let fiveLater = (fiveHourResets ?? .distantFuture) > (weeklyResets ?? .distantFuture)
-            return fiveLater ? FullLimit(kind: .fiveHour, resets: fiveHourResets, alsoFull: .week)
-                             : FullLimit(kind: .week, resets: weeklyResets, alsoFull: .fiveHour)
-        }
+        LimitRules.blocker(fiveHour: fiveHour, fiveHourResets: fiveHourResets, weekly: weekly, weeklyResets: weeklyResets, now: now)
     }
 
     /// What holds the profile back now: the full limit (`blocker`), else a standing refusal (its `until` ahead, or not given:
     /// the caller lifts it), its window by what the numbers leave (HeldBack); nil when neither.
     public static func heldBack(fiveHour: Double?, fiveHourResets: Date?, weekly: Double?, weeklyResets: Date?, refusal: Refusal?,
                                 now: Date = Date()) -> HeldBack? {
-        if let b = blocker(fiveHour: fiveHour, fiveHourResets: fiveHourResets, weekly: weekly, weeklyResets: weeklyResets, now: now) {
-            return HeldBack(b)
-        }
-        guard let r = refusal, r.until.map({ $0 > now }) ?? true else { return nil }
-        // the numbers as they count now (a passed reset's number is no one's); none of them is full here
-        let five = Freshness.current(fiveHour, resets: fiveHourResets, now: now).percent
-        let week = Freshness.current(weekly, resets: weeklyResets, now: now).percent
-        let window: HeldBack.Window
-        switch (five != nil, week != nil, r.on) {
-        case (true, false, _): window = .week
-        case (false, true, _): window = .fiveHour
-        // both known (both below 100): which one refuses isn't known, whatever the refusal named (cl_quick's rule)
-        case (true, true, _): window = .any
-        // neither known: the window the refusal named, else not known
-        case (false, false, .fiveHour): window = .fiveHour
-        case (false, false, .week): window = .week
-        case (false, false, .unknown): window = .any
-        }
-        return HeldBack(window: window, resets: r.until, refused: true)
+        LimitRules.heldBack(fiveHour: fiveHour, fiveHourResets: fiveHourResets, weekly: weekly, weeklyResets: weeklyResets,
+                            refusal: refusal, now: now)
     }
 
     /// Whether a limit counts as full, in one of two modes (the thresholds are the caller's):
@@ -220,7 +194,7 @@ public enum AtLimit {
     /// - `.display`: full and dated, its reset known and still ahead, however old the reading (a screen may show it grey
     ///   as "last known" until the reset). A dateless 100% doesn't count.
     /// (`holding`/`blocker` are the third rule: full while the reset is ahead or unknown; see Core/README.md.)
-    public enum Mode: Equatable { case acts(freshFor: TimeInterval), display }
+    public enum Mode: Equatable, Sendable { case acts(freshFor: TimeInterval), display }
 
     public static func full(_ p: Double?, resets: Date?, readAt: Date?, mode: Mode, now: Date = Date()) -> Bool {
         guard isFull(p) else { return false }
@@ -239,7 +213,7 @@ public enum AtLimit {
 /// Usage credits, which carry a profile on past its plan limits. Read from Anthropic's usage reply ("spend", or the older
 /// "extra_usage"). Shown only while they're being spent: credits are on and a plan limit is full, or the amount spent went
 /// up within the last hour.
-public struct Credits: Codable, Equatable {
+public struct Credits: Codable, Equatable, Sendable {
     public var enabled: Bool
     public var used: Double?          // spent so far, in the currency's units ($4.20)
     public var cap: Double?           // the spending cap, when there is one
@@ -253,6 +227,7 @@ public struct Credits: Codable, Equatable {
 
     /// spend: {enabled, disabled_reason, used: {amount_minor, currency, exponent}, limit}; extra_usage:
     /// {is_enabled, disabled_reason, spend_limit_reached}. Amounts are taken only where the unit is given.
+    @available(*, deprecated, message: "Computed by agent-usage-model in vNext; keep for 1-release migration")
     public static func parse(_ j: [String: Any]) -> Credits? {
         func flag(_ v: Any?) -> Bool? { (v as? NSNumber)?.boolValue }
         func money(_ v: Any?) -> (amount: Double, currency: String?)? {
@@ -283,7 +258,7 @@ public struct Credits: Codable, Equatable {
     /// Being spent now: on, and a plan limit is full or the amount went up within the hour.
     public func inUse(fiveHour: Double?, weekly: Double?, now: Date = Date()) -> Bool {
         guard enabled, !out else { return false }
-        if AtLimit.isFull(fiveHour) || AtLimit.isFull(weekly) { return true }
+        if LimitRules.isFull(fiveHour) || LimitRules.isFull(weekly) { return true }
         return spentAt.map { now.timeIntervalSince($0) < 3600 } ?? false
     }
 
@@ -291,6 +266,6 @@ public struct Credits: Codable, Equatable {
     public func money(_ v: Double) -> String {
         let f = NumberFormatter()
         f.numberStyle = .currency; f.locale = Locale(identifier: "en_US"); f.currencyCode = currency ?? "USD"
-        return f.string(from: v as NSNumber) ?? String(format: "%.2f", v)
+        return f.string(from: NSNumber(value: v)) ?? String(format: "%.2f", v)
     }
 }

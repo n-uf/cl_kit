@@ -307,7 +307,10 @@ do {
         let lines = ((try? String(contentsOf: core.appendingPathComponent(f), encoding: .utf8)) ?? "").components(separatedBy: "\n")
         for (i, l) in lines.enumerated() {
             let code = l.components(separatedBy: "//").first ?? ""        // comments may name things; code may not
-            if l.hasPrefix("import "), l != "import Foundation" { found.append("\(f):\(i + 1) \(l)") }
+            // (Combine for the feed alone, and only where there is one: ProfileCore builds on Linux too)
+            if l.hasPrefix("import "), l != "import Foundation", !(f == "Feed.swift" && l == "import Combine" && lines[i - 1] == "#if canImport(Combine)") {
+                found.append("\(f):\(i + 1) \(l)")
+            }
             for bad in ["usage-n-uf", "status/", "accounts.json", "config.json", "Privacy", "UserDefaults", "NSWorkspace", "NSRunningApplication",
                         "FileManager", "contentsOf:", "static var ", "nonisolated(unsafe)"] where code.contains(bad) {
                 found.append("\(f):\(i + 1) \(bad)")

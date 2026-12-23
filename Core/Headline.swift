@@ -14,7 +14,7 @@
 //   are only last known, where a full limit is left out, or (when the caller keeps dated fulls) shows as last known until
 //   its known reset; older than `hiddenAfter`, none show, except (when the caller keeps dated fulls) a full limit whose
 //   known reset is still ahead, as last known until that reset;
-// - a limit whose reset has passed shows no percent and no reset (Freshness.current).
+// - a limit whose reset has passed shows no percent and no reset.
 //
 // Identity: two accounts are the same by their ids when both have one, else by address and organisation
 // (AccountIdentity.matches). A caller whose own resolver already compared the account in use with the numbers' (and wrote
@@ -24,13 +24,13 @@ import Foundation
 
 public enum Headline {
     /// How the age of the numbers counts. Every value is the caller's (Core/README.md has each app's).
-    public struct Ages: Equatable {
+    public struct Ages: Equatable, Sendable {
         /// Numbers up to this old are fresh: they act (a full limit counts as full).
         public var freshFor: TimeInterval
         /// Numbers older than this show not at all; nil: never hidden by age.
         public var hiddenAfter: TimeInterval?
         /// A last-known full limit whose reset is known and still ahead stays, as last known, until that reset
-        /// (AtLimit.full in `.display` mode), however old the reading, past `hiddenAfter` too; false: a last-known full
+        /// (a dated full limit), however old the reading, past `hiddenAfter` too; false: a last-known full
         /// limit is left out.
         public var datedFullStays: Bool
         /// Numbers older than this are drawn grey (stale); nil, or a value below `freshFor`: as soon as they are only last
@@ -51,7 +51,7 @@ public enum Headline {
     }
 
     /// Whose the numbers are, as far as the caller knows.
-    public struct Owner: Equatable {
+    public struct Owner: Equatable, Sendable {
         /// The account in use, when something other than the numbers' own sign-in says which it is (another app's
         /// sign-in; the profile's own account); nil: the sign-in's account is the one in use.
         public var inUse: AccountIdentity?
@@ -81,21 +81,21 @@ public enum Headline {
     }
 
     /// The split: the account in use isn't the one whose sign-in reads the numbers.
-    public struct Split: Equatable {
+    public struct Split: Equatable, Sendable {
         /// A switch to the sign-in's account waits for the other app's sign-in (no key to sign in again then).
         public var switchWaits: Bool
         public init(switchWaits: Bool) { self.switchWaits = switchWaits }
     }
 
     /// How old the numbers are, by the caller's thresholds.
-    public enum Age: Equatable {
+    public enum Age: Equatable, Sendable {
         case fresh, lastKnown, hidden
         /// No read time: as fresh (a full limit counts), since nothing says they are old.
         case undated
     }
 
     /// One limit as the headline shows it.
-    public struct Limit: Equatable {
+    public struct Limit: Equatable, Sendable {
         public var percent: Double?
         public var resets: Date?
         /// Only last known: draw it so (a full one never acts).
@@ -104,7 +104,7 @@ public enum Headline {
     }
 
     /// What the headline may show of a profile's numbers.
-    public struct Answer: Equatable {
+    public struct Answer: Equatable, Sendable {
         /// Read for another account than the label's or the sign-in's now: no numbers, no read time, no plan.
         public var otherReading: Bool
         public var split: Split?
@@ -145,20 +145,20 @@ public enum Headline {
 
         /// One limit as read (`readAt`: when), as it may show: nil when it shows not at all.
         public func limit(_ percent: Double?, resets: Date?, readAt: Date?, split: Bool = true, now: Date) -> Limit? {
-            let c = Freshness.current(percent, resets: resets, now: now)
+            let c = LimitRules.current(percent, resets: resets, now: now)
             // past `hiddenAfter`, a caller that keeps dated fulls still sees a full limit whose known reset is ahead, as
             // last known, however old the reading: until that reset it is still full
             if datedFullOnly(split: split) {
-                guard AtLimit.full(c.percent, resets: c.resets, readAt: readAt, mode: .display, now: now) else { return nil }
+                guard LimitRules.datedFull(c.percent, c.resets, now: now) else { return nil }
                 return Limit(percent: c.percent, resets: c.resets, lastKnown: true)
             }
             guard numbers(split: split) else { return nil }
             // a full limit that may not act: left out, or (a caller that keeps dated fulls) kept as last known while its
             // known reset is ahead; a dateless one only last known (before hiddenAfter), with no reset to say
-            let heldFull = AtLimit.isFull(c.percent) && !acts
+            let heldFull = LimitRules.isFull(c.percent) && !acts
             if heldFull {
                 guard datedFullStays else { return nil }
-                if AtLimit.full(c.percent, resets: c.resets, readAt: readAt, mode: .display, now: now) {
+                if LimitRules.datedFull(c.percent, c.resets, now: now) {
                     return Limit(percent: c.percent, resets: c.resets, lastKnown: true)
                 }
                 guard c.resets == nil, age == .lastKnown else { return nil }

@@ -45,9 +45,9 @@ public enum TimeWords {
 }
 
 /// How full a limit is, the one rule every colour follows: none (no number, or old numbers), green under 50%, amber
-/// 50–79%, red 80–94%, crimson from 95% as the person reads it (94.5 shows as 95, like AtLimit.isFull's 100). Each place
+/// 50–79%, red 80–94%, crimson from 95% as the person reads it (94.5 shows as 95, as 99.5 is full). Each place
 /// maps a level to its own colour.
-public enum Level: Equatable {
+public enum Level: String, Codable, Equatable, Sendable {
     case none, green, amber, red, crimson
 
     public static func of(_ p: Double?, stale: Bool = false) -> Level {
