@@ -540,7 +540,7 @@ do {
     for f in files {
         let s = (try? String(contentsOf: dir.appendingPathComponent(f), encoding: .utf8)) ?? ""
         let imports = s.split(separator: "\n").filter { $0.hasPrefix("import ") }.map { String($0.dropFirst(7)) }
-        check(Set(imports).isSubset(of: ["Foundation"]), "\(f): imports Foundation only: \(imports)")
+        check(Set(imports).isSubset(of: ["Foundation", "os"]), "\(f): imports Foundation and os (its lock) only: \(imports)")
         for bad in ["print(", "NSLog", "Logger(", "os_log", "UserDefaults", "AppKit", "cl_audit", "usage-n-uf"] {
             check(!s.contains(bad), "\(f): no logging, no app's name, paths or storage (\(bad))")
         }

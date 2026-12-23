@@ -15,7 +15,7 @@ import Foundation
 public enum ProcessTable {
     /// How a process was started: its executable, its arguments (argv, empty ones included) and its CLAUDE_CONFIG_DIR (nil when
     /// it isn't set, or when the environment couldn't be read).
-    public struct Launch: Equatable {
+    public struct Launch: Equatable, Sendable {
         public var exe: String
         public var args: [String]
         public var configDir: String?
@@ -35,7 +35,7 @@ public enum ProcessTable {
     /// aren't read (`ps` couldn't read them either). `hidden`: it may be Claude Code, but how it was started couldn't be read
     /// (another user's `claude`, as with `sudo claude`, or anything whose basic facts can't be read): whoever asks then can't
     /// tell, and says so.
-    public struct Entry: Equatable {
+    public struct Entry: Equatable, Sendable {
         public var pid: pid_t
         public var ppid: pid_t?
         public var uid: uid_t?
@@ -77,7 +77,7 @@ public enum ProcessTable {
             var name = withUnsafeBytes(of: info.kp_proc.p_comm) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
             if uid == me {
                 var nameBuf = [CChar](repeating: 0, count: 256)
-                if proc_name(pid, &nameBuf, UInt32(nameBuf.count)) > 0 { name = String(cString: nameBuf) }
+                if proc_name(pid, &nameBuf, UInt32(nameBuf.count)) > 0 { name = text(nameBuf) }
             }
             var e = Entry(pid: pid, ppid: info.kp_eproc.e_ppid, uid: uid, ruid: ruid, name: name, launch: nil)
             if uid == me || looksLikeClaude(name) {
@@ -186,7 +186,12 @@ public enum ProcessTable {
     /// The program a running process was started from (proc_pidpath), or nil when it isn't running.
     public static func executable(of pid: pid_t) -> String? {
         var buf = [CChar](repeating: 0, count: 4096)
-        return proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 ? String(cString: buf) : nil
+        return proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 ? text(buf) : nil
+    }
+
+    /// A C string the kernel wrote, up to its NUL.
+    private static func text(_ buf: [CChar]) -> String {
+        String(decoding: buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 
     /// When a process started (seconds): with its pid, which process it is (a pid alone can be reused).
