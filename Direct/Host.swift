@@ -13,13 +13,18 @@ import os
 final class Host: Sendable {
     private let credential: @Sendable () -> DirectSignIn
     private let transport: any HTTPTransport
-    private struct State { var request: Task<Void, Never>?; var cancelled = false }
+    private struct State { var request: (task: Task<Void, Never>, wait: Wait)?; var cancelled = false }
     private let state = OSAllocatedUnfairLock(initialState: State())
 
     init(credential: @escaping @Sendable () -> DirectSignIn, transport: any HTTPTransport) { self.credential = credential; self.transport = transport }
 
-    /// The read's answer isn't wanted any more: the request under way ends, and no other is sent.
-    func cancel() { state.withLock { $0.cancelled = true; return $0.request }?.cancel() }
+    /// The read's answer isn't wanted any more: the request under way is cancelled, the read goes on without it (a transport may be slow
+    /// to hear, or never hear), and no other is sent.
+    func cancel() {
+        guard let (task, wait) = state.withLock({ $0.cancelled = true; return $0.request }) else { return }
+        task.cancel()
+        wait.end(.failure(.other("cancelled")))
+    }
 
     func read(_ request: DirectReadRequest) throws -> DirectReadResult {
         // (the pointer is good while `self` is, and the library keeps none of this past the call)
@@ -62,25 +67,39 @@ final class Host: Sendable {
     }
 
     private func send(_ request: DirectHTTPRequest) -> Result<DirectHTTPReply, DirectHTTPFailure> {
-        let transport = transport, reply = OSAllocatedUnfairLock<Result<DirectHTTPReply, DirectHTTPFailure>?>(initialState: nil)
-        let done = DispatchGroup()
-        let begun = state.withLock { s -> Bool in
-            if s.cancelled { return false }
-            done.enter()
-            s.request = Task {
-                let r: Result<DirectHTTPReply, DirectHTTPFailure>
-                do throws(DirectHTTPFailure) { r = .success(try await transport.get(request)) } catch { r = .failure(error) }
-                reply.withLock { $0 = r }
-                done.leave()
+        let transport = transport
+        let begun = state.withLock { s -> (task: Task<Void, Never>, wait: Wait)? in
+            if s.cancelled { return nil }
+            let wait = Wait()
+            let task = Task {
+                do throws(DirectHTTPFailure) { wait.end(.success(try await transport.get(request))) } catch { wait.end(.failure(error)) }
             }
-            return true
+            s.request = (task, wait)
+            return s.request
         }
-        guard begun else { return .failure(.other("cancelled")) }
+        guard let begun else { return .failure(.other("cancelled")) }
+        defer { state.withLock { $0.request = nil } }
         // (the transport keeps the time limit; this one is for a transport that doesn't)
-        let ended = done.wait(timeout: .now() + request.timeout + 2)
-        let task = state.withLock { s in defer { s.request = nil }; return s.request }
-        guard ended == .success, let r = reply.withLock({ $0 }) else { task?.cancel(); return .failure(.timedOut) }
-        return r
+        if let r = begun.wait.result(within: request.timeout + 2) { return r }
+        begun.task.cancel()
+        return .failure(.timedOut)
+    }
+
+    /// One request's end: the first word of it counts and wakes the thread that waits; one that comes later changes nothing.
+    private final class Wait: Sendable {
+        private let group = DispatchGroup(), first = OSAllocatedUnfairLock<Result<DirectHTTPReply, DirectHTTPFailure>?>(initialState: nil)
+
+        init() { group.enter() }
+
+        func end(_ r: Result<DirectHTTPReply, DirectHTTPFailure>) {
+            // (left once: a second time would trap)
+            if first.withLock({ f -> Bool in if f != nil { return false }; f = r; return true }) { group.leave() }
+        }
+        /// nil: none came in time.
+        func result(within seconds: TimeInterval) -> Result<DirectHTTPReply, DirectHTTPFailure>? {
+            _ = group.wait(timeout: .now() + seconds)
+            return first.withLock { $0 }
+        }
     }
 }
 

@@ -91,12 +91,13 @@ public actor DirectReader {
     /// tell the reader that the read failed, or it goes on waiting for it.
     public func handle(_ event: ReaderEvent) throws(AgentUsageError) -> ReaderStep { try apply(event, offering: nil) }
 
-    /// `offering`: the credential the event is about, kept if the reader says so.
+    /// `offering`: the credential the event is about, kept if the reader says so. nil: that look found none, and "keep" is said of
+    /// that too, so the one from an earlier look goes.
     private func apply(_ event: ReaderEvent, offering: DirectCredential?) throws(AgentUsageError) -> ReaderStep {
         if closing != nil { throw AgentUsageError(.closed, "closed") }
         var step = try reader.handle(event)
         for a in step.actions {
-            if a == .keepSignIn, let offering { kept = offering }
+            if a == .keepSignIn { kept = offering }
             if a == .forgetSignIn { kept = nil }
         }
         step.actions.removeAll { $0 == .keepSignIn || $0 == .forgetSignIn }
@@ -224,6 +225,8 @@ public actor DirectReader {
 
     /// Off Swift's threads, and counted by this reader's gate.
     private func run<T: Sendable>(onCancel: @escaping @Sendable () -> Void = {}, _ work: @escaping @Sendable () throws -> T) async throws(AgentUsageError) -> T {
+        // (the gate itself closes a moment after `close` was asked for)
+        if closing != nil { throw AgentUsageError(.closed, "closed") }
         let blocking = blocking
         do {
             return try await calls.write { try await withTaskCancellationHandler { try await blocking.run(work) } onCancel: { onCancel() } }

@@ -86,12 +86,38 @@ import Testing
         while w.provider.requests.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
         let began = ContinuousClock.now
         await reader.close()
-        #expect(ContinuousClock.now - began < .seconds(5) && cancelled.withLock { $0 })
+        #expect(ContinuousClock.now - began < .seconds(5))
+        // (the read doesn't wait for the transport to hear it)
+        while !cancelled.withLock({ $0 }), ContinuousClock.now - began < .seconds(5) { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(cancelled.withLock { $0 })
         #expect(try await reading.value.outcome == .network)
         #expect(await failure { try await reader.read(DirectReadRequest()) }?.kind == .closed)
         let v = try World(), other = try await v.open(saved: false)
         v.provider.set { _ in try? await Task.sleep(for: .seconds(600)); return .failure(.offline) }
         #expect(try await other.read(DirectReadRequest(timeoutSecs: 0.1)).failure == .network("timed out"))
+    }
+
+    /// A transport that goes on when its task is cancelled: the read ends all the same, at once, by the caller's word or by the close;
+    /// and the answer that comes later changes nothing.
+    @Test func aTransportThatIgnoresCancellationHoldsNobody() async throws {
+        for closing in [false, true] {
+            let w = try World(), reader = try await w.open(saved: false), held = Task.detached { try? await Task.sleep(for: .seconds(8)) }, ended = OSAllocatedUnfairLock(initialState: false)
+            w.provider.set { r in
+                await held.value
+                defer { ended.withLock { $0 = true } }
+                return await Provider.usual(r)
+            }
+            let reading = Task { try await reader.read(DirectReadRequest(timeoutSecs: 300)) }
+            while w.provider.requests.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+            let began = ContinuousClock.now
+            if closing { await reader.close() } else { reading.cancel() }
+            let r = try await reading.value
+            #expect(ContinuousClock.now - began < .seconds(4) && !ended.withLock { $0 }, "closing: \(closing)")
+            #expect(r.outcome == .network && r.usage == nil && w.provider.requests.count == 1)
+            held.cancel()
+            while !ended.withLock({ $0 }), ContinuousClock.now - began < .seconds(8) { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(ended.withLock { $0 })
+        }
     }
 
     // MARK: publishing it
@@ -152,6 +178,27 @@ import Testing
         _ = try await reader.handle(.folderMoved(now: start + 1))
         let gone = try await reader.fetchUsage(request)
         #expect(gone.result == nil && w.provider.requests.count == 3)
+    }
+
+    /// Signed out, or the store refuses: the token kept from before is let go with that look, and nothing asks with it again.
+    @Test func aSignInThatIsGoneIsNotUsedAgain() async throws {
+        for (now, outcome) in [(DirectSignIn.notFound, DirectReadResult.Outcome.noSignIn), (.denied, .denied), (.unreadable, .unreadable)] {
+            let w = try World(), reader = try await w.open(saved: false)
+            let generation = try #require(try await reader.tick().readsSignIn), request = try #require(try await reader.readSignIn(generation: generation).fetches)
+            #expect(try await reader.read(DirectReadRequest()).outcome == .ok)
+            #expect(w.store.reads == 1 && w.provider.requests.count == 1, "it reads with the one it kept")
+            w.store.set(now)
+            #expect(try await reader.readSignIn(generation: generation).fetches == nil)
+            #expect(try await reader.view().kept == KeptSignIn(now))
+            let r = try await reader.read(DirectReadRequest())
+            #expect(r.outcome == outcome && r.usage == nil && r.signInKey == nil, "\(now): \(r.outcome)")
+            #expect(try await reader.fetchUsage(request).result == nil)
+            #expect(w.store.reads == 3 && w.provider.requests.count == 1, "\(now): the store is asked, the provider isn't")
+            // the next sign-in is kept as the first was
+            w.store.set(.signedIn(DirectCredential(sample + "-next")!))
+            _ = try await reader.readSignIn(generation: generation)
+            #expect(try await reader.read(DirectReadRequest()).signInKey == AuthFolder.sha8(sample + "-next") && w.store.reads == 4)
+        }
     }
 
     @Test func aReadThatFailsIsToldToTheReader() async throws {
@@ -287,6 +334,27 @@ import Testing
         try await q.save(); await q.close()
         #expect(quiet.scratch.names.isEmpty)
     }
+
+    /// From the moment `close` is asked for, not from when its work begins: neither the store nor the provider is asked.
+    @Test func nothingIsReadOnceItIsClosing() async throws {
+        for _ in 0..<50 {
+            let w = try World(), reader = try await w.open(saved: false)
+            let (read, signIn) = await reader.askedWhileClosing()
+            #expect(read?.kind == .closed && signIn?.kind == .closed && w.store.reads == 0 && w.provider.requests.isEmpty, "\(String(describing: read)), \(String(describing: signIn))")
+        }
+    }
+}
+
+extension DirectReader {
+    /// Three tasks of this actor's own, which it takes in their order: `close`, and two calls before the task that `close` begins.
+    fileprivate func askedWhileClosing() async -> (AgentUsageError?, AgentUsageError?) {
+        let ending = Task { await close() }
+        let read = Task { () async -> AgentUsageError? in do throws(AgentUsageError) { _ = try await self.read(DirectReadRequest()); return nil } catch { return error } }
+        let signIn = Task { () async -> AgentUsageError? in do throws(AgentUsageError) { _ = try await self.readSignIn(generation: 0); return nil } catch { return error } }
+        let said = await (read.value, signIn.value)
+        await ending.value
+        return said
+    }
 }
 
 @Suite struct RulesTests {
@@ -337,5 +405,18 @@ import Testing
         #expect(try JSONDecoder().decode(SubscriptionRegister.self, from: JSONEncoder().encode(r)) == r)
         r.facts = [fact(.renewal, .text("whenever"))]
         #expect(throws: AgentUsageError.self) { try UsageRules.resolve(r) }
+    }
+
+    /// Only a true `notBilled` says so: a price beside a false one, or beside nothing, is a price.
+    @Test func aPriceIsNotBilledOnlyWhenItSaysSo() throws {
+        func price(_ json: String) throws -> SubscriptionPrice { try JSONDecoder().decode(SubscriptionPrice.self, from: Data(json.utf8)) }
+        let paid = SubscriptionPrice.amount(ExactDecimal("20")!, currency: "USD", interval: "month")
+        for flag in [#""notBilled":false,"#, #""notBilled":null,"#, ""] {
+            let json = "{\(flag)\"amount\":\"20\",\"currency\":\"USD\",\"interval\":\"month\"}"
+            #expect(try price(json) == paid, "\(json)")
+            #expect(try JSONDecoder().decode(SubscriptionValue.self, from: Data(json.utf8)) == .price(paid), "\(json)")
+        }
+        #expect(try price(#"{"notBilled":true}"#) == .notBilled && price(String(decoding: JSONEncoder().encode(SubscriptionPrice.notBilled), as: UTF8.self)) == .notBilled)
+        for bad in [#"{"notBilled":false}"#, #"{"notBilled":null}"#, #"{"notBilled":"yes"}"#, "{}"] { #expect(throws: DecodingError.self, "\(bad)") { try price(bad) } }
     }
 }

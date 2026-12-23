@@ -235,6 +235,29 @@ import os
         }
     }
 
+    /// "eyJ" begins a signed token, and may as well stand after a slash or a plus of base64: the token's rule must not take a part of
+    /// that and leave the rest too short for the others.
+    @Test func base64ThatLooksLikeASignedTokenInItsMiddle() {
+        #expect(Self.redactor.redact("aB1cD2eF3gH4/eyJ5kL6mN7/oP8qR9sT0uV1==") == "<id>")
+        let s = "aB1cD2eF3gH4iJ5kL6mN7oP8qR9sT0uV1"
+        for at in 0...s.count {
+            for start in ["/eyJ", "+eyJ"] {
+                let secret = s.prefix(at) + start + s.dropFirst(at) + "==", r = Self.redactor.redact("read \(secret) there")
+                #expect(r.contains("<id>") && r.hasPrefix("read ") && r.hasSuffix(" there") && r.count <= "read /<id> there".count, "\(secret): \(r)")
+            }
+        }
+        let around = [("", ""), ("see ", " there"), ("https://example.com/verify/", "/next"), ("?t=", "&x=1"), ("\"", "\",")]
+        // the real ones: signed (three parts), encrypted (five), and one without its signature
+        for s in ["eyJhbGciOiJub25lIn0.eyJzdWIiOiJhbm4ifQ.c2lnbmF0dXJl", "eyJhbGci.eyJz.dWIi", "eyJhbGci.a2V5.aXY.dGV4dA.dGFn", "eyJhbGci.eyJz"] {
+            for (before, after) in around { #expect(Self.redactor.redact(before + s + after) == before + "<key>" + after) }
+        }
+        // one part alone goes too (in a path as base64 would, its neighbours with it)
+        for (before, after) in around {
+            let r = Self.redactor.redact(before + "eyJzdWIiOiJhbm4ifQ" + after)
+            #expect(!r.contains("eyJ") && !r.contains("ifQ") && (r.contains("<key>") || r.contains("<id>")), "\(r)")
+        }
+    }
+
     /// The home folder in each way it may be written, the longer first: none leaves a part of another behind.
     @Test func theHomeFolderHoweverItIsWritten() throws {
         for home in ["/tmp/u", "/private/tmp/u", "/tmp/u/"] {
@@ -260,9 +283,8 @@ import os
             ("base64", {
                 while true {
                     let s = Data((0..<Int.random(in: 24...64)).map { _ in UInt8.random(in: 0...255) }).base64EncodedString()
-                    // (what makes it one: a small and a capital letter, and a digit beside a letter; one with "eyJ" at a start of its own,
-                    // after a slash or a plus, reads as a signed token, whose rule ends at the next slash: another kind than this)
-                    guard s.range(of: #"\beyJ"#, options: .regularExpression) == nil, s.contains("/"), s.contains(where: \.isLowercase), s.contains(where: \.isUppercase),
+                    // (what makes it one: a small and a capital letter, and a digit beside a letter)
+                    guard s.contains("/"), s.contains(where: \.isLowercase), s.contains(where: \.isUppercase),
                           s.range(of: "[A-Za-z][0-9]|[0-9][A-Za-z]", options: .regularExpression) != nil else { continue }
                     return (s, [String(s.prefix(10)), String(s.suffix(10))])
                 }

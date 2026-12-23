@@ -180,7 +180,7 @@ struct Refresh: Encodable {
     var seatKey: SeatKey?
     var product: Product
     var quotaDomain: String?
-    /// nil: nothing is asked.
+    /// nil: nothing is asked. Then the library must be given a `seatKey`, which it takes from the source otherwise.
     var source: Source?
 
     struct Source: Encodable {
