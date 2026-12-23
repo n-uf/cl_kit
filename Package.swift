@@ -6,6 +6,11 @@
 // `-application-extension`, is passed by tools/package-mac.sh, which also proves the three extension-safe modules with it.
 //
 // ProfileCore and SafeFS also build on Linux; everything else is macOS only.
+//
+// AgentUsageExchange calls agent-usage's C library, and is compiled against a copy of its header (CAgentUsageV2). The library itself isn't here, and nothing here names it: a static library is only looked at when a program is
+// linked, so `swift build` needs none, and an app's own link picks the one it may have (README ▸ agent-usage's library). Its tests
+// are a program, so they are in the package only when AGENT_USAGE_LOCAL is set: tools/agent-usage.sh test sets it and hands the linker
+// the folder, which a manifest may not.
 import PackageDescription
 
 let strict: [SwiftSetting] = [.swiftLanguageMode(.v6)]
@@ -18,6 +23,16 @@ func module(_ name: String, _ folder: String, _ needs: [String] = [], linked: [S
 
 func tests(_ name: String, _ more: [String] = []) -> Target {
     .testTarget(name: name + "Tests", dependencies: ([name] + more).map { .byName(name: $0) }, path: "Tests/\(name)Tests", swiftSettings: strict)
+}
+
+/// A C library's headers and their module map, nothing to compile: what Swift needs to call it.
+func headers(_ name: String) -> Target { .systemLibrary(name: name, path: name) }
+
+/// Tests that run a variant of agent-usage's library ("minimal", "consumer"), each linked with that one alone.
+func tests(_ name: String, _ more: [String], library variant: String) -> Target {
+    let t = tests(name, more)
+    t.linkerSettings = [.linkedLibrary("agent_usage-mac-" + variant)]
+    return t
 }
 
 var targets: [Target] = [
@@ -34,6 +49,8 @@ targets += [
     module("AppLifecycle", "Lifecycle", ["SafeFS"]),
     module("AddressPrivacy", "Privacy", linked: ["AppKit", "SwiftUI", "CoreImage", "Combine"]),
     module("MenuRows", "MenuRows", ["AddressPrivacy"], linked: ["AppKit"]),
+    headers("CAgentUsageV2"),
+    module("AgentUsageExchange", "Exchange", ["CAgentUsageV2", "ProfileCore", "SafeFS", "ClaudeAuth", "AppLifecycle"]),
     tests("Runs"),
     tests("ClaudeAuth"),
     tests("ClaudeHooks", ["ClaudeAuth"]),
@@ -41,6 +58,11 @@ targets += [
     tests("AddressPrivacy"),
     tests("MenuRows", ["AddressPrivacy"]),
 ]
+if Context.environment["AGENT_USAGE_LOCAL"]?.isEmpty == false {
+    targets += [
+        tests("AgentUsageExchange", ["CAgentUsageV2", "ProfileCore", "SafeFS", "ClaudeAuth", "AppLifecycle"], library: "minimal"),
+    ]
+}
 #endif
 
 let package = Package(

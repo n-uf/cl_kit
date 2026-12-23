@@ -1,0 +1,6 @@
+// agent-usage's C ABI, the exchange alone: what every library of it has. A copy of its agent_usage.h, never edited here
+// (tools/agent-usage.sh compares it with the library an app links).
+module CAgentUsageV2 {
+    header "agent_usage.h"
+    export *
+}
