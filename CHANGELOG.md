@@ -5,7 +5,7 @@ Versions and release).
 
 ## Unreleased: cl_kit 2.0
 
-**A SwiftPM package in the Swift 6 language mode, three new modules, and no way left to carry a token.** The swiftc build
+**A SwiftPM package in the Swift 6 language mode, five new modules, and one place left that can carry a token.** The swiftc build
 (`scripts/modules.sh`) and every suite stay while the apps move over.
 
 **What an app changes when it takes it:**
@@ -48,6 +48,14 @@ New:
   setting of the app's own. A menu row with `.click` needs no wrapper view.
 - **tools/**: `package-mac.sh`, `ui-guard.sh`, `secret-scan.py` (its list is still empty) and `static-gates.py`, listed in
   `SHA256SUMS`. `nuf.yaml` runs the gates on a free Linux runner.
+
+- **AgentUsageExchange**: the readings this user's programs share, over agent-usage's minimal library, for both apps. `UsageExchange`
+  (an actor: `peek`, `publish`, `refresh`, `changes`, `close()`), typed records and results, `AccountBracket` and `SeatProof` (one check of
+  whose a measurement is; nothing is published without it), `signInLocks()` for `ClaudeSignIn`. It takes the place of each app's
+  `UsageCore` and `UsageExchange`.
+- **AgentUsageDirect**: reading with the app's own credential, over the consumer library, for cl_audit alone. `DirectReader`,
+  `CredentialSource`, `HTTPTransport`, `UsageRules`. It resumes on every start, and a saved reader that can't be used is put aside.
+- **tools/agent-usage.sh**: the two modules checked against the library, which stays out of the repository (`AGENT_USAGE_LOCAL`).
 
 Under it: `NSLock` is `OSAllocatedUnfairLock` everywhere; no `nonisolated(unsafe)`.
 
