@@ -1,4 +1,4 @@
-// ClaudeAuth · Waiting on you, the hooks: the helper Claude Code runs, the entries that run it in a profile's
+// ClaudeHooks · Waiting on you, the hooks: the helper Claude Code runs, the entries that run it in a profile's
 // settings.json, and whether that profile's settings let hooks run at all.
 //
 // The helper is a small zsh script the app writes where it likes (its path is the app's) and names in each entry, with
@@ -12,12 +12,13 @@
 // someone edited), and an event list or the hooks object left empty with them; the user's own hooks are never replaced
 // or reordered. Two apps on one profile each add their own entries, with their own helper and log, and remove only theirs.
 
+import ClaudeAuth
 import Foundation
 import Runs
 
 extension Waiting {
     /// One hook entry the app adds.
-    public struct Hook: Equatable {
+    public struct Hook: Equatable, Sendable {
         public let event: String
         /// Run in the background (Claude Code doesn't wait for it).
         public let async: Bool
@@ -317,14 +318,14 @@ extension Waiting {
 
     /// Claude Code's settings switch hooks off: `disableAllHooks` in a file, or `allowManagedHooksOnly` in an
     /// administrator's or the remote one (then only an administrator's hooks run).
-    public enum HooksOff: Equatable { case disabled(path: String), managedOnly(path: String) }
+    public enum HooksOff: Equatable, Sendable { case disabled(path: String), managedOnly(path: String) }
 
     /// The administrator's settings file on a Mac.
     public static let managedSettings = "/Library/Application Support/ClaudeCode/managed-settings.json"
 
     /// Where an administrator's settings may be: the file, its drop-in folder (every `*.json` in it) and the profiles a
     /// device manager installs (`com.anthropic.claudecode`, for the Mac and for this user).
-    public struct Managed: Equatable {
+    public struct Managed: Equatable, Sendable {
         public var file: String
         public var dropIns: String
         public var plists: [String]

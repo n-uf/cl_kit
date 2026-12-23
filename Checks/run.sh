@@ -4,6 +4,9 @@
 #
 #   Checks/run.sh [core|runs|auth|waiting|ask|claudesignin|nokeychain|addressprivacy|menurows|all] [--no-build]
 #
+#   (`swift test` holds the checks of what is new in 2.0: exact amounts, the surface snapshot, SafeFS, the event stream, the
+#   switcher, the watches, AppLifecycle, both reveal triggers. These suites hold the rest.)
+#
 #   core          ProfileCore (Core/), compiled against it only: ids, standby, limits, times, levels, a sign-in item, the
 #                 headline and the display value; its lint: Foundation only, no app's paths, files, words or global state
 #   runs          Runs (Run/), compiled against it only: timeouts, SIGTERM then SIGKILL after the grace, output read while
@@ -11,11 +14,11 @@
 #   auth          ClaudeAuth (Auth/), compiled against it, Runs and ProfileCore only, with a fake claude and Terminal: the
 #                 folder's item names, the one answer, the watch, sign-in, renew, sign-out; its lint: no Keychain read,
 #                 never logs
-#   waiting       Waiting on you and the settings writer (Auth/Waiting*.swift, Auth/Settings.swift), compiled against
-#                 ClaudeAuth: install and remove byte-identical beside a person's hooks, refusals, the helper run with zsh
+#   waiting       Waiting on you and the settings writer (Hooks/Waiting*.swift, Hooks/Settings.swift), compiled against
+#                 ClaudeHooks: install and remove byte-identical beside a person's hooks, refusals, the helper run with zsh
 #                 (one whole line per event, nothing printed, nothing secret), every event sequence, the status files,
 #                 the log's rotation, the board
-#   ask           answering a permission prompt from an app (Auth/WaitingAsk*.swift), compiled against ClaudeAuth: the one
+#   ask           answering a permission prompt from an app (Hooks/WaitingAsk*.swift), compiled against ClaudeHooks: the one
 #                 PermissionRequest entry (once per folder, replaced never doubled, its timeout set, the shared Waiting
 #                 entries neither adding nor removing it), the helper run with zsh and a stand-in claude (nobody listening:
 #                 nothing at once; allow, deny, garbage; a question (AskUserQuestion) answered with the answer form; early exits
@@ -24,8 +27,9 @@
 #   claudesignin  ClaudeSignIn (Auth/ClaudeSignIn.swift) against a stand-in Terminal and a stand-in `claude auth login`
 #                 (Checks/claudesignin/bin), Terminal's preferences in memory. Lints first: no Keychain, no real Terminal
 #                 preferences
-#   nokeychain    the kit's libraries as every app builds them: they name no Security API and no `security` tool, and hold
-#                 no session or chat reader
+#   nokeychain    the kit's libraries as every app builds them: they name no Security API and no `security` tool, carry no raw
+#                 token (no `Login.token`, no other case, property or parameter for one), and hold no session or chat reader;
+#                 the same of the source (tools/static-gates.py keychain tokens)
 #   addressprivacy  AddressPrivacy (Privacy/) built on its own and its suite against it alone: a hidden address is the fixed
 #                 stand-in or "hidden address", never part of the real one, in every form; the reveal (a click, never the pointer on it); the setting as a value.
 #                 Its lint first: Apple's frameworks only, no logging, no app named, imported by no layer
@@ -55,7 +59,7 @@ for a in "$@"; do
     core|runs|auth|waiting|ask|claudesignin|nokeychain|addressprivacy|menurows) suites+=("$a") ;;
     all) suites+=(core runs auth waiting ask claudesignin nokeychain addressprivacy menurows) ;;
     --no-build) build=0 ;;
-    -h|--help) sed -n '2,42p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,47p' "$0"; exit 0 ;;
     *) echo "unknown argument: $a" >&2; exit 64 ;;
   esac
 done
@@ -71,7 +75,7 @@ if [[ $build -eq 1 ]]; then
   locked bash -c '. "$1/scripts/modules.sh"; kit_build "$2" -Onone -enable-testing' _ "$kit_root" "$MODS" \
     || { echo "compile failed: the modules" >&2; exit 1; }
 fi
-[[ -f "$MODS/libClaudeAuth.a" ]] || { echo "no modules at $MODS (run without --no-build)" >&2; exit 1; }
+[[ -f "$MODS/libAppLifecycle.a" ]] || { echo "no modules at $MODS (run without --no-build)" >&2; exit 1; }
 link=(); while IFS= read -r f; do link+=("$f"); done < <(kit_link "$MODS")
 
 fresh_home() {   # fresh_home DIR: DIR must be Checks/.work/<suite>/home; it is emptied and made again
@@ -144,7 +148,7 @@ run_nokeychain() {
   # each tool's output is captured whole first, then searched: a `tool | grep -q` under pipefail can pass vacuously (an
   # early match ends grep, the tool dies of SIGPIPE, and the pipeline's status is the tool's); an empty capture is a failure
   local undefined syms text
-  for lib in "$out"/libProfileCore.a "$out"/libRuns.a "$out"/libClaudeAuth.a; do
+  for lib in "$out"/lib{ProfileCore,SafeFS,Runs,ClaudeAuth,ClaudeHooks,AppLifecycle}.a; do
     [[ -f "$lib" ]] || { echo "FAIL nokeychain: no $lib"; return 1; }
     n=$((n + 2))
     undefined="$(nm -u "$lib" 2>/dev/null)"; text="$(strings "$lib" 2>/dev/null)"
@@ -156,13 +160,22 @@ run_nokeychain() {
   [[ -n "$syms" ]] || { echo "FAIL nokeychain: ClaudeAuth's symbols couldn't be read"; bad=1; }
   n=$((n + 1))
   if grep -q -E 'KeychainSignIn' <<<"$syms"; then echo "FAIL nokeychain: ClaudeAuth has a KeychainSignIn"; bad=1; fi
+  # no raw token: no case or property is called one in what Swift keeps of a type's own names (each a string by itself in the
+  # library; Login.token was one). `Login`'s other cases are there, so the look is not vacuous
+  n=$((n + 2))
+  if grep -q -x -i -E '(access|refresh|auth|oauth)?_?token|api_?key' <<<"$text"; then echo "FAIL nokeychain: a type of ClaudeAuth holds a token"; bad=1; fi
+  [[ "$(grep -c -x -E 'notFound|denied|unreadable' <<<"$text")" -ge 3 ]] || { echo "FAIL nokeychain: Login's cases aren't among ClaudeAuth's names (renamed? then this look sees nothing)"; bad=1; }
+  # and the source of every module, read
+  n=$((n + 3))
+  python3 -I -B "$kit_root/tools/static-gates.py" --self-test || bad=1
+  python3 -I -B "$kit_root/tools/static-gates.py" keychain tokens || bad=1
   # and no session or chat reader: those are an app's own (cl_audit's)
   n=$((n + 2))
   if grep -q -E 'AccountSourcesO18transcriptAccounts|AccountSourcesO11appSessions' <<<"$syms"; then
     echo "FAIL nokeychain: ClaudeAuth has a transcript or app-session reader"; bad=1; fi
   if grep -q -E 'local-agent-mode-sessions|claude-code-sessions' <<<"$text"; then
     echo "FAIL nokeychain: ClaudeAuth holds the session folders' names"; bad=1; fi
-  [[ $bad -eq 0 ]] && echo "nokeychain: $n passed, 0 failed (the kit's libraries: no Keychain read, no session or chat reader)"
+  [[ $bad -eq 0 ]] && echo "nokeychain: $n passed, 0 failed (the kit's libraries and source: no Keychain read, no raw token, no session or chat reader)"
   return $bad
 }
 
@@ -184,7 +197,7 @@ run_addressprivacy() {
   done
   n=$((n + 1))
   bad="$(grep -n -E '^[[:space:]]*(@[A-Za-z_]+(\([^)]*\))?[[:space:]]+)*import[[:space:]]+([a-z]+[[:space:]]+)?AddressPrivacy([^A-Za-z0-9_]|$)' \
-    "$kit_root"/Core/*.swift "$kit_root"/Run/*.swift "$kit_root"/Auth/*.swift || true)"
+    "$kit_root"/{Core,SafeFS,Run,Auth,Hooks,Lifecycle}/*.swift || true)"
   [[ -z "$bad" ]] || { echo "FAIL privacy lint: a layer module imports AddressPrivacy: $bad"; lint=1; }
   [[ $lint -ne 0 ]] || echo "privacy lint: $n/$n (Apple's frameworks only, no logging, no app named, imported by no layer)"
   local mods="$WORK/addressprivacy/modules" bin="$WORK/addressprivacy/cl_kit-checks-addressprivacy" plink=()
@@ -220,7 +233,7 @@ run_menurows() {
   done
   n=$((n + 1))
   bad="$(grep -n -E '^[[:space:]]*(@[A-Za-z_]+(\([^)]*\))?[[:space:]]+)*import[[:space:]]+([a-z]+[[:space:]]+)?MenuRows([^A-Za-z0-9_]|$)' \
-    "$kit_root"/Core/*.swift "$kit_root"/Run/*.swift "$kit_root"/Auth/*.swift "$kit_root"/Privacy/*.swift || true)"
+    "$kit_root"/{Core,SafeFS,Run,Auth,Hooks,Lifecycle,Privacy}/*.swift || true)"
   [[ -z "$bad" ]] || { echo "FAIL menurows lint: a module of ours imports MenuRows: $bad"; lint=1; }
   [[ $lint -ne 0 ]] || echo "menurows lint: $n/$n (AddressPrivacy and AppKit only, no logging, no app named, imported by nothing of ours)"
   local mods="$WORK/menurows/modules" bin="$WORK/menurows/cl_kit-checks-menurows" mlink=()

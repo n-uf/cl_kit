@@ -1,4 +1,4 @@
-// ClaudeAuth · Waiting on you, "ask": answering a Claude Code permission prompt from an app's buttons. A piece of its own,
+// ClaudeHooks · Waiting on you, "ask": answering a Claude Code permission prompt from an app's buttons. A piece of its own,
 // next to the shared Waiting entries and not part of them: one PermissionRequest hook entry and the helper it runs. Only an
 // app that shows the buttons (cl_quick) installs or removes it; an app that only lists what waits (cl_audit) never does,
 // and installing or removing the shared entries (WaitingHooks.swift) never adds or takes out this one.
@@ -33,6 +33,7 @@
 // wrote it: it is known by `Ask.mark`, not by the helper's path, so an older or foreign copy is replaced, never joined by
 // a second. Two entries that both answer would leave open which one wins; this never makes two.
 
+import ClaudeAuth
 import Foundation
 import Runs
 
@@ -64,8 +65,8 @@ extension Waiting {
         /// file left by a killed helper (SIGKILL, power loss) whose pid was reused is never an answerable phantom for long.
         public static let staleGrace = 30
 
-        /// The words of a denial, which Claude shows the model: fixed, plain, JSON-safe.
-        public static let denyMessage = "Denied from cl_quick"
+        /// The words of a denial, which Claude shows the model: fixed, plain, JSON-safe, naming no app.
+        public static let denyMessage = "Denied by the person"
 
         /// The most input the helper takes (more, and it prints nothing: the normal dialog stays; a request is shown whole
         /// or not at all).

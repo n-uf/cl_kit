@@ -348,15 +348,22 @@ do {
         var asked: [(String, String)] = []
         func read(_ folder: AuthFolder, user: String) -> Login {
             asked.append((folder.path, user))
-            return .token("sk-made-up-0000", expiresAt: Date(timeIntervalSince1970: 1_800_000_000), plan: "max")
+            // (what an app's reader does with the key it read: its hash goes on, the key doesn't)
+            return SignInMetadata(keyHash8: AuthFolder.sha8("sk-made-up-0000"), expiresAt: Date(timeIntervalSince1970: 1_800_000_000), plan: "max")
+                .map(Login.signedIn) ?? .unreadable
         }
     }
     let reader = Reader()
     var tools = fakes
     tools.stored = reader; tools.userName = "ann"
-    if case let .token(t, expires, plan)? = Authenticator(folder, tools: tools).readSignIn() {
-        check(t == "sk-made-up-0000" && expires == Date(timeIntervalSince1970: 1_800_000_000) && plan == "max", "the reader's answer as it gave it")
+    if case let .signedIn(m)? = Authenticator(folder, tools: tools).readSignIn() {
+        check(m.keyHash8 == AuthFolder.sha8("sk-made-up-0000") && m.expiresAt == Date(timeIntervalSince1970: 1_800_000_000) && m.plan == "max",
+              "the reader's answer as it gave it")
+        check(!"\(m)".contains("made-up") && !m.expired(at: Date(timeIntervalSince1970: 1_799_999_999)) && m.expired(at: Date(timeIntervalSince1970: 1_800_000_000)),
+              "nothing of the key is in it; it has run out from its end on")
     } else { check(false, "Authenticator.readSignIn asks the app's reader") }
+    check(["sk-made-up-0000", "", "1234567", "123456789", "1234567g", "ABCDEF12"].allSatisfy { SignInMetadata(keyHash8: $0, expiresAt: nil, plan: nil) == nil },
+          "8 lowercase hex characters or nothing: a key can't be passed as its hash")
     check(reader.asked.count == 1 && reader.asked[0].0 == folder.path && reader.asked[0].1 == "ann",
           "the reader is asked once, for the folder and the tools' user name")
     // an app that never reads the store passes no reader: nothing is read, nothing is asked
@@ -858,8 +865,9 @@ do {
     for f in files {
         let s = (try? String(contentsOf: auth.appendingPathComponent(f), encoding: .utf8)) ?? ""
         let imports = s.split(separator: "\n").filter { $0.hasPrefix("import ") }.map { String($0.dropFirst(7)) }
-        check(Set(imports).isSubset(of: ["Foundation", "CryptoKit", "ProfileCore", "Runs"]),
-              "\(f): imports only Foundation, CryptoKit, ProfileCore and Runs (the one runner): \(imports)")
+        check(Set(imports).isSubset(of: ["Foundation", "CryptoKit", "ProfileCore", "Runs", "os"]),
+              "\(f): imports only Foundation, CryptoKit, os (its lock), ProfileCore and Runs (the one runner): \(imports)")
+        check(!s.contains("URLSession") && !s.contains("import Network"), "\(f): asks nothing of the network")
         check(!s.contains("Process()"), "\(f): starts no process of its own (Runs' Runner does)")
         for bad in ["print(", "NSLog", "Logger(", "os_log", "debugPrint", "dump("] { check(!s.contains(bad), "\(f): never logs or prints (\(bad))") }
         for bad in ["add-generic-password", "delete-generic-password", "SecItemAdd", "SecItemUpdate", "SecItemDelete"] {

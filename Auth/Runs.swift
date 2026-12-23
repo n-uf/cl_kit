@@ -7,7 +7,7 @@ import Foundation
 import Runs
 
 /// One `claude` run, as the runner gets it (the checks record it and run nothing).
-public struct ClaudeCommand: Equatable {
+public struct ClaudeCommand: Equatable, Sendable {
     public var executable: String
     public var arguments: [String]
     public var environment: [String: String]
@@ -21,7 +21,7 @@ public struct ClaudeCommand: Equatable {
 
 public enum AuthRun {
     /// Runs a command: its exit status, or nil when it couldn't start or ran out of time. Blocks: call off the main thread.
-    public typealias Runner = (ClaudeCommand) -> Int32?
+    public typealias Runner = @Sendable (ClaudeCommand) -> Int32?
 
     /// The renew run's arguments: a one-line prompt on Haiku, no session kept.
     public static let renewArguments = ["-p", "Reply with OK.", "--model", "haiku", "--no-session-persistence"]
@@ -39,7 +39,7 @@ public enum AuthRun {
     /// (`ownGroup`): past the command's timeout the whole group is asked to end, then killed after 5 seconds, so what `claude`
     /// started in it (a hook, an MCP server, a shell tool) goes with it. A normal end leaves the group alone
     /// (`killGroupOnEnd` false): whatever Claude Code leaves running then (an updater, say) is its own business.
-    public static func system(_ c: ClaudeCommand) -> Int32? {
+    @Sendable public static func system(_ c: ClaudeCommand) -> Int32? {
         Runs.Runner.run(Program(c.executable, c.arguments, environment: c.environment, timeout: c.timeout, grace: 5, ownGroup: true,
                                 killGroupOnEnd: false))?.status
     }
@@ -105,7 +105,7 @@ public enum SignInScript {
     /// window with it), the login's exit status (written when it ends), and a mark made when Claude Code says the person
     /// declined in the browser. With it, the script ends cleanly (0) when it is asked to end or after a login that ended
     /// well, and stays open after one that didn't.
-    public struct Watch: Equatable {
+    public struct Watch: Equatable, Sendable {
         public var pid: URL
         public var status: URL
         /// nil: Claude Code's errors aren't looked through (they go straight to the window).

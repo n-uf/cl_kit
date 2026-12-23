@@ -11,9 +11,9 @@ import Foundation
 import ProfileCore
 
 /// An account as one source names it. Never a token: ids, address, organisation and plan only.
-public struct SignedInAccount: Equatable, Hashable {
+public struct SignedInAccount: Equatable, Hashable, Sendable {
     /// Where it was read. `process` and `server` are verified; `record` is guessed.
-    public enum Origin: String, Codable { case process, server, record }
+    public enum Origin: String, Codable, Sendable { case process, server, record }
 
     public var accountID: String?          // Claude's accountUuid (a running process doesn't say it)
     public var email: String?
@@ -92,8 +92,8 @@ public struct SignedInAccount: Equatable, Hashable {
 /// The rule: a verified word (a running claude's own `initialize` account, or Anthropic's reply about the folder's
 /// stored sign-in) beats the record, which is only a guess. Numbers belong to the source that gave them: to the
 /// verified account, never moved to the record's when the two disagree.
-public struct FolderSignIn: Equatable {
-    public enum Verdict: String, Equatable {
+public struct FolderSignIn: Equatable, Sendable {
+    public enum Verdict: String, Equatable, Sendable {
         /// A verified source names it, and the record names the same seat (or nobody).
         case verified
         /// A verified source names the record's account (the same id or address), but only one of them names an
