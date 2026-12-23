@@ -17,6 +17,15 @@
 
 import Foundation
 
+/// What shows a hidden address: the one choice a view is given. Whatever it is, nothing else shows it (a keyboard highlight, a
+/// focus), and what ends a reveal is the same: the pointer leaving the address, or being cut off from it.
+public enum RevealTrigger: Sendable, Equatable {
+    /// The pointer on it (in a menu row: on the row).
+    case hover
+    /// A click on it; the pointer on it only turns into a pointing hand.
+    case click
+}
+
 public enum AddressText {
     /// What every hidden address is drawn as: a fixed, address-shaped run of letters. The same whatever the address
     /// (same length, same letters), so it carries nothing about the real one: no first letter, no length, no hash.

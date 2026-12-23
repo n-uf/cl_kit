@@ -6,9 +6,9 @@ import Foundation
 
 /// One account in a menu: its address (always whole, hidden or shown by AddressPrivacy when drawn), whether it is the
 /// account in use (the menu's tick), and a line of the app's own words under it.
-public struct MenuAccountRow: Equatable {
+public struct MenuAccountRow: Equatable, Sendable {
     /// How the row's leading column marks it, beside the tick of the account in use.
-    public enum Marker: Equatable {
+    public enum Marker: Equatable, Sendable {
         /// Nothing (the tick alone marks the account in use).
         case none
         /// A hollow lamp: an account standing by (cl_quick's standby look).
@@ -67,7 +67,7 @@ public struct MenuAccountRow: Equatable {
 
 /// Where a row's leading mark and its address stand, so the rows line up with what's above them in the app's menu (cl_quick's
 /// usage block, a profile menu's name column).
-public struct MenuRowColumns: Equatable {
+public struct MenuRowColumns: Equatable, Sendable {
     /// The mark's left edge (the tick's right edge sits just before `addressX` instead).
     public var markerX: CGFloat
     /// The address's (and the prefix's, the second line's) left edge.

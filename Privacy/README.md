@@ -1,7 +1,7 @@
 # AddressPrivacy
 
 Hiding an account address on screen, shared by cl_quick and cl_audit. Self-contained: it imports no other module of ours (not
-even ProfileCore), Swift 5 language mode, macOS 13. Built from cl_kit, vendored by cl_audit and cl_quick; it came from
+even ProfileCore), Swift 6 language mode, macOS 13, usable in an app extension. Built from cl_kit, vendored by cl_audit and cl_quick; it came from
 cl_quick's `Shared/AddressPrivacy/`.
 
 One rule: **a hidden address is never the real address under a blur, a mask or a first letter.** A Gaussian blur over the real
@@ -10,7 +10,24 @@ keeps the first letter, a length band and the domain. What is drawn instead is o
 (`abcdefghijkl@mnopqrst.com`, blurred where a context can blur), and what goes in a sentence is the fixed words
 `hidden address`: the same for every address, never made from one (no letter, no length, no hash, no domain). The real
 address appears only on an explicit reveal: a click on it, a "peek" the app asks for, or the app's setting turned off. The
-pointer being on it shows nothing.
+pointer being on it shows nothing, unless the app chose the pointer as what shows it (below).
+
+## What shows it: `RevealTrigger`
+
+Every view takes `revealTrigger:`, the one choice of what shows a hidden address:
+
+- `.click` (the default of `BlurredAddress` and `AddressLabel`): a click on it. The pointer on it only turns into a hand.
+- `.hover` (the default of MenuRows' row): the pointer coming onto it. No click handling and no hand: a click is the parent's.
+
+What ends a reveal is the same for both: the pointer leaving, a cut-off (below), the view or the address changing. A pointer cut
+off where it rests shows nothing more until it has left and come back, and neither does one that rests where an alert's label
+appears. What follows is written for `.click`.
+
+## The setting is one object, passed in or shared
+
+`AddressPrivacy` is on the main actor. An app makes its own and hands it to each view (`privacy:`), so a check or a second window
+can have another one; a view given none uses `AddressPrivacy.shared`. The plain forms (`AddressText`) take the setting as a value
+and work on any thread.
 
 Built by `scripts/modules.sh` (`kit_build_privacy`) as its own static library (`libAddressPrivacy.a`, module
 `AddressPrivacy`): Foundation, AppKit, CoreImage, Combine and SwiftUI only. `Checks/run.sh addressprivacy` is its own suite (in
@@ -145,7 +162,8 @@ of the app's setting; `blur:` is a test override, and `surroundings` swaps what 
 
 **A menu row** (`NSMenuItem.view`): draw with an `AddressInk`; the row is "readable" while the menu highlights it
 (`enclosingMenuItem?.isHighlighted`) or the blur is off. Its item's title and accessibility label come from `sentence`/`short`.
-A click on a menu item fires the item, so a menu row keeps this highlight reveal (the pointer on the lit row), not a click.
+A click on a menu item fires the item, so a row drawn this way keeps the highlight reveal (the pointer on the lit row). MenuRows'
+`MenuAccountRowView` does both: with `revealTrigger: .click` it takes the click on the address itself.
 
 ## What the checks hold, for every form
 

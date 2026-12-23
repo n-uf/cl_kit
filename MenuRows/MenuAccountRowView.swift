@@ -13,6 +13,10 @@
 //   flag: a menu that closed or scrolled leaves nothing behind). Only the pointer on the row reveals it, resting or moving;
 //   a keyboard highlight or type-ahead alone lights the row but never does. Its room is the stand-in's width whatever the
 //   address, so nothing moves on a reveal and an address's length is never in the position of the words after it.
+// - With `revealTrigger: .click` the pointer on the row shows nothing but a pointing hand over the blurred address: a click on
+//   it shows it and the menu stays open; it is hidden again when the pointer leaves the address, when the row's light goes, when
+//   the menu closes and when the pointer is cut off (AddressPrivacy.hoverEnded). A click on an address that reads already, or
+//   anywhere else on the row, Return and VoiceOver's press are the row's action, as ever.
 // - Its title (the menu's type-ahead) and its VoiceOver label hold the sentence form: "hidden address" in the address's
 //   place, the same for every account; any of the app's words that names an address is "hidden address" too.
 // - Compact: one line (two with a note), a native item's highlight, no stripe on any edge.
@@ -33,9 +37,12 @@ public final class MenuAccountRowView: NSView {
     /// The stand-in, the room, the line's height and the width all follow it, so at one size every hidden address takes the
     /// same room.
     public let addressFont: NSFont
-    /// For pictures: drawn as if the menu lit the row with the pointer on it (the address sharp).
+    /// What shows the hidden address: the pointer on the row (`.hover`, the default), or a click on the address (`.click`).
+    public let revealTrigger: RevealTrigger
+    private let privacy: AddressPrivacy
+    /// For pictures: drawn as if the menu lit the row with the pointer on it (the address sharp, when the pointer shows it).
     public var highlighted = false { didSet { needsDisplay = true } }
-    /// A test override of the setting (nil: the app's, AddressPrivacy.shared); it reaches what is drawn, written and spoken,
+    /// A test override of the setting (nil: `privacy`'s); it reaches what is drawn, written and spoken,
     /// and the item's title follows it.
     public var blur: Bool? { didSet { refresh() } }
 
@@ -71,7 +78,13 @@ public final class MenuAccountRowView: NSView {
     static func w(_ s: String, _ f: NSFont) -> CGFloat { ceil((s as NSString).size(withAttributes: [.font: f]).width) }
 
     private let ink: AddressInk
-    private var menuEnd: NSObjectProtocol?
+    /// A notification's observer, let go with the row.
+    private final class Observer {
+        private let token: any NSObjectProtocol
+        init(_ token: any NSObjectProtocol) { self.token = token }
+        deinit { NotificationCenter.default.removeObserver(token) }
+    }
+    private var menuEnd: Observer?
     /// This row's address line, for its `addressFont`.
     public var lineH: CGFloat { Self.lineH(addressFont) }
     /// Where this row's second line starts.
@@ -79,9 +92,12 @@ public final class MenuAccountRowView: NSView {
 
     // MARK: making one
 
+    /// `privacy`: the app's own setting, or the shared one.
     public init(row: MenuAccountRow, columns: MenuRowColumns = .standard, addressFont: NSFont = MenuAccountRowView.font,
-                pick: @escaping () -> Void) {
+                revealTrigger: RevealTrigger = .hover, privacy: AddressPrivacy = .shared, pick: @escaping () -> Void) {
         self.row = row; self.columns = columns; self.addressFont = addressFont; self.pick = pick
+        self.revealTrigger = revealTrigger; self.privacy = privacy
+        gate = AddressRevealGate(seen: privacy.hoverEnded)
         ink = AddressInk(font: addressFont)
         super.init(frame: .zero)
         frame = NSRect(x: 0, y: 0, width: naturalWidth, height: height)
@@ -91,24 +107,26 @@ public final class MenuAccountRowView: NSView {
         setAccessibilityEnabled(row.enabled)
         setAccessibilitySelected(row.inUse)
         // the row's menu closed: nothing sharp left behind (a menu item's view has a window only while the menu shows)
-        menuEnd = NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main) {
+        menuEnd = Observer(NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main) {
             [weak self] note in
+            let which = (note.object as AnyObject?).map(ObjectIdentifier.init)
             MainActor.assumeIsolated {
-                guard let self, let menu = note.object as? NSMenu, menu === self.enclosingMenuItem?.menu else { return }
+                guard let self, let menu = self.enclosingMenuItem?.menu, ObjectIdentifier(menu) == which else { return }
                 self.forgetPointer()
             }
-        }
+        })
     }
     required init?(coder: NSCoder) { fatalError("not from a nib") }
-    deinit { if let menuEnd { NotificationCenter.default.removeObserver(menuEnd) } }
 
     /// The menu item for a row: the row as its view, the account in use ticked (the item's state says it too), a title and
     /// an action of its own for the menu's type-ahead and Return. A disabled row has no action.
     /// The caller may put its own `representedObject` or `tag` on it; the row keeps its handler in `target`.
     public static func item(_ row: MenuAccountRow, columns: MenuRowColumns = .standard,
                             addressFont: NSFont = MenuAccountRowView.font, blur: Bool? = nil,
+                            revealTrigger: RevealTrigger = .hover, privacy: AddressPrivacy = .shared,
                             pick: @escaping () -> Void) -> NSMenuItem {
-        let view = MenuAccountRowView(row: row, columns: columns, addressFont: addressFont, pick: pick)
+        let view = MenuAccountRowView(row: row, columns: columns, addressFont: addressFont, revealTrigger: revealTrigger,
+                                      privacy: privacy, pick: pick)
         let item = NSMenuItem(title: "", action: row.enabled ? #selector(MenuAccountRowView.fire) : nil, keyEquivalent: "")
         item.target = view                       // (the item keeps its view, so its target lives as long as it does)
         item.isEnabled = row.enabled
@@ -122,7 +140,7 @@ public final class MenuAccountRowView: NSView {
     // MARK: what it says
 
     /// Whether the address is hidden now: the override, or the app's setting.
-    public var blurred: Bool { blur ?? AddressPrivacy.shared.blur }
+    public var blurred: Bool { blur ?? privacy.blur }
     /// The app's words as the row draws and speaks them: as given, but while addresses are hidden any word in them that is
     /// an address or an account id (`namesAccount`) becomes "hidden address" ("Switch to hidden address"). Words are split
     /// at any white space (a no-break space too), and the spaces between them are kept as they were. The app's rule is to
@@ -209,7 +227,7 @@ public final class MenuAccountRowView: NSView {
     public var lit: Bool { row.enabled && (highlighted || (menuLit ?? (enclosingMenuItem?.isHighlighted == true))) }
     /// A check's stand-in for the menu's highlight (nil: the item's own): lit as by the arrow keys. Set with
     /// `standInMenuLit(_:)`.
-    public internal(set) var menuLit: Bool? { didSet { needsDisplay = true } }
+    public internal(set) var menuLit: Bool? { didSet { endUnlitReveal(); needsDisplay = true } }
     /// A check stands in for the menu's highlight, as the arrow keys give it (true: lit, false: not, nil: the item's own
     /// again), so an app can check that arrowing away and back reveals nothing. Dropped, like the pointer's stand-in, when
     /// the row leaves its window or its menu closes.
@@ -223,8 +241,15 @@ public final class MenuAccountRowView: NSView {
     }
     /// A check's stand-in for the mouse (nil: the real pointer). Dropped when the row leaves its window or its menu closes.
     public private(set) var pointerStandIn: Bool?
-    /// The address is drawn readable: lit with the pointer on it (or lit for a picture), or addresses aren't hidden.
-    public var sharp: Bool { (lit && (highlighted || pointerOn)) || !blurred }
+    /// The address is drawn readable: lit, and shown by the row's trigger (the pointer on the row, or lit for a picture; or a
+    /// click on the address), or addresses aren't hidden.
+    public var sharp: Bool {
+        guard blurred else { return true }
+        switch revealTrigger {
+        case .hover: return lit && (highlighted || pointerOn)
+        case .click: return lit && shownByClick
+        }
+    }
     /// The address text drawn now: its own while sharp, else the stand-in (never any part of the address).
     public var drawnAddress: String { row.isAdd ? "" : AddressText.drawn(address: row.address, revealed: sharp, blur: true) }
 
@@ -234,13 +259,58 @@ public final class MenuAccountRowView: NSView {
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
+        var options: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeAlways, .inVisibleRect]
+        if revealTrigger == .click { options.formUnion([.mouseMoved, .cursorUpdate]) }
+        addTrackingArea(NSTrackingArea(rect: .zero, options: options, owner: self, userInfo: nil))
     }
     // (the pointer is asked of the window when drawing: entering and leaving only redraw)
-    public override func mouseEntered(with e: NSEvent) { needsDisplay = true }
-    public override func mouseExited(with e: NSEvent) { needsDisplay = true }
+    public override func mouseEntered(with e: NSEvent) { hover(at: convert(e.locationInWindow, from: nil)); needsDisplay = true }
+    public override func mouseMoved(with e: NSEvent) { hover(at: convert(e.locationInWindow, from: nil)) }
+    public override func cursorUpdate(with e: NSEvent) { hover(at: convert(e.locationInWindow, from: nil)) }
+    public override func mouseExited(with e: NSEvent) { hover(at: nil); needsDisplay = true }
     public override func mouseUp(with e: NSEvent) {
-        if bounds.contains(convert(e.locationInWindow, from: nil)) { press() }
+        let p = convert(e.locationInWindow, from: nil)
+        if bounds.contains(p) { click(at: p) }
+    }
+
+    // MARK: shown by a click (`revealTrigger: .click`)
+
+    private var gate: AddressRevealGate
+    private var shownByClick: Bool { gate.isOn(at: privacy.hoverEnded) }
+    /// The pointing hand is over the blurred address (the one hint that it can be clicked).
+    public private(set) var handShown = false
+
+    /// Where the address is: its room, on the row's first line.
+    public var addressRect: NSRect { NSRect(x: addressX, y: 0, width: room, height: lineH) }
+    /// (with 3 pt around it)
+    private func onAddress(_ p: NSPoint) -> Bool { !row.isAdd && addressRect.insetBy(dx: -3, dy: -3).contains(p) }
+
+    /// The pointer at a point of the row (nil: it left). It shows nothing but the hand over a blurred address; leaving the
+    /// address hides it again. Nothing with `.hover`, where the pointer is asked of the window as the row is drawn.
+    public func hover(at p: NSPoint?) {
+        guard revealTrigger == .click else { return }
+        let over = p.map(onAddress) ?? false
+        if !over, shownByClick { gate.pointerLeft(); needsDisplay = true }
+        hand(over && row.enabled && blurred && !shownByClick)
+    }
+
+    /// A click at a point of the row: on a blurred address with `.click` it shows it and the menu stays open; anywhere else, or
+    /// on an address that reads already, it is the row's own (`press`). Nothing while disabled.
+    public func click(at p: NSPoint) {
+        guard row.enabled else { return }
+        guard revealTrigger == .click, blurred, !shownByClick, onAddress(p) else { return press() }
+        gate.click(counter: privacy.hoverEnded)
+        hand(false)
+        needsDisplay = true
+    }
+
+    /// The row's light has gone (the arrow keys moved on): a click's reveal goes with it, so the light coming back shows nothing.
+    private func endUnlitReveal() { if revealTrigger == .click, !lit { gate.reset() } }
+
+    // (set, not pushed: in a menu nothing says for sure when to pop it; AppKit puts its own back outside the menu)
+    private func hand(_ on: Bool) {
+        if on { NSCursor.pointingHand.set() } else if handShown { NSCursor.arrow.set() }
+        handShown = on
     }
 
     /// Leaving its window (the menu closed): forget any stand-in for the pointer.
@@ -249,7 +319,7 @@ public final class MenuAccountRowView: NSView {
         if window == nil { forgetPointer() }
     }
     /// The menu closed or the row left its window: no stand-in for the pointer, nothing sharp left behind.
-    func forgetPointer() { pointerStandIn = nil; menuLit = nil; needsDisplay = true }
+    func forgetPointer() { gate.reset(); hand(false); pointerStandIn = nil; menuLit = nil; needsDisplay = true }
 
     // MARK: acting
 
@@ -273,6 +343,7 @@ public final class MenuAccountRowView: NSView {
     // MARK: drawing
 
     public override func draw(_ dirty: NSRect) {
+        endUnlitReveal()                         // (the menu redraws a row as its light comes and goes)
         let on = lit
         if on {
             NSColor.selectedContentBackgroundColor.setFill()
