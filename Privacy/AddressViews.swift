@@ -21,6 +21,10 @@ import AppKit
 /// ends the reveal at once: there pass `clickable: false` (no click handling, no cursor, the click reaches the parent; the
 /// address stays blurred unless `revealed`). With the blur off the view is plain text with no click handling and no cursor.
 ///
+/// `revealTrigger: .hover` is the other rule, for an app that shows an address as the pointer comes onto it: then the pointer
+/// shows it and its leaving hides it; there is no click handling and no hand (every click is the parent's), and a pointer cut
+/// off with no exit has to come onto it again.
+///
 /// Layout: the view is as wide as the STAND-IN, whatever the address (`reserve`; false where the text flows, in a sentence,
 /// where it is as wide as what it draws). A revealed address longer than that is truncated, a shorter one leaves room: its
 /// length is never in a neighbour's position.
@@ -28,8 +32,8 @@ import AppKit
 /// Accessibility: the view is an element of its own, labelled "hidden address" (the address itself while the blur is off);
 /// what is around it stays readable. A reveal never changes the label.
 ///
-/// `blur`: a test override of the setting (nil: the app's, AddressPrivacy.shared); it reaches what is drawn and what is
-/// spoken. The font, weight and colour are the caller's.
+/// `blur`: a test override of the setting (nil: `privacy`'s, AddressPrivacy.shared unless the app passes its own); it reaches
+/// what is drawn and what is spoken. The font, weight and colour are the caller's.
 public struct BlurredAddress: View {
     public let address: String
     public var size: CGFloat
@@ -40,15 +44,20 @@ public struct BlurredAddress: View {
     /// `revealed`; the caller decides. Default true.
     public var clickable: Bool
     public var blur: Bool?
-    @State private var gate = AddressRevealGate()
+    public var revealTrigger: RevealTrigger
+    @State private var gate = AddressRevealGate(seen: 0)
     @State private var handShown = false
     @State private var pointerInside = false
-    @ObservedObject private var privacy = AddressPrivacy.shared
+    @ObservedObject private var privacy: AddressPrivacy
 
     public init(address: String, size: CGFloat = 12.5, revealed: Bool = false, reserve: Bool = true, clickable: Bool = true,
-                blur: Bool? = nil) {
+                blur: Bool? = nil, revealTrigger: RevealTrigger = .click, privacy: AddressPrivacy = .shared) {
         self.address = address; self.size = size; self.revealed = revealed; self.reserve = reserve; self.clickable = clickable; self.blur = blur
+        self.revealTrigger = revealTrigger; self.privacy = privacy
     }
+
+    /// A click on it now shows or hides it.
+    private var takesClicks: Bool { blurred && clickable && revealTrigger == .click }
 
     /// Whether the address is blurred now: the override, or the app's setting.
     public var blurred: Bool { blur ?? privacy.blur }
@@ -78,7 +87,7 @@ public struct BlurredAddress: View {
         if on, !handShown { NSCursor.pointingHand.push(); handShown = true }
         if !on, handShown { NSCursor.pop(); handShown = false }
     }
-    private func syncHand(inside: Bool? = nil) { hand((inside ?? pointerInside) && blurred && clickable) }
+    private func syncHand(inside: Bool? = nil) { hand((inside ?? pointerInside) && takesClicks) }
 
     public var body: some View {
         let text = Text(Self.drawn(address: address, readable: readable, blur: blurred)).lineLimit(1).truncationMode(.tail)
@@ -95,16 +104,17 @@ public struct BlurredAddress: View {
         }
         .contentShape(Rectangle())
         // a click shows (or hides) it, and goes no further; blur off: no click handling at all
-        .gesture(TapGesture().onEnded { gate.click() }, including: blurred && clickable ? .all : .none)
+        .gesture(TapGesture().onEnded { gate.click(counter: privacy.hoverEnded) }, including: takesClicks ? .all : .none)
         .onHover { inside in
             pointerInside = inside
-            if !inside { gate.pointerLeft() }
+            if !inside { gate.pointerLeft() } else if revealTrigger == .hover, blurred { gate.pointerCame(counter: privacy.hoverEnded) }
             syncHand(inside: inside)
         }
         .onChange(of: privacy.hoverEnded) { gate.sync($0); pointerInside = false; syncHand(inside: false) }
         // (the new value is the one handed in: the closure's own `blurred` and `clickable` may still be the old body's)
-        .onChange(of: blurred) { on in if !on { gate.reset() }; hand(pointerInside && on && clickable) }
-        .onChange(of: clickable) { on in if !on { gate.reset() }; hand(pointerInside && blurred && on) }
+        .onChange(of: blurred) { on in if !on { gate.reset() }; hand(pointerInside && on && clickable && revealTrigger == .click) }
+        .onChange(of: clickable) { on in if !on { gate.reset() }; hand(pointerInside && blurred && on && revealTrigger == .click) }
+        .onChange(of: revealTrigger) { new in gate.reset(); hand(pointerInside && blurred && clickable && new == .click) }
         .onChange(of: address) { _ in gate.reset() }
         .onDisappear { pointerInside = false; syncHand(inside: false); gate.reset() }
         .transaction { $0.animation = nil }

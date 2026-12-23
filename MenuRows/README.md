@@ -2,7 +2,7 @@
 
 One account row for a menu bar menu, shared by cl_quick and cl_audit: the account's address (through AddressPrivacy), a
 line of the app's own words under it, and the tick for the account in use. It imports AddressPrivacy only (and Apple's
-Foundation and AppKit), holds no rule of its own, names no app and never logs; nothing of ours imports it. Swift 5
+Foundation and AppKit), holds no rule of its own, names no app and never logs; nothing of ours imports it. Swift 6
 language mode, macOS 13. (Its usage line, `MenuUsageLine`, and `MenuRowWords` went in 26.11.10: no app used them.)
 
 Built by `scripts/modules.sh` (`kit_build_menurows OUT`, after `kit_build_privacy` into the same OUT; link with
@@ -22,6 +22,10 @@ Built by `scripts/modules.sh` (`kit_build_menurows OUT`, after `kit_build_privac
   moving); a keyboard highlight or type-ahead alone lights the row but never does, and nothing is remembered once the
   menu closes or scrolls. Its room is the stand-in's whatever the address, so nothing moves on a reveal and an address's
   length is never in the tag's position.
+- **Shown by a click instead.** `revealTrigger: .click` (on the view and on `item`): the pointer on the row shows nothing but a
+  hand over the blurred address; a click on it shows it and the menu stays open. It is hidden again when the pointer leaves the
+  address, the row's light goes, the menu closes or the pointer is cut off. A click on an address that reads already, or anywhere
+  else on the row, Return and VoiceOver's press do the row's action. An app needs no view of its own around the row for this.
 - **Words.** `prefix` before the address and `tag` after it (smaller), the `hint` at the right while lit, a `note` under
   it: all the app's words. The app's rule is to put no address in them; while addresses are
   hidden, any word in them that is an address or an account id is drawn and spoken as `hidden address` anyway (a date such
