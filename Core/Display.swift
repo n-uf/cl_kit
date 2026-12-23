@@ -23,9 +23,9 @@
 
 import Foundation
 
-public struct ProfileDisplay: Equatable {
+public struct ProfileDisplay: Equatable, Sendable {
     /// The sign-in that reads the numbers.
-    public enum SignIn: Equatable {
+    public enum SignIn: Equatable, Sendable {
         case ok
         case expired
         case signedOut
@@ -34,7 +34,7 @@ public struct ProfileDisplay: Equatable {
     }
 
     /// Why no numbers show.
-    public enum NoNumbers: Equatable {
+    public enum NoNumbers: Equatable, Sendable {
         /// Nothing read yet, or nothing left (every limit's reset has passed).
         case notRead
         case expired, signedOut
@@ -47,7 +47,7 @@ public struct ProfileDisplay: Equatable {
     }
 
     /// How old the numbers are, for drawing them.
-    public enum Tier: Equatable {
+    public enum Tier: Equatable, Sendable {
         /// They act (a full limit is full).
         case fresh
         /// Only last known: drawn as usual, but a full limit may not act.
@@ -57,7 +57,7 @@ public struct ProfileDisplay: Equatable {
     }
 
     /// The one key the profile's sign-in needs.
-    public enum Key: Equatable {
+    public enum Key: Equatable, Sendable {
         /// Log in again (the profile's own account: the folder's, or, when the caller passes a clash, the one the profile
         /// has in use).
         case logIn
@@ -66,7 +66,7 @@ public struct ProfileDisplay: Equatable {
     }
 
     /// The one line of state.
-    public enum Line: Equatable {
+    public enum Line: Equatable, Sendable {
         /// The numbers' account couldn't be confirmed.
         case unconfirmed
         case split(Headline.Split)
@@ -75,7 +75,7 @@ public struct ProfileDisplay: Equatable {
     }
 
     /// Another profile has the sign-in's account in use: that profile has the numbers.
-    public struct Clash: Equatable {
+    public struct Clash: Equatable, Sendable {
         /// That profile's id; nil when the caller's record doesn't name it (then only its name is known).
         public var id: String?
         public var name: String
@@ -116,7 +116,7 @@ public struct ProfileDisplay: Equatable {
 
     /// The full limit that holds the profile back at `now`, the moment it is drawn: `full` until its reset passes (a value
     /// made a little earlier never counts down past the reset).
-    public func full(now: Date) -> FullLimit? { full.flatMap { Freshness.passed($0.resets, now: now) ? nil : $0 } }
+    public func full(now: Date) -> FullLimit? { full.flatMap { LimitRules.passed($0.resets, now: now) ? nil : $0 } }
 
     /// Drawn grey: old numbers, or none at all.
     public var grey: Bool { tier == .stale || usage == nil }
@@ -165,7 +165,7 @@ public struct ProfileDisplay: Equatable {
             tier = old ? .stale : .lastKnown
         }
         let full = answer.acts ? usage.flatMap { u in
-            AtLimit.blocker(fiveHour: u.fiveHour, fiveHourResets: u.fiveHourResets, weekly: u.weekly, weeklyResets: u.weeklyResets, now: now)
+            LimitRules.blocker(fiveHour: u.fiveHour, fiveHourResets: u.fiveHourResets, weekly: u.weekly, weeklyResets: u.weeklyResets, now: now)
         } : nil
         let lamp = inUse && (answer.split != nil || (clash == nil && sign == .ok && !otherAccount))
         let key: Key? = otherAccount || clash != nil || sign == .expired || sign == .signedOut ? .logIn
@@ -177,9 +177,9 @@ public struct ProfileDisplay: Equatable {
         let ours = answer.signedIn && !answer.otherReading && (answer.split == nil || answer.splitShowsNumbersOwner)
         // `dated`: a full number with no reset is left out first (it can't be said to still hold), so it never hides a dated one
         func held(dated: Bool) -> HeldBack? {
-            func n(_ p: Double?, _ r: Date?) -> Double? { dated && AtLimit.isFull(p) && r == nil ? nil : p }
-            return AtLimit.heldBack(fiveHour: n(read?.fiveHour, read?.fiveHourResets), fiveHourResets: read?.fiveHourResets,
-                                    weekly: n(read?.weekly, read?.weeklyResets), weeklyResets: read?.weeklyResets, refusal: refusal, now: now)
+            func n(_ p: Double?, _ r: Date?) -> Double? { dated && LimitRules.isFull(p) && r == nil ? nil : p }
+            return LimitRules.heldBack(fiveHour: n(read?.fiveHour, read?.fiveHourResets), fiveHourResets: read?.fiveHourResets,
+                                       weekly: n(read?.weekly, read?.weeklyResets), weeklyResets: read?.weeklyResets, refusal: refusal, now: now)
         }
         let heldBack: HeldBack? = !ours ? nil
             : answer.acts ? held(dated: false)

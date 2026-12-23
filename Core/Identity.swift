@@ -8,7 +8,7 @@ import Foundation
 
 /// A Claude account seat: an account in an organisation. Usage limits belong to it, so a personal plan and a team
 /// seat on the same email are two seats. Every set-up profile is linked to exactly one, and no two profiles share one.
-public struct Seat: Codable, Equatable, Hashable {
+public struct Seat: Codable, Equatable, Hashable, Sendable {
     public var account: String            // Claude's accountUuid
     public var organization: String?      // its organizationUuid (nil when Claude recorded none)
     public var email: String?             // shown only; checks compare the ids
@@ -29,7 +29,7 @@ public struct Seat: Codable, Equatable, Hashable {
 }
 
 /// An account and organisation by their ids only, as a record of a switch keeps them (no organisation is "").
-public struct SeatID: Codable, Equatable, Hashable {
+public struct SeatID: Codable, Equatable, Hashable, Sendable {
     public var account: String
     public var organization: String
 
@@ -53,10 +53,10 @@ public struct SeatID: Codable, Equatable, Hashable {
 /// Who an account is, as far as one source knows: its id when the source gives one (a sign-in record does; a running
 /// claude process's own account says only its address and organisation), and where that came from. Two identities are
 /// the same account by their ids when both have one, else by address and organisation.
-public struct AccountIdentity: Equatable, Hashable {
+public struct AccountIdentity: Equatable, Hashable, Sendable {
     /// Where an identity came from: said by the running claude process itself, or guessed from a file (a folder's
     /// .claude.json, a saved record), which can be stale.
-    public enum Source: String, Codable { case verified, guessed }
+    public enum Source: String, Codable, Sendable { case verified, guessed }
 
     public var account: String?
     public var email: String?
@@ -134,7 +134,7 @@ public struct AccountIdentity: Equatable, Hashable {
 }
 
 /// How two accounts compare (AccountIdentity.compare, the one seat comparison).
-public enum SeatMatch: String, Equatable {
+public enum SeatMatch: String, Equatable, Sendable {
     /// The same seat: the same account in the same organisation (or none named on either side).
     case seat
     /// The same account (its id, or its address), but an organisation only one side names: maybe another seat on it.
