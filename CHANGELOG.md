@@ -3,7 +3,7 @@
 All notable changes to cl_kit are listed here, newest first. Calendar versions, `YY.M.R`, tagged `vYY.M.R` (see README ▸
 Versions and release).
 
-## Unreleased
+## 26.12.5
 
 **ClaudeAuth: a stopped sign-in's slow window no longer stays open or gets in the next sign-in's way.** No public name
 changes. **cl_audit and cl_quick must take the release together.**
