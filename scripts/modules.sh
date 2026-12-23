@@ -22,6 +22,12 @@
 #
 #   MenuRows     MenuRows/*.swift   Foundation, AppKit: one account row of a menu
 #
+# and the one that calls agent-usage's C library, compiled against a copy of its header (CAgentUsageV2/); an app's own link gives it the
+# library:
+#
+#   AgentUsageExchange  Exchange/*.swift  imports ProfileCore, SafeFS, ClaudeAuth and AppLifecycle: the readings this user's programs share.
+#                                    With the library's minimal variant, or the consumer one
+#
 #   kit_build OUT [swiftc flags...]                        builds the six layers into OUT (-O, -Onone, -enable-testing are the caller's)
 #   kit_link OUT                                           prints the flags that link them, one per line
 #   kit_build_privacy OUT [swiftc flags...]                builds AddressPrivacy into OUT
@@ -31,7 +37,10 @@
 #   kit_menurows_link OUT                                  prints the flags that link it, one per line: put them BEFORE
 #                                                          kit_privacy_link's (a static library comes before the ones it
 #                                                          needs)
-#   kit_sources Core|SafeFS|Run|Auth|Hooks|Lifecycle|Privacy|MenuRows [left-out names...]  prints a module's source files, one per line
+#   kit_build_exchange OUT [swiftc flags...]               builds AgentUsageExchange into OUT, which must already hold the six layers
+#   kit_exchange_link OUT LIBRARY                          prints the flags that link it with agent-usage's LIBRARY (the .a file), one per
+#                                                          line: put them BEFORE kit_link's
+#   kit_sources Core|SafeFS|Run|Auth|Hooks|Lifecycle|Privacy|MenuRows|Exchange [left-out names...]  prints a module's source files, one per line
 #
 # Every module: Swift 6 language mode, macOS 13, arm64. Needs $kit_root only if this file isn't in <kit>/scripts/.
 
@@ -87,3 +96,15 @@ kit_build_menurows() {
 }
 
 kit_menurows_link() { printf '%s\n' -I "$1" -L "$1" -lMenuRows; }
+
+# (one copy of the headers beside the modules: whoever imports a module finds what it was compiled against)
+kit_headers() { rm -rf "$2/$1"; mkdir -p "$2/$1"; cp "$kit_root/$1"/*.h "$kit_root/$1/module.modulemap" "$2/$1/"; }
+
+kit_build_exchange() {
+  local out="$1"; shift
+  [ -f "$out/libAppLifecycle.a" ] || { echo "kit_build_exchange: no layers in $out (kit_build first)" >&2; return 1; }
+  kit_headers CAgentUsageV2 "$out"
+  kit_module AgentUsageExchange Exchange "$out" "$@" -package-name cl_kit
+}
+
+kit_exchange_link() { printf '%s\n' -I "$1" -L "$1" -lAgentUsageExchange "$2"; }
