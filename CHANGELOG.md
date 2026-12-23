@@ -3,7 +3,7 @@
 All notable changes to cl_kit are listed here, newest first. Calendar versions, `YY.M.R`, tagged `vYY.M.R` (see README ▸
 Versions and release).
 
-## Unreleased: cl_kit 2.0
+## 26.12.6
 
 **A SwiftPM package in the Swift 6 language mode, five new modules, and one place left that can carry a token.** The swiftc build
 (`scripts/modules.sh`) and every suite stay while the apps move over.
