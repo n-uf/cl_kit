@@ -176,6 +176,24 @@ import Testing
         #expect(quiet.refresh == .noSource && home.runs == runs && home.files("own").isEmpty)
     }
 
+    /// One that writes nothing, asked without a seat: what is known of the folder's own, or that there is nothing to ask. Never an error.
+    @Test func aReadOnlyAskFindsItsSeatItself() async throws {
+        let home = try Home(), p = Person(), e = exchange(home), proof = try await proven(e, home, p), quiet = exchange(home, readOnly: true), claude = try home.claude(as: p)
+        _ = try await e.publish(#require(.claude(proof.seat, meters: meters, at: noon - 60)), verifiedBy: proof)
+        let written = home.files("own"), folder = try home.sign("work", p)
+        let r = try await quiet.refresh(.init(.claudeCode(claude: claude, folder: folder)))
+        #expect(r.refresh == .noSource && r.seatKey == proof.seat && r.window(UsageWindow.weekly)?.ageSeconds == 60 && r.published == nil)
+        #expect(try await r == quiet.refresh(.init(.claudeCode(claude: claude, folder: folder), seat: proof.seat)), "as when the seat is named")
+        // a folder that is signed out, and the products whose seat only their own source can tell
+        for (source, product) in [(RefreshRequest.Source.claudeCode(claude: claude, folder: try home.sign("out", nil)), Product.claude),
+                                  (.codexSessions(folder: nil), .codex), (.antigravity(agy: "/nonexistent/agy"), .antigravity)] {
+            let none = try await quiet.refresh(.init(source))
+            #expect(none.refresh == .noSource && none.product == product && none.seatKey == nil && none.snapshot == nil && none.checks.isEmpty && none.asOf.date == noon && none.resultVersion == r.resultVersion)
+            #expect(try Wire.decode(UsageResult.self, Data(Wire.text(none).utf8)) == none)
+        }
+        #expect(home.runs == 0 && home.files("own") == written)
+    }
+
     // MARK: locks
 
     @Test func theLockIsWhereTheLibraryTakesIt() async throws {

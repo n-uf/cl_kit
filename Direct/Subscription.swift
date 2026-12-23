@@ -75,7 +75,7 @@ public enum SubscriptionPrice: Codable, Equatable, Sendable {
     private enum Key: String, CodingKey { case notBilled, amount, currency, interval, quantity }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: Key.self)
-        if c.contains(.notBilled) { self = .notBilled; return }
+        if try c.decodeIfPresent(Bool.self, forKey: .notBilled) == true { self = .notBilled; return }
         self = .amount(try c.decode(ExactDecimal.self, forKey: .amount), currency: try c.decodeIfPresent(String.self, forKey: .currency),
                        interval: try c.decodeIfPresent(String.self, forKey: .interval), quantity: try c.decodeIfPresent(Int.self, forKey: .quantity))
     }

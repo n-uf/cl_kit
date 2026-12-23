@@ -56,15 +56,36 @@ program() {
   swiftc -swift-version 6 -parse-as-library -target "$kit_target" -package-name probe -I "$work/m" -o "$work/$name" "$work/$name.swift" "$@" "${flags[@]}" > "$work/log" 2>&1
 }
 
+# security_calls ARCHIVE...: what they call of the Security framework, one a line; not 0 when their symbols can't be read. nm's word is
+# taken whole, then searched: under pipefail a `nm | grep -q` that finds one early breaks nm's pipe, and that would read as "none"
+security_calls() {
+  local undefined
+  undefined="$(nm -u "$@" 2>/dev/null)" && [ -n "$undefined" ] || return 1
+  grep -E '_(OBJC_CLASS_\$_)?(Sec[A-Z]|kSec)' <<<"$undefined" || [ $? -eq 1 ]
+}
+
+# an archive that calls it, the name before more others than a pipe holds
+plant_security_call() {
+  local n; n="$(seq 10000 14000)"
+  { echo 'void SecItemCopyMatching(void);'; sed 's/.*/void zz_a_name_that_only_fills_the_pipe_&(void);/' <<<"$n"
+    echo 'void planted(void) { SecItemCopyMatching();'; sed 's/.*/zz_a_name_that_only_fills_the_pipe_&();/' <<<"$n"; echo '}'; } > "$work/planted.c"
+  clang -c -o "$work/planted.o" "$work/planted.c" && ar rcs "$work/planted.a" "$work/planted.o"
+}
+
 split() {
-  local extra calls
+  local extra calls security
   if cmp -s "$kit/CAgentUsageV2/agent_usage.h" "$kit/CAgentUsageDirect/agent_usage.h"; then pass "headers: one agent_usage.h"; else fail "headers: two versions of agent_usage.h"; fi
   [ "$(direct_names | grep -c '^au_reader_')" -ge 5 ] || fail "headers: the direct read's functions couldn't be read"
   # captured whole, then searched: an early end of a pipe must not read as "nothing found"
   calls="$(nm -u "$work/m/libAgentUsageExchange.a" 2>/dev/null | grep -oE '\b_au_[a-z0-9_]+' | cut -c2- | sort -u)"
   extra="$(comm -23 <(printf '%s\n' "$calls") <(exchange_names))"
   if [ -n "$calls" ] && [ -z "$extra" ]; then pass "AgentUsageExchange calls $(wc -l <<<"$calls" | tr -d ' ') functions, all of agent_usage.h"; else fail "AgentUsageExchange calls what agent_usage.h doesn't have: ${extra:-nothing found}"; fi
-  if nm -u "$work/m/libAgentUsageExchange.a" "$work/m/libAgentUsageDirect.a" 2>/dev/null | grep -qE '_(OBJC_CLASS_\$_)?(Sec[A-Z]|kSec)'; then fail "a module calls the Security framework"; else pass "neither module calls the Security framework"; fi
+  # first that the look can fail: a call planted early in a long list is found, and an archive that isn't there is no "none"
+  if plant_security_call && security="$(security_calls "$work/planted.a")" && [ "$security" = _SecItemCopyMatching ] && ! security_calls "$work/planted.a" "$work/none.a" > /dev/null
+  then pass "a planted call of the Security framework is found"; else fail "a planted call of the Security framework isn't found"; fi
+  if ! security="$(security_calls "$work/m/libAgentUsageExchange.a" "$work/m/libAgentUsageDirect.a")"; then fail "the modules' symbols couldn't be read"
+  elif [ -n "$security" ]; then fail "a module calls the Security framework: $(sort -u <<<"$security" | tr '\n' ' ')"
+  else pass "neither module calls the Security framework"; fi
   if program named 'import CAgentUsageV2
 @main enum P { static func main() { print(au_claude_read(nil, nil) as Any) } }' -c; then fail "a direct read can be named through CAgentUsageV2"
   elif grep -q "cannot find 'au_claude_read' in scope" "$work/log"; then pass "a direct read can't be named through CAgentUsageV2"

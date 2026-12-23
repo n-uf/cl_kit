@@ -125,7 +125,9 @@ public struct Redactor: Sendable {
         (#"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=\-]{6,}"#, "$1 <key>"),
         // (whatever the name begins with: oauth_token, anthropic_api_key, client_secret)
         (#"(?i)(?<![A-Za-z0-9_\-])([A-Za-z0-9_\-]*(?:token|key|secret|password))("?\s*[:=]\s*"?)[^\s",;}]+"#, "$1$2<key>"),
-        (#"\beyJ[A-Za-z0-9_\-]+(?:\.[A-Za-z0-9_\-]+)*"#, "<key>"),
+        // a signed token: two parts at least. ("eyJ" alone may stand in the middle of base64, whose rest would then be too short for the
+        // rules below: they come first for that, and what they leave of it is the last rule's)
+        (#"\beyJ[A-Za-z0-9_\-]+(?:\.[A-Za-z0-9_\-]+)+"#, "<key>"),
         // an address, whatever script it is written in
         (#"[^\s<>"'(),;:\[\]{}]+@[^\s<>"'(),;:\[\]{}]+"#, "<address>"),
         (#"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"#, "<id>"),
@@ -135,6 +137,8 @@ public struct Redactor: Sendable {
         // and capital letters, and a digit right beside a letter, which a plain path (node/24, word/1) doesn't have
         (#"\b(?=[A-Za-z0-9_\-+/=]*[a-z])(?=[A-Za-z0-9_\-+/=]*[A-Z])(?=[A-Za-z0-9_\-+/=]*(?:[A-Za-z+][0-9]|[0-9][A-Za-z+]))[A-Za-z0-9_\-+/=]{24,}"#, "<id>"),
         (#"\b(?=[A-Za-z0-9_\-+=]*[0-9])(?=[A-Za-z0-9_\-+=]*[A-Za-z])[A-Za-z0-9_\-+=]{24,}"#, "<id>"),
+        // a short part of a signed token, cut off from the others
+        (#"\beyJ[A-Za-z0-9_\-]+"#, "<key>"),
     ]
 
     /// This user's home folder as a text may have it: as given, its links resolved, and with and without the /private that the

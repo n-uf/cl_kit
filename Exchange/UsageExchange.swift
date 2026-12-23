@@ -147,7 +147,8 @@ public actor UsageExchange {
     /// Asks one source, once among all of this user's programs that want the seat: whoever asks holds the seat's lock, the others
     /// wait and take what it found. The library checks whose the answer is by the same three looks as `AccountBracket`, writes it under
     /// this app's folder and says so (`published`). At most `wait` and then `timeout`; `close` is heard while it waits, but not a
-    /// program already asked, which ends by its own time limit.
+    /// program already asked, which ends by its own time limit. Read-only, no source is asked: the answer (`noSource`) is what is known of
+    /// the request's seat, or of the one its Claude Code folder names; without either, nothing.
     public func refresh(_ request: RefreshRequest) async throws(AgentUsageError) -> UsageResult {
         if let seat = request.seat { notices.asked(seat) }
         let configuration = configuration, notices = notices, asks = asks
@@ -157,6 +158,11 @@ public actor UsageExchange {
                 let left = max(.zero, ContinuousClock.now.duration(to: end))
                 let wire = Refresh(request, configuration, wait: min(left, .seconds(1)))
                 let r = try await asks.run {
+                    var wire = wire
+                    if wire.source == nil, wire.seatKey == nil {
+                        if case .claudeCode(_, let folder) = request.source { wire.seatKey = try Self.seat(folder).seatKey }
+                        if wire.seatKey == nil { return try Self.nothing(of: request.product, at: wire.now) }
+                    }
                     let r = try Wire.ask(au_v2_refresh, wire, as: UsageResult.self)
                     if r.published == true, let seat = r.seatKey { notices.post(seat) }
                     return r
@@ -165,6 +171,12 @@ public actor UsageExchange {
                 try Task.checkCancellation()
             }
         }
+    }
+
+    /// The answer of a refresh that has no source and knows no seat to look up.
+    private static func nothing(of product: Product, at now: Date) throws(AgentUsageError) -> UsageResult {
+        guard let asOf = UTCInstant(now) else { throw AgentUsageError(.badInput, "\"now\" is no moment") }
+        return UsageResult(resultVersion: 1, seatKey: nil, product: product, asOf: asOf, snapshot: nil, checks: [], refresh: .noSource)
     }
 
     // MARK: locks
