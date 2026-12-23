@@ -18,33 +18,52 @@ The kit holds only what both apps need (with small, necessary exceptions); what 
 
 | Folder | Module | What it holds | Imports |
 | --- | --- | --- | --- |
-| [`Core/`](Core/README.md) | ProfileCore | the account and usage rules: ids, standby accounts, limits, headlines, what to show, times | Foundation |
-| [`Run/`](Run/README.md) | Runs | the one runner (timeout, SIGTERM, a grace, SIGKILL; output read while it runs), a program kept running, the cleaned environment of a `claude` run, the short ask, the process table | Foundation |
-| [`Auth/`](Auth/README.md) | ClaudeAuth | one folder's Claude Code sign-in: Claude Code's account, verified or guessed, and whose the numbers are (the one account rule both apps ask); the one `.claude.json` reader; the watch; renew and sign-out; ClaudeSignIn, the sign-in in a Terminal window followed to its outcome; the week reset (whether to offer it, and its Terminal script); Waiting on you (the sessions that wait for the person, from a hook helper's log and Claude Code's status files) and the settings writer that adds its hooks, and, apart from those, the ask piece (answering a permission prompt from an app's buttons: one PermissionRequest entry, its helper and the app's listener; only cl_quick installs it) | Foundation, CryptoKit, ProfileCore, Runs |
+| [`Core/`](Core/README.md) | ProfileCore | the account and usage values: ids, standby accounts, limits, headlines, what to show, times, exact amounts, the snapshot a widget draws, a screen's live value. For app extensions; builds on Linux | Foundation (Combine where there is one) |
+| [`SafeFS/`](SafeFS/README.md) | SafeFS | files written whole and never through a link, clones, the shared temporary folder, sizes that count shared blocks once, a watch by the kernel. For app extensions; builds on Linux | Foundation, os |
+| [`Run/`](Run/README.md) | Runs | the one runner (timeout, SIGTERM, a grace, SIGKILL; output read while it runs), a program kept running and heard as a stream of events, the cleaned environment of a `claude` run, the short ask (deprecated), the process table, a watch on processes ending | Foundation, os |
+| [`Auth/`](Auth/README.md) | ClaudeAuth | one folder's Claude Code sign-in: Claude Code's account, verified or guessed, and whose the numbers are (the one account rule both apps ask); the one `.claude.json` reader; the watch; renew and sign-out; ClaudeSignIn, the sign-in in a Terminal window followed to its outcome; where a switch of account stands; the week reset (whether to offer it, and its Terminal script) | Foundation, os, CryptoKit, ProfileCore, Runs |
+| [`Hooks/`](Hooks/README.md) | ClaudeHooks | the settings writer that adds an app's hooks to a profile's Claude Code; Waiting on you (the sessions that wait for the person, from a hook helper's log and Claude Code's status files), heard as it happens; and, apart from those, the ask piece (answering a permission prompt from an app's buttons: one PermissionRequest entry, its helper and the app's listener; only cl_quick installs it) | Foundation, os, CryptoKit, ClaudeAuth, Runs, SafeFS |
+| [`Lifecycle/`](Lifecycle/README.md) | AppLifecycle | the app moved to the Trash, or only being updated; the gate its writers go through and the removal of its data after it; whether a newer release is out (it only tells); the doctor's report, redacted on its way out | Foundation, os, SafeFS |
 | [`Privacy/`](Privacy/README.md) | AddressPrivacy | an account address on screen: the one fixed stand-in or "hidden address" in its place, never the real address blurred or masked; views, labels and plain text; the setting as a value the app passes in | Foundation, AppKit, CoreImage, Combine, SwiftUI |
-| [`MenuRows/`](MenuRows/README.md) | MenuRows | one account row of a menu bar menu: the address through AddressPrivacy (sharp only with the pointer on the row), the app's note under it, the tick for the account in use; no rule of its own | Foundation, AppKit, AddressPrivacy |
+| [`MenuRows/`](MenuRows/README.md) | MenuRows | one account row of a menu bar menu: the address through AddressPrivacy (sharp only with the pointer on the row, or after a click on it), the app's note under it, the tick for the account in use; no rule of its own | Foundation, AppKit, AddressPrivacy |
 
-The layers are ProfileCore → Runs → ClaudeAuth: ProfileCore never imports the others, Runs imports nothing of ours, and
-ClaudeAuth sits on both. They are Foundation only (no AppKit or SwiftUI), carry no app's paths, words or global state, and
-never log. AddressPrivacy stands apart: it draws, so it uses Apple's UI frameworks, but it imports no module of ours, no
+The layers: ProfileCore, SafeFS and Runs import nothing of ours; ClaudeAuth sits on ProfileCore and Runs; ClaudeHooks on
+ClaudeAuth, Runs and SafeFS; AppLifecycle on SafeFS. They have no AppKit or SwiftUI, carry no app's paths, words or global
+state, and never log. AddressPrivacy stands apart: it draws, so it uses Apple's UI frameworks, but it imports no module of ours, no
 layer imports it, it names no app and never logs. MenuRows sits on top of AddressPrivacy and imports only it (and
-AppKit); nothing of ours imports it, it names no app and never logs. The suites' lints hold all of that.
+AppKit); nothing of ours imports it, it names no app and never logs. The suites' lints and `tools/static-gates.py` hold all of
+that.
 
-## No Keychain read
+Everything is compiled in the Swift 6 language mode. Shared state is behind the system's own lock
+(`OSAllocatedUnfairLock`), an actor or the main actor: no `NSLock`, no `nonisolated(unsafe)`. What an app hands in as a closure
+is `@Sendable` and marked `@preconcurrency`, so an app still in the Swift 5 mode compiles as before.
+
+## No Keychain read, no token
 
 The kit never reads the Keychain. ClaudeAuth reaches a stored sign-in only through `StoredSignInReader`, which an app
-that reads one passes in (cl_audit's own Keychain reader); cl_quick passes none. The kit holds no session or chat reader
-either. The `nokeychain` suite checks that the libraries name no Security API, no `security` tool, and no session or
-chat reader.
+that reads one passes in (cl_audit's own Keychain reader); cl_quick passes none. And no type here can carry the key itself: a
+reader hands over `SignInMetadata` (8 hex characters of the key's SHA-256, when it runs out, the plan). The kit holds no
+session or chat reader either. The `nokeychain` suite checks all of it, on the libraries and on the source.
 
 ## Build
 
-macOS 13 or later on Apple silicon, Xcode's Swift toolchain (Swift 5 language mode). No SwiftPM or Xcode project: the
-modules are static libraries built with `swiftc`, as both apps build them.
+macOS 13 or later on Apple silicon, Xcode's Swift 6 toolchain. Two ways, the same sources:
 
 ```bash
-scripts/build.sh                 # build/libProfileCore.a, libRuns.a, libClaudeAuth.a, libAddressPrivacy.a, libMenuRows.a and their .swiftmodule
+swift build                      # the package (Package.swift): one library per module
+scripts/build.sh                 # swiftc: build/lib<Module>.a and the .swiftmodule of each, as the apps build them today
 ```
+
+The package has no dependency and no `unsafeFlags`. An app uses it by path, its vendored copy or a checkout of yours:
+
+```swift
+let kit = ProcessInfo.processInfo.environment["CL_KIT_LOCAL"] ?? "Vendor/cl_kit-<tag>"
+// dependencies: [.package(name: "cl_kit", path: kit)]
+// a target's:   [.product(name: "ProfileCore", package: "cl_kit"), …]
+```
+
+ProfileCore, SafeFS and AddressPrivacy may be linked into an app extension. The flag that proves it can't be in a manifest, so
+`tools/package-mac.sh extensions` passes it, and checks that it reached the compiler.
 
 An app's own build sources `scripts/modules.sh` from its vendored copy and calls `kit_build OUT [flags]` and
 `kit_link OUT`, for AddressPrivacy `kit_build_privacy OUT [flags]` and `kit_privacy_link OUT`, and for MenuRows (after
@@ -55,12 +74,26 @@ AddressPrivacy, into the same OUT) `kit_build_menurows OUT [flags]` and `kit_men
 ```bash
 Checks/run.sh            # all suites: core, runs, auth, waiting, ask, claudesignin, nokeychain, addressprivacy, menurows
 Checks/run.sh auth       # one suite
+swift test --parallel    # Tests/: what is new in 2.0, its rules as properties over random inputs
+tools/static-gates.py    # the source alone, on any machine with Python 3 (nuf.yaml: a free Linux runner)
 ```
 
 Each suite is compiled against its module only and runs with `HOME` at its own throwaway `Checks/.work/<suite>/home`. Nothing
 reads the real Keychain, Terminal's preferences or Claude Code's folders: the suites use fakes and stand-ins (a stand-in
 `claude auth login`, a stand-in Terminal) and sample addresses (`example.com`). CI (`.github/workflows/checks.yml`) builds
 and runs every suite on each pull request and push to main.
+
+## Tools for the apps
+
+[`tools/`](tools) holds the scripts both apps share. `tools/SHA256SUMS` lists each one's hash, so a vendored copy is checked with
+`cd <copy>/tools && shasum -a 256 -c SHA256SUMS`; after a change here, `static-gates.py --update-sums` writes it anew.
+
+- `package-mac.sh`: the compiler and linker flags a manifest may not hold (`flags app|extension`), and the proof that a module may
+  be linked into an app extension (`extensions`).
+- `ui-guard.sh` (with `swift-scan.awk`): new UI goes in an app's UI module; `--root APP --module NAME`.
+- `secret-scan.py`: finds words that must never be public by their salted hashes (`forbidden-hashes.txt`), naming neither the
+  word nor what it is. **The list is empty so far, and the scan says so.** Words are added with `--add`, from standard input.
+- `static-gates.py`: the kit's own gates.
 
 ## Use it in an app
 
