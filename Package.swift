@@ -7,9 +7,10 @@
 //
 // ProfileCore and SafeFS also build on Linux; everything else is macOS only.
 //
-// AgentUsageExchange calls agent-usage's C library, and is compiled against a copy of its header (CAgentUsageV2). The library itself isn't here, and nothing here names it: a static library is only looked at when a program is
-// linked, so `swift build` needs none, and an app's own link picks the one it may have (README ▸ agent-usage's library). Its tests
-// are a program, so they are in the package only when AGENT_USAGE_LOCAL is set: tools/agent-usage.sh test sets it and hands the linker
+// AgentUsageExchange and AgentUsageDirect call agent-usage's C library, and are compiled against copies of its headers (CAgentUsageV2,
+// CAgentUsageDirect). The library itself isn't here, and nothing here names it: a static library is only looked at when a program is
+// linked, so `swift build` needs none, and an app's own link picks the one it may have (README ▸ agent-usage's library). Their tests
+// are programs, so they are in the package only when AGENT_USAGE_LOCAL is set: tools/agent-usage.sh test sets it and hands the linker
 // the folder, which a manifest may not.
 import PackageDescription
 
@@ -51,6 +52,8 @@ targets += [
     module("MenuRows", "MenuRows", ["AddressPrivacy"], linked: ["AppKit"]),
     headers("CAgentUsageV2"),
     module("AgentUsageExchange", "Exchange", ["CAgentUsageV2", "ProfileCore", "SafeFS", "ClaudeAuth", "AppLifecycle"]),
+    headers("CAgentUsageDirect"),
+    module("AgentUsageDirect", "Direct", ["CAgentUsageDirect", "AgentUsageExchange", "ProfileCore", "SafeFS", "ClaudeAuth", "AppLifecycle"]),
     tests("Runs"),
     tests("ClaudeAuth"),
     tests("ClaudeHooks", ["ClaudeAuth"]),
@@ -61,6 +64,7 @@ targets += [
 if Context.environment["AGENT_USAGE_LOCAL"]?.isEmpty == false {
     targets += [
         tests("AgentUsageExchange", ["CAgentUsageV2", "ProfileCore", "SafeFS", "ClaudeAuth", "AppLifecycle"], library: "minimal"),
+        tests("AgentUsageDirect", ["AgentUsageExchange", "ProfileCore", "ClaudeAuth", "AppLifecycle"], library: "consumer"),
     ]
 }
 #endif

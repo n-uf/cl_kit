@@ -1,0 +1,7 @@
+// agent-usage's C ABI with the direct read, for the consumer library only. Copies of its two headers, never edited here
+// (tools/agent-usage.sh compares them with the library an app links).
+module CAgentUsageDirect {
+    header "agent_usage.h"
+    header "agent_usage_direct.h"
+    export *
+}
