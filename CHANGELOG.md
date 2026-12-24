@@ -3,6 +3,12 @@
 All notable changes to cl_kit are listed here, newest first. Calendar versions, `YY.M.R`, tagged `vYY.M.R` (see README ▸
 Versions and release).
 
+## Unreleased
+
+- `ClaudeSignIn` no longer fails with `processesUnreadable` when a process merely starts or ends while the login guard reads the
+  process table: a table with a hidden process, or none at all, is read again up to 3 times, 30 ms apart. One that stays
+  unreadable still fails.
+
 ## 26.12.6
 
 **A SwiftPM package in the Swift 6 language mode, five new modules, and one place left that can carry a token.** The swiftc build

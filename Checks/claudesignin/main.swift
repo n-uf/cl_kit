@@ -151,6 +151,8 @@ final class Case {
     var signIn: ClaudeSignIn!
     /// Run by the sign-in just before its start asks whether a window is still open (`ClaudeSignIn.beforeWindowCheck`).
     var beforeWindowCheck: (() -> Void)?
+    /// The waits the sign-in asked for before rereading a table of the case's own (kept, not slept).
+    var rereadPauses: [TimeInterval] = []
 
     /// `on`: another case's name, for a second sign-in on that case's folder (its stand-in login's settings stay its own).
     init(_ name: String, login: [String: String], make: Bool = true, on: String? = nil) {
@@ -179,8 +181,10 @@ final class Case {
                confirm: @escaping ClaudeSignIn.Confirm = { _ in nil }) -> ClaudeSignIn {
         signIn = ClaudeSignIn(folder: authFolder, wanted: wanted, timeout: timeout, tools: tools(), claude: claude, confirm: confirm,
                               work: work, title: "Sample app", startGrace: startGrace, terminalProfiles: prefs.tool, lateSweep: lateSweep,
-                              locks: locks, poll: 0.2, processTable: processTable ?? { ProcessTable.settledTable() })
+                              locks: locks, poll: 0.2, processTable: processTable ?? { ProcessTable.table() })
         signIn.beforeWindowCheck = beforeWindowCheck
+        // a table of the case's own is reread at once; the kernel's keeps the product's wait
+        if processTable != nil { signIn.pauseBeforeReread = { [weak self] in self?.rereadPauses.append($0) } }
         signIn.start(onState: { [weak self] in self?.states.append($0) }, onEnd: { [weak self] in self?.outcome = $0 })
         return signIn
     }
@@ -1042,6 +1046,33 @@ do {
     check("process guard (table): a table with a process that can't be read at all: the processes can't be told, nothing starts",
           outcome("tbl-hidden") { _ in [ProcessTable.Entry(pid: 424_243, uid: nil, ruid: nil, name: "", launch: nil, hidden: true)] } == .failed(.processesUnreadable))
     check("process guard (table): no login in the table: it starts", outcome("tbl-none") { _ in [] } == nil)
+    // a table that can't be told from is read again, a bounded number of times: `reads` are given in turn, the last one for
+    // every read after it
+    func reread(_ name: String, _ reads: [(Case) -> [ProcessTable.Entry]?]) -> (outcome: ClaudeSignIn.Outcome?, reads: Int, pauses: [TimeInterval]) {
+        let c = Case(name, login: ["login": "hang"])
+        var n = 0
+        c.start(wanted: wantedID(uuid(1)), processTable: { defer { n += 1 }; return reads[min(n, reads.count - 1)](c) })
+        spin(until: { c.states.contains(.waitingForBrowser) || c.outcome != nil })
+        let o = c.outcome
+        if o == nil { c.stopAndSettle() }
+        c.cleanUp()
+        return (o, n, c.rereadPauses)
+    }
+    let hidden: (Case) -> [ProcessTable.Entry]? = { _ in [ProcessTable.Entry(pid: 424_243, uid: nil, ruid: nil, name: "", launch: nil, hidden: true)] }
+    let unread: (Case) -> [ProcessTable.Entry]? = { _ in nil }
+    let empty: (Case) -> [ProcessTable.Entry]? = { _ in [] }
+    for (kind, bad) in [("hidden", hidden), ("nil", unread)] {
+        let once = reread("tbl-\(kind)-once", [bad, empty])
+        check("process guard (reread): a \(kind) table once, then a whole one: it starts",
+              once.outcome == nil && once.reads == 2 && once.pauses == [0.03], "\(once)")
+        let last = reread("tbl-\(kind)-last", [bad, bad, bad, empty])
+        check("process guard (reread): …\(kind) until the last reread: it starts", last.outcome == nil && last.reads == 4 && last.pauses.count == 3, "\(last)")
+        let always = reread("tbl-\(kind)-always", [bad])
+        check("process guard (reread): …\(kind) on every read: the processes can't be told, nothing starts",
+              always.outcome == .failed(.processesUnreadable) && always.reads == 4 && always.pauses == [0.03, 0.03, 0.03], "\(always)")
+        let then = reread("tbl-\(kind)-login", [bad, { c in [login(pid: 424_242, readable: true, configDir: c.folder.path)] }])
+        check("process guard (reread): …\(kind), then a login on this folder: refused", then.outcome == .failed(.alreadySigningIn) && then.reads == 2, "\(then)")
+    }
     // both shapes of a script's name, the old one and a run's own: the folder is told by it, this one and no other. The login
     // under this folder's script names another folder by its environment, so only the script's name can refuse it
     for (shape, run) in [("old", ""), ("run", "-9876fedc")] {
