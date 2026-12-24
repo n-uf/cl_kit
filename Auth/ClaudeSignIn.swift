@@ -160,13 +160,14 @@ public final class ClaudeSignIn: @unchecked Sendable {
     /// for a window that closed itself after it. `locks`, `poll` (how often the folder is looked at) and `confirmTries` (how
     /// often the word is asked after the login ended) are parameters for the checks, and so is `processTable` (the processes
     /// the login guard looks through: the kernel's table unless a check hands in one of its own, to say what a process whose
-    /// environment can't be read looks like, whatever this Mac gives).
+    /// environment can't be read looks like, whatever this Mac gives). The login guard reads it again, a few times, when it
+    /// can't tell (`loginRuns`).
     @preconcurrency
     public init(folder: AuthFolder, wanted: SignedInAccount?, timeout: TimeInterval = 600, tools: AuthTools, claude: String,
                 confirm: @escaping Confirm, work: URL, window: Window = .settingsFile, title: String = "Claude Code",
                 shown: String? = nil, startGrace: TimeInterval = 25, terminalProfiles: TerminalProfiles = .system,
                 lateSweep: TimeInterval = 6, locks: URL = ClaudeSignIn.sharedLocks, poll: TimeInterval = 2, confirmTries: Int = 3,
-                processTable: @escaping @Sendable () -> [ProcessTable.Entry]? = { ProcessTable.settledTable() }) {
+                processTable: @escaping @Sendable () -> [ProcessTable.Entry]? = { ProcessTable.table() }) {
         self.processTable = processTable
         self.folder = folder; self.wanted = wanted; self.timeout = timeout
         self.claude = claude; self.confirm = confirm; self.work = work; self.window = window; self.title = title
@@ -218,6 +219,12 @@ public final class ClaudeSignIn: @unchecked Sendable {
     /// For the checks only (nil in the product): run on the sign-in's queue just before `begin` asks whether a window is
     /// still open.
     var beforeWindowCheck: (() -> Void)?
+    /// The wait before the login guard reads the process table again (`loginRuns`). For the checks only to replace, so a
+    /// table of their own is reread at once.
+    var pauseBeforeReread: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
+    /// How often the login guard rereads a table it can't tell from, and how long it waits before each.
+    private static let tableRereads = 3
+    private static let tableRereadPause: TimeInterval = 0.03
 
     /// Starts it: the app's earlier sign-in ends, the guards are asked, the window opens, and the folder is looked at every
     /// `poll` seconds. `onState` and `onEnd` come on the main queue; `onEnd` once.
@@ -479,9 +486,20 @@ public final class ClaudeSignIn: @unchecked Sendable {
     /// A `claude auth login` running on this folder, whoever started it, or one whose folder can't be told (refused rather
     /// than guessed); nil when the processes can't be read.
     func loginRuns() -> Bool? {
-        guard let all = processTable(), !all.contains(where: \.hidden) else { return nil }
+        guard let all = readableTable() else { return nil }
         let me = getuid()
         return all.contains { $0.uid == me && isLogin($0, in: all) != false }
+    }
+
+    /// The process table with nothing hidden in it. A process caught mid-start or mid-exit hides for a moment, and the list
+    /// itself may be cut short while many start: the table is read again, after a short wait, `tableRereads` times. nil when
+    /// no read gave a whole table (a process that stays unreadable, another user's `claude`, is never passed over).
+    private func readableTable() -> [ProcessTable.Entry]? {
+        for read in 0...Self.tableRereads {
+            if read > 0 { pauseBeforeReread(Self.tableRereadPause) }
+            if let all = processTable(), !all.contains(where: \.hidden) { return all }
+        }
+        return nil
     }
 
     /// Whether a process is Claude Code's `claude auth login` on this folder: true, false (not a login, or another folder's),
