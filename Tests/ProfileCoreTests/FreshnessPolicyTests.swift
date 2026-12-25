@@ -51,6 +51,10 @@ import Testing
         #expect(policy.stage(observedAt: nil, now: Self.read) == nil && policy.stage(usedPercent: 100, resetsAt: .distantFuture, observedAt: nil, now: Self.read) == nil)
         let nan = Date(timeIntervalSinceReferenceDate: .nan)
         #expect(policy.stage(observedAt: nan, now: Self.read) == nil && policy.stage(observedAt: Self.read, now: nan) == nil)
+        #expect(policy.stage(usedPercent: 40, resetsAt: nan, observedAt: Self.read, now: Self.read) == nil)
+        #expect(policy.stage(usedPercent: 100, resetsAt: nan, observedAt: Self.read, now: Self.read) == nil)
+        let degraded = SurfaceSnapshot(asOf: Self.read, maxAge: policy.maxAge, meters: [.init(id: "weekly", used: ExactDecimal(40), resetsAt: nan, observedAt: Self.read)]).degraded(at: Self.read)
+        #expect(degraded.meters[0].isCleared)
         #expect(policy.stage(observedAt: .distantPast, now: Self.read) == .stale && policy.stage(observedAt: .distantFuture, now: Self.read) == nil)
     }
 
