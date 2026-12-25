@@ -176,6 +176,20 @@ import Testing
         #expect(mkfifo(file.path, 0o600) == 0 && same("a pipe") == nil)
     }
 
+    /// Where the two differ: a record another user owns is nobody's here, as in agent-usage. No test can make such a file, so a link
+    /// leads to one of root's. It names no account anyway: that it is refused for its owner is what the error says.
+    @Test(.enabled(if: geteuid() != 0)) func aRecordOfAnotherUsersIsNotTaken() throws {
+        let home = try Home(), folder = try home.sign("work", Person())
+        #expect(RecordedAccounts().account(of: folder) != nil)
+        try FileManager.default.removeItem(atPath: folder.recordPath)
+        try FileManager.default.createSymbolicLink(atPath: folder.recordPath, withDestinationPath: "/etc/hosts")
+        var st = stat()
+        try #require(stat(folder.recordPath, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG && st.st_uid == 0)
+        #expect(RecordedAccounts().account(of: folder) == nil)
+        #expect { try RecordedAccounts.bytes(folder.recordPath) } throws: { ($0 as? FSError)?.step == .notOwned }
+        #expect(RecordFile.read(folder.recordPath, max: RecordFile.max) != nil, "ClaudeAuth's doesn't look at the owner")
+    }
+
     // MARK: asking, once for everyone
 
     @Test func oneAskForTwoPrograms() async throws {

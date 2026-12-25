@@ -14,7 +14,9 @@ public struct UsageRecord: Codable, Equatable, Sendable {
     public private(set) var vendor: String
     public var product: Product
     public private(set) var seatKey: SeatKey
-    /// Optional identity verification mode ("bracketed", "claimed"); omitted when nil.
+    /// How the writer knew whose the numbers are, in the contract's words: `"bracketed"` (the account's stable ids were read before
+    /// and after the measurement and were the same) or `"claimed"` (it was told, or read them once). One word for every window and
+    /// credit: the weakest they came with. nil: not said, and left out of the JSON.
     public var verifiedIdentity: String?
     public var windows: [UsageWindow]
     public var credits: [UsageCredit]

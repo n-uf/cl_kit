@@ -9,13 +9,14 @@ call, and links with the library's minimal variant, which has none. `tools/stati
 
 **It needs no ClaudeAuth.** A Claude Code folder and account are ProfileCore's plain values (`ClaudeCodeFolder`, `ClaudeCodeAccount`); in
 an app that has ClaudeAuth they are its `AuthFolder` and `SignedInAccount`, and its `FolderRecordReader` goes in as `records:`. Without
-one the exchange reads the records itself (`RecordedAccounts`).
+one the exchange reads the records itself (`RecordedAccounts`), and takes only a record file this user owns, as agent-usage does.
 
 | File | What it holds |
 | --- | --- |
 | `UsageExchange.swift` | the actor: `peek`, `publish`, `refresh`, `peerSeats`, `providers`, `discover`, `seatKey(for:)`, `seat(of:)`, the locks, `changes`, `close()` |
 | `AccountBracket.swift` | whose a measurement is: the three looks, and the `SeatProof` that only they (or the provider's own reply) give |
 | `RecordedAccounts.swift` | who a folder's record names, for an app that hands in no reader of its own |
+| `PeerStores.swift` | the other programs' store roots under `<applicationSupport>/n-uf/`, found and not listed: `PeerStores.discover`, and `Discovery` for `Configuration.peerDiscovery` |
 | `Requests.swift` | what is asked: a seat's subject, and `RefreshRequest` with its source (`claudeCode`, `codexSessions`, `antigravity(agy:home:)`, whose `home` is the exchange's unless given) |
 | `UsageRecord.swift`, `UsageResult.swift` | what is written and what is known, as types: amounts are `ExactDecimal`, times `UTCInstant`, and what the numbers mean (`level`, `pace`, `blocker`) is the library's |
 | `ChangeNotices.swift` | "look again" between programs, under the app's own prefix |
@@ -50,6 +51,24 @@ if case .proven(let proof) = try await exchange.verify(bracket, said: word, othe
   give no proof, and there is no other way to get one.
 - `refresh` asks Claude Code once among all programs of the user. It needs no bracket: the library makes the same check.
 - Every call throws `AgentUsageError` and nothing else; an answer that isn't one is `undecodable`, never a trap.
+- `verifiedIdentity` on a record and a result is optional and says how the writer knew whose the numbers are: `"bracketed"` (the
+  account's stable ids were read before and after the measurement and were the same) or `"claimed"` (it was told, or read them
+  once). nil is not said; take a word you don't know as that. It is the writer's own word: nothing is selected by it. The kit doesn't
+  fill it in: an app that wants it said passes it to `UsageRecord`. The contract is agent-usage's `contract/v2/README.md`.
+
+## Peers
+
+```swift
+let exchange = UsageExchange(.init(owner: support.appendingPathComponent("n-uf/my-app"), peers: [legacy],
+                                   peerDiscovery: .init(applicationSupport: support, ownSlug: "my-app"), notificationPrefix: "local.n-uf"))
+```
+
+- **`owner` and every peer are store roots**: the library adds `readings/v2/<product>/<vendor>/` itself. Give it `n-uf/my-app`, never
+  `n-uf/my-app/readings/v2`, or the records land where nobody looks.
+- With `peerDiscovery` each call looks again, so a program that begins to publish later is found without a restart. It finds
+  `n-uf/<slug>` once `readings/v2/` is in it, at most 16 of them, then come `peers`, each store once. The rules for a folder are
+  SafeFS's (`PeerFolders`). Without it `peers` is the whole list, as before.
+- The exchange's own `owner` is never its peer, whether or not `ownSlug` is given.
 
 ## Threads, and ending
 

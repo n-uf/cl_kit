@@ -1,8 +1,10 @@
 // AgentUsageExchange · who a Claude Code folder's record names, for an exchange whose app gave no reader of its own.
 //
 // ClaudeAuth's `FolderRecordReader` does this and more (it counts the changes); an app that has one hands it over
-// (`Configuration.records`). This one is here so that the exchange needs no ClaudeAuth. The answers are the same: oauthAccount's
-// named fields only, a regular file of at most 64 MB, read again only when it changed.
+// (`Configuration.records`). This one is here so that the exchange needs no ClaudeAuth. Both take oauthAccount's named fields only,
+// from a regular file of at most 64 MB, links followed, read again only when it changed. They differ in whose file it may be: this
+// one takes only a file the effective user owns, the ownership rule of agent-usage's `ClaudeFolder::account()`;
+// `FolderRecordReader` (`RecordFile.read`) doesn't look at the owner.
 
 import Foundation
 import os
@@ -35,10 +37,14 @@ public final class RecordedAccounts: ClaudeCodeRecords {
     }
 
     private static func read(_ path: String) -> ClaudeCodeAccount? {
-        let file = URL(fileURLWithPath: path).resolvingSymlinksInPath()
-        guard let data = try? Folder(file.deletingLastPathComponent().path, followingLink: true).read(file.lastPathComponent, max: max),
-              let account = (try? JSONDecoder().decode(Record.self, from: data))?.account, account.names else { return nil }
+        guard let data = try? bytes(path), let account = (try? JSONDecoder().decode(Record.self, from: data))?.account, account.names else { return nil }
         return account
+    }
+
+    /// What the file a path leads to holds: refused (`FSError.notOwned`) when it is another user's.
+    static func bytes(_ path: String) throws -> Data {
+        let file = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        return try Folder(file.deletingLastPathComponent().path, followingLink: true).read(file.lastPathComponent, max: max)
     }
 
     /// A member that isn't text is as good as missing.

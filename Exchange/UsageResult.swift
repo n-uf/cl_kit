@@ -34,7 +34,8 @@ public struct UsageResult: Codable, Equatable, Sendable {
     public var asOf: UTCInstant
     /// nil: nothing can be shown. The checks say why.
     public var snapshot: Snapshot?
-    /// Optional identity verification mode ("bracketed", "claimed") of the selected evidence; omitted when nil.
+    /// How the writers of the selected windows and credits knew whose they are: `"bracketed"` or `"claimed"`, as in
+    /// `UsageRecord.verifiedIdentity`. The writers' own word, which nothing is selected by. nil: not said; take another word as that.
     public var verifiedIdentity: String?
     /// The latest per source. `nextTryAt` is the deadline in force.
     public var checks: [SourceCheck]
