@@ -16,6 +16,8 @@ vendored copy of cl_kit. `Sources/…` paths below are cl_audit's.
 | `Pace.swift` | `Pace`: how far through its window a limit is against how much of it is used (see Pace below) |
 | `Exact.swift` | `ExactDecimal`: a decimal number of any length kept as it was written, compared by value, saved as text (a JSON number is refused: it may have been rounded already). `approximate` is a Double for drawing only |
 | `Surface.swift` | `SurfaceSnapshot`: what a surface with no usage engine draws (a widget, an icon's badge), worked out by agent-usage-model; `degraded(at:)` ages it (see below) |
+| `FreshnessPolicy.swift` | `FreshnessPolicy`: how old a limit's number may be, one ladder for every app (see below) |
+| `PrimaryLimits.swift` | `PrimaryLimits.project`: the 5-hour and the weekly limit a surface with two places shows, out of any number of groups (see below) |
 | `ClaudeCode.swift` | `ClaudeCodeFolder` and `ClaudeCodeAccount`, the plain values ClaudeAuth calls `AuthFolder` and `SignedInAccount`, and `ClaudeCodeRecords`, who a folder's record names: what AgentUsageExchange takes without knowing ClaudeAuth. They read nothing |
 | `Feed.swift` | `Feed`: one live value for a screen, on the main actor, telling its watchers only when it changed; an `ObservableObject` where there is Combine |
 | `Rules.swift` | the limit rules this module's own values use; not public |
@@ -36,6 +38,28 @@ same record at a later time, and it only takes away:
 
 Always ask the snapshot as it was saved. Asked of an answer of its own it can only take more away, which is also why the order of
 the looks doesn't matter (Tests/ProfileCoreTests holds all of this as properties).
+
+## How old a number may be (`FreshnessPolicy.standard`)
+
+`stage(usedPercent:resetsAt:observedAt:now:)` answers for one limit:
+
+| Read | Stage |
+| --- | --- |
+| under 15 minutes ago | `fresh` |
+| 15 minutes ago, and under 30 | `aging`: it counts, with a cue |
+| 30 minutes ago or more | `stale`: the last known number only |
+| at any age, when it is full (100% rounded) and its reset is known and ahead | `held`: it counts until the reset |
+| more than 5 seconds ahead of this clock, never, or before a reset that has passed (its own instant included) | nil: nothing to show |
+
+A full limit whose reset nobody knows ages like any other.
+
+## Two limits out of many (`PrimaryLimits.project`)
+
+A product may have a 5-hour and a weekly limit for each group of models. A surface with two places shows, by default
+(`worstAcrossVisibleGroups`), the worst of each window by itself over the groups that aren't hidden, so the two may be of different
+groups. Worst is: running before idle, then the higher share, then the sooner reset, then the group's id. A limit past its reset
+comes last and has no number. `.pinned(group:)` shows that group's own two and leaves a place it has no limit for empty; a pinned
+group that is hidden or gone falls back to the default. Groups are opaque ids. Leave out a limit of a single model.
 
 Since 26.11.11 the core holds no sign-in at all: a stored sign-in is ClaudeAuth's (Auth/StoredSignIn.swift), and
 reading a stored item's text is cl_audit's own.

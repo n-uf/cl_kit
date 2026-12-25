@@ -13,6 +13,9 @@ Versions and release).
   `ClaudeCodeRecords`, which `FolderRecordReader` is. Given none, the exchange reads the records itself, with the same answers.
 - **AgentUsageExchange**: `RefreshRequest.Source.antigravity(agy:home:)`. `home` is the one `agy` runs in, for a second profile; left out, it
   is the exchange's, as before.
+- **ProfileCore**: `FreshnessPolicy`, one ladder for how old a number may be (fresh under 15 minutes, aging under 30, then stale; a full
+  limit is held until it resets), and `PrimaryLimits.project`, the two limits a small surface shows out of several groups' (the worst
+  of each, or a pinned group's).
 
 ## 26.12.6
 
