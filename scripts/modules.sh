@@ -13,8 +13,10 @@
 #   ClaudeHooks   Hooks/*.swift      imports ClaudeAuth, Runs and SafeFS: Claude Code's settings file, Waiting on you and its ask
 #   AppLifecycle  Lifecycle/*.swift  imports SafeFS: the trash watch, the writers' gate, data removal, the update check, the doctor
 #
-# and on its own, apart from the layers (it imports none of them, and they never import it):
+# and two on their own, apart from the layers (they import nothing of ours, and no layer imports them):
 #
+#   SafeNet      Net/*.swift         Foundation, os, Darwin: https requests that keep nothing, capped, with no redirect elsewhere; the
+#                                    process's shared URL cache off. It holds no token
 #   AddressPrivacy  Privacy/*.swift  Foundation, AppKit, CoreImage, Combine, SwiftUI: an account address hidden on screen. For app
 #                                    extensions too
 #
@@ -32,6 +34,8 @@
 #
 #   kit_build OUT [swiftc flags...]                        builds the six layers into OUT (-O, -Onone, -enable-testing are the caller's)
 #   kit_link OUT                                           prints the flags that link them, one per line
+#   kit_build_net OUT [swiftc flags...]                    builds SafeNet into OUT (it needs none of the others there)
+#   kit_net_link OUT                                       prints the flags that link it, one per line
 #   kit_build_privacy OUT [swiftc flags...]                builds AddressPrivacy into OUT
 #   kit_privacy_link OUT                                   prints the flags that link it (with its frameworks), one per line
 #   kit_build_menurows OUT [swiftc flags...]               builds MenuRows into OUT, which must already hold AddressPrivacy
@@ -45,7 +49,7 @@
 #   kit_build_direct OUT [swiftc flags...]                 builds AgentUsageDirect into OUT, which must already hold AgentUsageExchange
 #   kit_direct_link OUT LIBRARY                            prints the flags that link both with the consumer LIBRARY, one per line: put them
 #                                                          BEFORE kit_link's
-#   kit_sources Core|SafeFS|Run|Auth|Hooks|Lifecycle|Privacy|MenuRows|Exchange|Direct [left-out names...]  prints a module's source files, one per line
+#   kit_sources Core|SafeFS|Run|Auth|Hooks|Lifecycle|Net|Privacy|MenuRows|Exchange|Direct [left-out names...]  prints a module's source files, one per line
 #
 # Every module: Swift 6 language mode, macOS 13, arm64. Needs $kit_root only if this file isn't in <kit>/scripts/.
 
@@ -87,6 +91,10 @@ kit_build() {
 }
 
 kit_link() { printf '%s\n' -I "$1" -L "$1" -lAppLifecycle -lClaudeHooks -lClaudeAuth -lRuns -lSafeFS -lProfileCore; }
+
+kit_build_net() { local out="$1"; shift; kit_module SafeNet Net "$out" "$@"; }
+
+kit_net_link() { printf '%s\n' -I "$1" -L "$1" -lSafeNet; }
 
 kit_build_privacy() { local out="$1"; shift; kit_module AddressPrivacy Privacy "$out" "$@" -application-extension; }
 
