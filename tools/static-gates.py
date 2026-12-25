@@ -40,7 +40,7 @@ MODULES = {
     "Run": ("Runs", APPLE),
     "Auth": ("ClaudeAuth", APPLE | {"CryptoKit", "ProfileCore", "Runs"}),
     "Hooks": ("ClaudeHooks", APPLE | {"CryptoKit", "ClaudeAuth", "Runs", "SafeFS"}),
-    "Lifecycle": ("AppLifecycle", APPLE | {"SafeFS"}),
+    "Lifecycle": ("AppLifecycle", APPLE | {"SafeFS", "SafeNet"}),
     "Net": ("SafeNet", APPLE | {"Darwin"}),
     "Privacy": ("AddressPrivacy", {"Foundation", "AppKit", "CoreImage", "Combine", "SwiftUI"}),
     "MenuRows": ("MenuRows", {"Foundation", "AppKit", "AddressPrivacy"}),
@@ -55,10 +55,10 @@ TOKENS = re.compile(rf"\bcase\s+{SECRET}\s*\(|\b(?:var|let)\s+{SECRET}\s*:\s*(?:
 NETWORK = re.compile(r"\b(?:NS)?URL(?:Session|Connection|Request)\w*|\bNSMutableURLRequest\b")
 OFFLINE = ("Auth", "Hooks", "Exchange", "Direct")
 # what may keep a request, and what it carries, on the disk (written out, or as `.shared` and `.default` where the type is told, or
-# `.default` handed to anything as its `configuration:`; `default` in backticks is the same name)
-KEEPS = re.compile(r"\b(?:NS)?URLSession[?!]?\s*(?:=\s*)?\.\s*shared\b"
+# `.default` handed to anything as its `configuration:`; backticked `shared` and `default` are the same names)
+KEEPS = re.compile(r"\b(?:NS)?URLSession[?!]?\s*(?:=\s*)?\.\s*(?:shared\b|`shared`)"
                    r"|(?:\b(?:NS)?URLSessionConfiguration[?!]?\s*(?:=\s*)?|configuration\s*:\s*)\.\s*(?:default\b|`default`)")
-SHARED_CACHE = re.compile(r"\b(?:(?:NS)?URLCache|urlCache)[?!]?\s*(?:=\s*)?\.\s*shared\b")
+SHARED_CACHE = re.compile(r"\b(?:(?:NS)?URLCache|urlCache)[?!]?\s*(?:=\s*)?\.\s*(?:shared\b|`shared`)")
 # the one file that may name the shared URL cache, and the one line it may do it with
 CACHE_OFF_FILE = "Net/SafeNet.swift"
 CACHE_OFF = re.compile(r"^[ \t]*URLCache\.shared = URLCache\(memoryCapacity: 0, diskCapacity: 0, directory: nil\)[ \t]*$", re.M)
@@ -332,11 +332,13 @@ def self_test():
         "network": [(d, f"{d}/X.swift", s) for d in OFFLINE for s in ("let s = URLSession.shared", "URLSession(configuration: c)", "let c = URLSessionConfiguration.ephemeral",
                                                                                 "var r = URLRequest(url: u)", "NSURLConnection()")]
                    + [(d, f"{d}/X.swift", s) for d in MODULES for s in ("let s = URLSession.shared", "URLSession\n    .shared.dataTask(with: r)", "let s: URLSession = .shared",
+                                                                        "let s = URLSession.`shared`", "URLSession\n    . `shared`.dataTask(with: r)", "let s: URLSession = .`shared`",
                                                                         "let c = URLSessionConfiguration.default", "let c: URLSessionConfiguration = .default",
                                                                         "URLSession(configuration: .default)", "URLSession.init(configuration: .default)",
                                                                         "AuthenticatedClient.send(r, configuration: .default)", "PublicClient.send(r, configuration: .default)",
                                                                         "PublicClient.send(r, configuration : . `default`)", "let c = URLSessionConfiguration.`default`",
                                                                         "let c: URLSessionConfiguration = .`default`", "let c = URLCache.shared", "c.urlCache = .shared",
+                                                                        "let c = URLCache.`shared`", "c.urlCache = .`shared`",
                                                                         "URLCache.shared = URLCache(memoryCapacity: 0, diskCapacity: 0, directory: nil)")]
                    + [("Net", "Net/SafeNet.swift", s) for s in ("URLCache.shared.removeAllCachedResponses()", "let s = URLSession.shared",
                                                                 "URLCache.shared = URLCache(memoryCapacity: 0, diskCapacity: 1, directory: nil)",
