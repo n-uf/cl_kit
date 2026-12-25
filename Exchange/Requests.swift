@@ -203,7 +203,7 @@ struct Refresh: Encodable {
     }
 
     init(_ r: RefreshRequest, _ c: UsageExchange.Configuration, wait: Duration) {
-        now = c.clock(); ownerRoot = c.owner.path; peerRoots = c.peers.map(\.path); maxAgeSecs = r.maxAge.seconds; manual = r.isManual
+        now = c.clock(); ownerRoot = c.owner.path; peerRoots = c.resolvedPeers().map(\.path); maxAgeSecs = r.maxAge.seconds; manual = r.isManual
         waitSecs = wait.seconds; timeoutSecs = r.timeout.seconds; seatKey = r.seat; product = r.product; quotaDomain = r.quotaDomain
         source = c.isReadOnly ? nil : Source(source: r.source, home: c.home)
     }
