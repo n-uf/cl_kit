@@ -52,9 +52,22 @@ import Testing
                             checks: [SourceCheck(source: .claudeCode, outcome: .noPlan, checkedAt: at, failureStage: "exit", nextTryAt: at, throttleScope: .quotaDomain)],
                             pool: UsagePool(id: "shared", basis: .suspected))
         let text = try Wire.text(r), back = try Wire.decode(UsageRecord.self, Data(text.utf8))
-        #expect(back == r && back.windows[0].used?.text == digits && back.credits[0].used?.text == "-0.070" && back.checks[0].checkedAt.text == at.text)
+        #expect(back == r && back.verifiedIdentity == nil && !text.contains("verifiedIdentity"))
+        #expect(back.windows[0].used?.text == digits && back.credits[0].used?.text == "-0.070" && back.checks[0].checkedAt.text == at.text)
         #expect(text.contains(#""resetsAt":null"#) && back.windows.map(\.reset) == [.notSaid, .none, .at(at)], "no reset, and none said, are two things")
         #expect(RefusalReason(word: "a_new_one") == .other)
+
+        // Optional verifiedIdentity round-trips losslessly when present and stays backwards-compatible when absent.
+        for mode in ["bracketed", "claimed", "custom_future_mode"] {
+            var withIdentity = r
+            withIdentity.verifiedIdentity = mode
+            let encoded = try Wire.text(withIdentity)
+            #expect(encoded.contains(#""verifiedIdentity":"\#(mode)""#))
+            let decoded = try Wire.decode(UsageRecord.self, Data(encoded.utf8))
+            #expect(decoded == withIdentity && decoded.verifiedIdentity == mode)
+        }
+        let claudeRecord = try #require(UsageRecord.claude(seat, meters: meters, at: noon, verifiedIdentity: "bracketed"))
+        #expect(claudeRecord.verifiedIdentity == "bracketed")
     }
 
     @Test func whatClaudeSaysAsARecord() throws {
@@ -104,7 +117,16 @@ import Testing
     /// Whatever stands where an answer should: an error that says so, never a trap.
     @Test func anythingAtAllIsReadOrRefused() throws {
         let good = #"{"resultVersion":1,"seatKey":"anthropic/s-9de432187002a1d3","product":"claude","asOf":"2026-12-23T09:03:00Z","snapshot":{"windows":[{"id":"weekly","scope":"all","cadence":{"kind":"fixed","seconds":604800},"state":"active","unit":"percent","used":"62","limit":"100","resetsAt":"2026-12-27T09:03:00Z","observedAt":"2026-12-23T09:00:00Z","timeBasis":"source","source":"subscription_api","ageSeconds":180,"freshness":"fresh","level":"amber","pace":{"elapsed":42.857,"verdict":"ahead"}}],"credits":[]},"checks":[],"refresh":"not_requested","blocker":null}"#
-        #expect(try Wire.decode(UsageResult.self, Data(good.utf8)).window("weekly")?.level == .amber)
+        let decodedGood = try Wire.decode(UsageResult.self, Data(good.utf8))
+        #expect(decodedGood.window("weekly")?.level == .amber && decodedGood.verifiedIdentity == nil)
+        #expect(!((try Wire.text(decodedGood)).contains("verifiedIdentity")))
+
+        let withVerified = good.replacingOccurrences(of: #""checks":[]"#, with: #""verifiedIdentity":"bracketed","checks":[]"#)
+        let decodedVerified = try Wire.decode(UsageResult.self, Data(withVerified.utf8))
+        #expect(decodedVerified.verifiedIdentity == "bracketed")
+        let reencoded = try Wire.text(decodedVerified)
+        #expect(reencoded.contains(#""verifiedIdentity":"bracketed""#))
+        #expect(try Wire.decode(UsageResult.self, Data(reencoded.utf8)) == decodedVerified)
         func refused(_ d: Data) -> Bool {
             do { _ = try Wire.decode(UsageResult.self, d); return false } catch { return error.kind == .undecodable }
         }

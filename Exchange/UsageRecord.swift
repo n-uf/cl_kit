@@ -14,15 +14,17 @@ public struct UsageRecord: Codable, Equatable, Sendable {
     public private(set) var vendor: String
     public var product: Product
     public private(set) var seatKey: SeatKey
+    /// Optional identity verification mode ("bracketed", "claimed"); omitted when nil.
+    public var verifiedIdentity: String?
     public var windows: [UsageWindow]
     public var credits: [UsageCredit]
     public var checks: [SourceCheck]
     public var pool: UsagePool?
 
     public init(seat: SeatKey, product: Product = .claude, producerVersion: String = UsageExchange.libraryVersion, windows: [UsageWindow] = [],
-                credits: [UsageCredit] = [], checks: [SourceCheck], pool: UsagePool? = nil) {
+                credits: [UsageCredit] = [], checks: [SourceCheck], pool: UsagePool? = nil, verifiedIdentity: String? = nil) {
         self.producerVersion = producerVersion; vendor = seat.vendor; self.product = product; seatKey = seat
-        self.windows = windows; self.credits = credits; self.checks = checks; self.pool = pool
+        self.verifiedIdentity = verifiedIdentity; self.windows = windows; self.credits = credits; self.checks = checks; self.pool = pool
     }
 
     /// It says how much is used, not only that a source was asked.
@@ -267,12 +269,12 @@ public struct ClaudeMeter: Equatable, Sendable {
 extension UsageRecord {
     /// What a source answered about a Claude seat at `at`. nil: none of the meters says anything, or `at` is no time.
     public static func claude(_ seat: SeatKey, meters: [ClaudeMeter], credits: [UsageCredit] = [], source: UsageSource = .claudeCode, timeBasis: TimeBasis = .capture,
-                              at: Date, producerVersion: String = UsageExchange.libraryVersion) -> UsageRecord? {
+                              at: Date, producerVersion: String = UsageExchange.libraryVersion, verifiedIdentity: String? = nil) -> UsageRecord? {
         guard let when = UTCInstant(at) else { return nil }
         let windows = meters.compactMap { $0.window(observedAt: when, timeBasis: timeBasis, source: source) }
         guard !windows.isEmpty else { return nil }
         return UsageRecord(seat: seat, producerVersion: producerVersion, windows: windows, credits: credits,
-                           checks: [SourceCheck(source: source, outcome: .ok, checkedAt: when)])
+                           checks: [SourceCheck(source: source, outcome: .ok, checkedAt: when)], verifiedIdentity: verifiedIdentity)
     }
 
     /// That asking a source gave nothing. The numbers there are keep their own time.

@@ -19,6 +19,8 @@ public actor UsageExchange {
         public var owner: URL
         /// Other programs' folders, only read. One that isn't there has no readings, and is never made.
         public var peers: [URL]
+        /// Optional discovery of peer stores under `<applicationSupport>/n-uf/<app-slug>/readings/v2/`.
+        public var peerDiscovery: PeerStores.Discovery?
         /// The home folder whose Claude Code folders are looked at.
         public var home: String
         /// What the notices' name begins with. The apps share one; a check has its own ("test.<uuid>").
@@ -31,10 +33,28 @@ public actor UsageExchange {
         public var records: any ClaudeCodeRecords
         public var clock: @Sendable () -> Date
 
-        public init(owner: URL, peers: [URL] = [], home: String = NSHomeDirectory(), notificationPrefix: String, isReadOnly: Bool = false,
-                    gate: LifecycleGate? = nil, records: any ClaudeCodeRecords = RecordedAccounts(), clock: @escaping @Sendable () -> Date = { Date() }) {
-            self.owner = owner; self.peers = peers; self.home = home; self.notificationPrefix = notificationPrefix
-            self.isReadOnly = isReadOnly; self.gate = gate; self.records = records; self.clock = clock
+        public init(owner: URL, peers: [URL] = [], peerDiscovery: PeerStores.Discovery? = nil, home: String = NSHomeDirectory(),
+                    notificationPrefix: String, isReadOnly: Bool = false, gate: LifecycleGate? = nil,
+                    records: any ClaudeCodeRecords = RecordedAccounts(), clock: @escaping @Sendable () -> Date = { Date() }) {
+            self.owner = owner; self.peers = peers; self.peerDiscovery = peerDiscovery; self.home = home
+            self.notificationPrefix = notificationPrefix; self.isReadOnly = isReadOnly; self.gate = gate
+            self.records = records; self.clock = clock
+        }
+
+        /// Discovers peer stores under `<applicationSupport>/n-uf/<app-slug>/readings/v2/` alongside any explicit legacy stores.
+        public static func discoverPeers(applicationSupport: URL, ownSlug: String? = nil, legacyStores: [URL] = []) -> [URL] {
+            PeerStores.discover(applicationSupport: applicationSupport, ownSlug: ownSlug, legacyStores: legacyStores)
+        }
+
+        /// Every peer folder this exchange reads: discovered stores (when `peerDiscovery` is set) plus explicit `peers`, deduplicated.
+        public func resolvedPeers() -> [URL] {
+            guard let peerDiscovery else { return peers }
+            return PeerStores.discover(
+                applicationSupport: peerDiscovery.applicationSupport,
+                ownSlug: peerDiscovery.ownSlug,
+                legacyStores: peers,
+                excludingStore: owner
+            )
         }
 
         /// Where agent-usage's own command keeps its readings: a peer for every app. nil: the system names no temporary folder.
@@ -65,15 +85,23 @@ public actor UsageExchange {
     /// What is known of a seat now. Files only: nothing is asked and nothing is made.
     public func peek(_ seat: SeatKey, product: Product = .claude, maxAge: Duration = .seconds(300), scope: Scope = .everyone) async throws(AgentUsageError) -> UsageResult {
         notices.asked(seat)
-        let request = Peek(now: configuration.clock(), seatKey: seat, product: product, maxAgeSecs: maxAge.seconds,
-                           ownerRoot: scope == .peers ? nil : configuration.owner.path, peerRoots: scope == .own ? [] : configuration.peers.map(\.path))
-        return try await call(files) { try Wire.ask(au_v2_peek, request) }
+        let configuration = configuration
+        return try await call(files) {
+            let request = Peek(now: configuration.clock(), seatKey: seat, product: product, maxAgeSecs: maxAge.seconds,
+                               ownerRoot: scope == .peers ? nil : configuration.owner.path,
+                               peerRoots: scope == .own ? [] : configuration.resolvedPeers().map(\.path))
+            return try Wire.ask(au_v2_peek, request)
+        }
     }
 
     /// The verified seats the other programs have readings of. Files only.
     public func peerSeats(maxAge: Duration = .seconds(300)) async throws(AgentUsageError) -> PeerSeats {
-        let request = Peers(now: configuration.clock(), ownerRoot: configuration.owner.path, peerRoots: configuration.peers.map(\.path), maxAgeSecs: maxAge.seconds)
-        return try await call(files) { try Wire.ask(au_v2_list_peer_seats, request) }
+        let configuration = configuration
+        return try await call(files) {
+            let request = Peers(now: configuration.clock(), ownerRoot: configuration.owner.path,
+                                peerRoots: configuration.resolvedPeers().map(\.path), maxAgeSecs: maxAge.seconds)
+            return try Wire.ask(au_v2_list_peer_seats, request)
+        }
     }
 
     /// The providers in the library this app is linked with.
@@ -156,9 +184,9 @@ public actor UsageExchange {
         return try await gated(writes: !configuration.isReadOnly) {
             while true {
                 let left = max(.zero, ContinuousClock.now.duration(to: end))
-                let wire = Refresh(request, configuration, wait: min(left, .seconds(1)))
+                let slice = min(left, .seconds(1))
                 let r = try await asks.run {
-                    var wire = wire
+                    var wire = Refresh(request, configuration, wait: slice)
                     if wire.source == nil, wire.seatKey == nil {
                         if case .claudeCode(_, let folder) = request.source { wire.seatKey = try Self.seat(folder).seatKey }
                         if wire.seatKey == nil { return try Self.nothing(of: request.product, at: wire.now) }
