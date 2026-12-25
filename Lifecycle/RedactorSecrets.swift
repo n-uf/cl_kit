@@ -480,6 +480,16 @@ extension RedactorScan {
         }
         if let last { add(start, last, .credentials); credentialsUntil = last; e = max(e, last + 1) }
         authorities.append(start..<e)
+        // and on over its path, to a blank, a quote, "?" or "#"; a later URL inside one that was read ends where that did
+        guard e >= (urlPaths.last?.upperBound ?? 0) else { return }
+        var j = e
+        while j < b.count {
+            if let p = placeholderEnd(j) { j = p; continue }
+            if b[j] == UInt8(ascii: "?") || b[j] == UInt8(ascii: "#") || (isEnd(j) && !(b[j] == .backslash && at(j + 1) == .slash)) { break }
+            j += 1
+        }
+        steps += j - e
+        urlPaths.append(start..<j)
     }
 }
 

@@ -362,11 +362,35 @@ private struct Seeded: RandomNumberGenerator {
         let s = "aB1cD2eF3gH4iJ5kL6mN7oP8qR9sT0uV1"
         for at in 0...20 {
             for start in ["/sk-", "+sk-", "/ghp_", "+rk_"] {
-                check("read " + s.prefix(at) + start + s.dropFirst(at) + "== there", hides: (at > 2 ? [String(s.prefix(at))] : []) + [String(s.suffix(12))], keeps: ["read ", " there"])
+                // (before a "/" the start must be long enough to be no folder's name, before a "+" only of letters and digits)
+                let isTaken = at >= (start.hasPrefix("/") ? 8 : 4)
+                check("read " + s.prefix(at) + start + s.dropFirst(at) + "== there", hides: (isTaken ? [String(s.prefix(at))] : []) + [String(s.suffix(12))], keeps: ["read ", " there"])
             }
         }
         // a path before a signed token is none
         #expect(Self.redactor.redact("https://example.com/verify/" + "eyJhbGci" + ".eyJz.dWIi/next") == "https://example.com/verify/<key>/next")
+    }
+
+    /// A path or a URL before a key stays; only what is random on both sides of a "/" goes with it.
+    @Test func aKeyTakesNoPathWithIt() {
+        let ant = "sk-" + "ant-api03-aB1cD2eF3gH4iJ5kL6mN7oP8", hub = "ghp_" + "aB1cD2eF3gH4iJ5kL6mN7oP8", aws = "AKIA" + "0123456789ABCDEF"
+        let base = "sk-" + "5kL6mN7oP8qR9sT0uV1==", head = "aB1cD2eF3gH4"
+        let cases = [("~/.claude/" + ant, "~/.claude/<key>"), ("~/.claude/" + hub, "~/.claude/<key>"), ("~/.claude/" + aws, "~/.claude/<key>"),
+                     ("https://example.com/verify/" + ant + "/next", "https://example.com/verify/<key>/next"),
+                     ("https://api.github.com/repos/" + hub + "/pulls", "https://api.github.com/repos/<key>/pulls"),
+                     ("https://example.com/v2Api12345/" + ant + "/next", "https://example.com/v2Api12345/<key>/next"),
+                     // (a "," begins a word, but not inside a URL's path; after its "?" it does)
+                     // (not read on, the key ends before base64's "=")
+                     ("https://example.com/a," + head + "/" + base, "https://example.com/a," + head + "/<key>=="),
+                     ("https://example.com/a?t=" + head + "/" + base, "https://example.com/a?t=<key>"),
+                     (head + "/" + base, "<key>"), (head + "+" + base, "<key>"), ("data=" + head + "/" + base, "data=<key>"),
+                     (head + "/" + base + "/next", "<key>/next"), (head + "+" + base + "/next", "<key>/next"), (head + "/" + base + "/xY7zW8vU9tS0", "<key>"),
+                     ("claude/" + head + "/" + base, "claude/" + head + "/<key>==")]
+        for (t, want) in cases {
+            let once = Self.redactor.redact(t)
+            #expect(once == want, "\(t)")
+            #expect(Self.redactor.redact(once) == want, "\(t), the second time")
+        }
     }
 
     @Test func aSchemeWithEscapedSlashesStays() {
@@ -377,6 +401,8 @@ private struct Seeded: RandomNumberGenerator {
         for t in [#"{"url": "https:\/\/Zquser@host.example.test\/x"}"#, #"{"url": "https:\/\/Zquser:Zqpa\/Zqss@host.example.test\/x"}"#] {
             check(t, hides: ["Zq"], keeps: [#""https:\/\/<"#, #"\/x"}"#])
         }
+        // a user with no password, escaped twice: the scheme's and the path's backslashes stay
+        check(#"{"m": "{\"url\": \"https:\\/\\/Zquser@host.example.test\\/x\"}"}"#, hides: ["Zq"], keeps: [#"https:\\/\\/<"#, #"\\/x\"}"}"#])
         // (a password may begin with one)
         check(#"Zquser:\/Zqpass@example.test"#, hides: ["Zquser", "Zqpass"])
     }
