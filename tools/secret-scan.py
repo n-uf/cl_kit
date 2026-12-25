@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Finds words that must never be in a public repository, without naming them: the list holds only salted hashes.
 
-  secret-scan.py [--list FILE] [PATH...]      scan files or folders (default: the files git tracks here); 1 when a word is found
-  secret-scan.py --add [--list FILE]          read words from standard input, one a line, and add their hashes (never shown)
+  secret-scan.py --list FILE [PATH...]        scan files or folders (default: the files git tracks here); 1 when a word is found
+  secret-scan.py --add --list FILE            read words from standard input, one a line, and add their hashes (never shown)
   secret-scan.py --self-test                  prove it finds a planted word, in every spelling it should
 
 A word is one or more parts ("acme", "acme payroll"): a text is cut into runs of letters and digits, camelCase apart, in lower
 case, and every run of 1 to MAX_PARTS neighbours, joined, is hashed and looked up. So "acme payroll", "ACME-Payroll", "acme_payroll",
 "acmePayroll" and "acmepayroll" are one word. A finding names the file and the line, never the word.
 
-The list (forbidden-hashes.txt beside this file) is `salt <hex>` and then one SHA-256 a line, of the salt's bytes and the
+The list (`--list FILE`, kept outside the public repository) is `salt <hex>` and then one SHA-256 a line, of the salt's bytes and the
 word. The salt keeps the hashes from being looked up in a ready-made table; it does not keep a short, guessable word from
 being tried against them. So put nothing here that would do harm once guessed: a password or a key is rotated, not listed.
 
@@ -24,8 +24,6 @@ import subprocess
 import sys
 import tempfile
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-LIST = os.path.join(HERE, "forbidden-hashes.txt")
 MAX_PARTS = 4
 MAX_FILE = 16 << 20
 RUN = re.compile(r"[^\W_]+")
@@ -167,6 +165,10 @@ def self_test():
             f.write("quuxcorp\n")
         if ask(planted).returncode == 0:
             bad.append("a word in the clear in the list is accepted")
+        r_no_list = subprocess.run([sys.executable, "-I", "-B", os.path.abspath(__file__), planted],
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        if r_no_list.returncode == 0:
+            bad.append("missing --list is accepted")
     for b in bad:
         print("FAIL secret-scan: " + b)
     if not bad:
@@ -176,13 +178,15 @@ def self_test():
 
 def main():
     a = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    a.add_argument("--list", default=LIST)
+    a.add_argument("--list", default=None)
     a.add_argument("--add", action="store_true")
     a.add_argument("--self-test", action="store_true")
     a.add_argument("paths", nargs="*")
     o = a.parse_args()
     if o.self_test:
         return self_test()
+    if not o.list:
+        a.error("--list is required")
     if o.add:
         add(o.list, [w for w in sys.stdin.read().splitlines() if w.strip()])
         return 0

@@ -129,9 +129,9 @@ and runs every suite on each pull request and push to main.
   be linked into an app extension (`extensions`).
 - `agent-usage.sh`: agent-usage's library for the two modules that call it (`split`, `link`, `test`; above).
 - `ui-guard.sh` (with `swift-scan.awk`): new UI goes in an app's UI module; `--root APP --module NAME`.
-- `secret-scan.py`: finds words that must never be public by their salted hashes (`forbidden-hashes.txt`), naming neither the
-  word nor what it is. **The list is empty so far, and the scan says so.** Words are added with `--add`, from standard input.
-- `static-gates.py`: the kit's own gates.
+- `secret-scan.py`: finds words that must never be public by their salted hashes (`--list FILE`), naming neither the
+  word nor what it is. Words are added with `--add`, from standard input.
+- `static-gates.py`: the kit's own gates, including the fail-closed repo-wide `secrets` scan and `Data` hashing ban.
 
 ## Use it in an app
 

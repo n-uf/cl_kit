@@ -9,15 +9,16 @@
   tokens     no module can carry a raw token or key: no case, property or parameter of that kind. One file may: AgentUsageDirect's
              credential (Direct/Credential.swift). And no other module's code names that one, the direct read or its C calls
   apps       no module's code names an app (comments may say which one a part came from, but for AddressPrivacy)
-  unsafe     no nonisolated(unsafe), no NSLock; RunningProgram waits on nothing (no semaphore, no sleep); the two modules that call
-             agent-usage's library trap on nothing it answers, wait on no semaphore and hold no untyped JSON
+  unsafe     no nonisolated(unsafe), no NSLock, no Data hashing (macOS <=26 80-byte bug); RunningProgram waits on nothing (no
+             semaphore, no sleep); the two modules that call agent-usage's library trap on nothing it answers, wait on no semaphore
+             and hold no untyped JSON
   network    ClaudeAuth, ClaudeHooks, AgentUsageExchange and AgentUsageDirect ask nothing of the network: no URLSession, no request
   imports    each module imports only what its layer may
   library    agent-usage's headers: CAgentUsageV2 declares no direct read, both copies of agent_usage.h are one; and no library or
              other built file is tracked
   package    Package.swift: no unsafeFlags, no package from elsewhere, Swift 6 everywhere
   tools      the shared tools are the ones SHA256SUMS lists
-  secrets    secret-scan.py's self-test, then its scan of the tracked files
+  secrets    fail-closed repo-wide scan of every tracked file for key shapes, non-placeholder email addresses and /Users/<name>/ paths
 
 It needs Python 3.8 and, for `library` and `secrets`, git.
 """
@@ -58,7 +59,34 @@ DIRECT = re.compile(r"\bC?AgentUsageDirect\b|\bagent_usage_direct\b|\bau_(?:clau
 BRIDGES = ("Exchange", "Direct")
 TRAPS = re.compile(r"\b(?:fatalError|preconditionFailure|assertionFailure|precondition|assert)\(|\btry!|\bas!|\bunsafeBitCast\b|\bDispatchSemaphore\b"
                    r"|\b(?:usleep|nanosleep)\(|\bmain\.sync\b|\bJSONSerialization\b|\[\s*String\s*:\s*Any\s*\]|\bau_reader_restore\b")
+# macOS <=26 Foundation Data.hash(into:) only hashes the first 80 bytes; ban Data hashing in all kit modules
+DATA_HASH = re.compile(
+    r"\.combine\(\s*(?!bytes\s*:)(?:Data\b|(?:[a-z_]\w*\.)*(?:data|bytes|body|payload|raw|blob|buffer|chunk|content|output|errors|input|[a-z_]\w*Data)\b(?!\s*\.\s*count\b))"
+    r"|\bData\([^)]*\)\.hashValue\b"
+    r"|\b(?:data|[a-z_]\w*Data|bytes|body|payload|raw|blob|buffer)\.hashValue\b"
+    r"|\b(?:Data\([^)]*\)|data|[a-z_]\w*Data)\.hash\(\s*into\s*:"
+    r"|\bSet\s*<\s*Data\s*>|\bDictionary\s*<\s*Data\s*,|\[\s*Data\s*:"
+)
 APPS = re.compile(r"cl[_-]?audit|cl[_-]?quick|UsageDock|usage-n-uf", re.I)
+
+# Repo-wide fail-closed leak patterns (`secrets` gate)
+MAX_SECRET_SCAN_FILE = 16 << 20
+KEY_SHAPES = (
+    ("key shape", re.compile(r"\b(?:sk-ant-|sk-proj-|sk-live-|sk-test-|sk_live_|sk_test_|pk_live_|pk_test_|rk_live_|rk_test_)[A-Za-z0-9_\-]{12,}")),
+    ("key shape", re.compile(r"\bsk-[A-Za-z0-9]{20,}")),
+    ("key shape", re.compile(r"\b(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{12,}")),
+    ("key shape", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}")),
+    ("key shape", re.compile(r"\bxox[baprs]-[A-Za-z0-9\-]{16,}")),
+    ("key shape", re.compile(r"\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b")),
+    ("private key", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----")),
+    ("signed token", re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}")),
+)
+EMAIL_RE = re.compile(r"(?<![A-Za-z0-9._%+\-])([A-Za-z0-9._%+\-]+)@([A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,})\b")
+SAFE_EMAIL_DOMAIN = re.compile(r"(?:^|\.)example\.(?:com|org|net)$|\.(?:example|test|invalid|localhost)$|^users\.noreply\.github\.com$", re.I)
+SAFE_EMAIL_LOCAL = {"noreply", "no-reply", "git"}
+SAFE_EMAIL_EXACT = {"abcdefghijkl@mnopqrst.com"}
+USER_PATH_RE = re.compile(r"/Users/([A-Za-z0-9._-]+(?: [A-Za-z0-9._-]+){1,3}(?=/)|[A-Za-z0-9._-]+(?![A-Za-z0-9._-]))")
+SAFE_USERS = {"sample", "kim.sample", "someone.else", "sample user", "ann", "shared"}
 
 
 def code(text):
@@ -115,7 +143,9 @@ def network(files): return grep([f for f in files if f[0] in OFFLINE], NETWORK, 
 
 
 def unsafe(files):
-    bad = grep(files, re.compile(r"nonisolated\(unsafe\)"), "nonisolated(unsafe)") + grep(files, re.compile(r"\bNSLock\b|\bNSRecursiveLock\b"), "NSLock")
+    bad = (grep(files, re.compile(r"nonisolated\(unsafe\)"), "nonisolated(unsafe)")
+           + grep(files, re.compile(r"\bNSLock\b|\bNSRecursiveLock\b"), "NSLock")
+           + grep(files, DATA_HASH, "hashes Data (macOS <=26 80-byte bug)"))
     running = [f for f in files if f[1] == "Run/Running.swift"]
     bad += grep(running, re.compile(r"DispatchSemaphore|\b(?:usleep|nanosleep|sleep)\(|waitUntilExit|waitQuietly"), "waits on a thread")
     return bad + grep([f for f in files if f[0] in BRIDGES], TRAPS, "traps, waits or is untyped")
@@ -176,13 +206,81 @@ def tools():
             for l in sorted(set(sums().splitlines()) ^ set(listed.splitlines()))]
 
 
-def secrets():
+def scan_secrets_text(path, text):
+    """Scan one text (never echoes the matched value)."""
     bad = []
-    for args in (["--self-test"], []):
-        r = subprocess.run([sys.executable, "-I", "-B", os.path.join(HERE, "secret-scan.py")] + args, cwd=ROOT, stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, universal_newlines=True)
-        print(r.stdout, end="")
-        if r.returncode: bad.append("secret-scan.py " + " ".join(args) + f"ended with {r.returncode}")
+    for i, line in enumerate(text.splitlines(), 1):
+        for kind, pat in KEY_SHAPES:
+            if pat.search(line):
+                bad.append(f"{path}:{i} {kind}")
+        for m in EMAIL_RE.finditer(line):
+            local, domain = m.group(1), m.group(2)
+            addr = f"{local}@{domain}".lower()
+            if addr in SAFE_EMAIL_EXACT or local.lower() in SAFE_EMAIL_LOCAL or SAFE_EMAIL_DOMAIN.search(domain):
+                continue
+            bad.append(f"{path}:{i} email address")
+        for m in USER_PATH_RE.finditer(line):
+            if m.group(1).lower() not in SAFE_USERS:
+                bad.append(f"{path}:{i} personal path")
+    return bad
+
+
+def secrets(items=None):
+    """Fail-closed repo-wide scan of every tracked file for key shapes, non-placeholder emails, and /Users/<name>/ paths."""
+    if not KEY_SHAPES:
+        return ["KEY_SHAPES is empty"]
+    if items is not None:
+        bad = []
+        for path, text in items:
+            bad += scan_secrets_text(path, path)
+            bad += scan_secrets_text(path, text)
+        return bad
+    bad = []
+    scanner = os.path.join(HERE, "secret-scan.py")
+    try:
+        sr = subprocess.run([sys.executable, "-I", "-B", scanner, "--self-test"],
+                            cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+    except OSError as e:
+        bad.append(f"secret-scan.py --self-test failed: {e}")
+    else:
+        if sr.returncode:
+            bad.append("secret-scan.py --self-test failed: " + sr.stdout.strip())
+    try:
+        r = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError as e:
+        return bad + [f"git ls-files failed: {e}"]
+    if r.returncode:
+        return bad + ["git ls-files failed: " + r.stderr.decode("utf-8", "replace").strip()]
+    tracked = [p for p in r.stdout.decode("utf-8", "surrogateescape").split("\0") if p]
+    if not tracked:
+        return bad + ["git ls-files returned no tracked files"]
+    for p in tracked:
+        bad += scan_secrets_text(p, p)
+        full = os.path.join(ROOT, p)
+        if os.path.islink(full):
+            try:
+                bad += scan_secrets_text(p, os.readlink(full))
+            except OSError as e:
+                bad.append(f"{p}: cannot read symlink ({e})")
+            continue
+        if not os.path.isfile(full):
+            bad.append(f"{p}: tracked file missing or unreadable")
+            continue
+        try:
+            size = os.path.getsize(full)
+        except OSError as e:
+            bad.append(f"{p}: stat failed ({e})")
+            continue
+        if size > MAX_SECRET_SCAN_FILE:
+            bad.append(f"{p}: too large to scan ({size} bytes)")
+            continue
+        try:
+            with open(full, "rb") as f:
+                data = f.read()
+        except OSError as e:
+            bad.append(f"{p}: read failed ({e})")
+            continue
+        bad += scan_secrets_text(p, data.decode("utf-8", "replace"))
     return bad
 
 
@@ -200,7 +298,13 @@ def self_test():
                                                                    "au_credential_provide(s, 0, t, nil, 0, nil)", "au_reader_new(c, nil)", "let c: DirectCredential", "any CredentialSource")],
         "apps": [("Hooks", "Hooks/X.swift", 'let m = "Denied from cl_quick"'), ("Run", "Run/X.swift", "enum UsageDock {}"), ("Privacy", "Privacy/X.swift", "// cl_audit's")],
         "unsafe": [("Core", "Core/X.swift", "nonisolated(unsafe) var x = 1"), ("Run", "Run/X.swift", "let l = NSLock()"),
-                   ("Run", "Run/Running.swift", "usleep(5)"), ("Run", "Run/Running.swift", "DispatchSemaphore(value: 0)")]
+                   ("Run", "Run/Running.swift", "usleep(5)"), ("Run", "Run/Running.swift", "DispatchSemaphore(value: 0)"),
+                   ("Core", "Core/X.swift", "hasher.combine(data)"), ("Core", "Core/X.swift", "h.combine(self.rawData)"),
+                   ("Core", "Core/X.swift", "h.combine(a.b.data)"),
+                   ("Core", "Core/X.swift", "h.combine(Data(x))"), ("Core", "Core/X.swift", "let h = data.hashValue"),
+                   ("Core", "Core/X.swift", "let h = Data(x).hashValue"), ("Core", "Core/X.swift", "let h = myData.hashValue"),
+                   ("Core", "Core/X.swift", "var s = Set<Data>()"), ("Core", "Core/X.swift", "var d: [Data: Int] = [:]"),
+                   ("Core", "Core/X.swift", "var d = Dictionary<Data, String>()"), ("Core", "Core/X.swift", "data.hash(into: &h)")]
                   + [(d, f"{d}/X.swift", s) for d in BRIDGES for s in ('fatalError("no reader")', "try! f()", "let o = x as! Y", "JSONSerialization.data(withJSONObject: o)", "var o: [String: Any]",
                                                                        "DispatchSemaphore(value: 0)", "usleep(5)", "DispatchQueue.main.sync { }", "precondition(x)", "au_reader_restore(s, nil)")],
         "network": [(d, f"{d}/X.swift", s) for d in OFFLINE for s in ("let s = URLSession.shared", "URLSession(configuration: c)", "let c = URLSessionConfiguration.ephemeral",
@@ -211,6 +315,7 @@ def self_test():
                     ("Direct", "Direct/X.swift", "import Security"), ("Direct", "Direct/X.swift", "internal import CAgentUsageV2"), ("Auth", "Auth/X.swift", "import AgentUsageExchange")],
     }
     clean = [("Auth", "Auth/X.swift", '/* import Security */ // case token(String)\nlet s = "a // b" // cl_quick\n// no URLSession here\nlet keyHash8: String\nimport Foundation'),
+             ("Core", "Core/X.swift", "h.combine(bytes: rawBuffer)\nh.combine(seconds)\nh.combine(data.count)\nh.combine(a.b.data.count)\nlet n = data.count"),
              ("Lifecycle", "Lifecycle/X.swift", "let s = URLSession(configuration: c)"), ("Direct", "Direct/Credential.swift", "private let accessToken: String"),
              ("Direct", "Direct/X.swift", "internal import CAgentUsageDirect\nvar host = AuHost()\nlet c: DirectCredential?"),
              ("Exchange", "Exchange/X.swift", "// au_claude_read is AgentUsageDirect's\ninternal import CAgentUsageV2\nau_v2_peek(r)\ntry await Task.sleep(for: d)")]
@@ -227,6 +332,36 @@ def self_test():
                              (h, ["Vendor/libagent_usage.a"]), (h, ["x.xcframework/Info.plist"])):
         if not library(headers, tracked): bad.append(f"library misses: {tracked or headers}")
     if library(h, ["Core/Exact.swift"]): bad.append("library finds what isn't there")
+    secret_hits = [
+        ("t.swift", "sk-ant-" + "api03-ABCDEF1234567890"),
+        ("t.swift", "sk-" + "AbCdEf0123456789GhIjKl"),
+        ("t.swift", "AKIA" + "0123456789ABCDEF"),
+        ("t.swift", "ghp_" + "0123456789abcdef1234"),
+        ("t.swift", "ghr_" + "0123456789abcdef1234"),
+        ("t.swift", "-----BEGIN " + "PRIVATE KEY-----"),
+        ("t.swift", "-----BEGIN " + "ENCRYPTED PRIVATE KEY-----"),
+        ("t.swift", "-----BEGIN " + "PGP PRIVATE KEY BLOCK-----"),
+        ("t.swift", "eyJhbGciOiJIUzI1NiJ9" + ".eyJzdWIiOiIxMjM0NTY3ODkwIn0." + "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV"),
+        ("t.swift", "person" + "@realcorp.io"),
+        ("t.swift", "https://person" + "@realcorp.io/x"),
+        ("t.swift", "/Users/" + "alice/projects"),
+        ("t.swift", "/Users/" + "alice]"),
+        ("t.swift", "/Users/" + "Jane Doe/Documents"),
+    ]
+    for path, text in secret_hits:
+        found = secrets([(path, text)])
+        if not found:
+            bad.append(f"secrets misses: {path} ({len(text)} chars)")
+        elif any(text in f for f in found):
+            bad.append("secrets echoes matched value")
+    secret_clean = [
+        ("t.swift", "\n".join(["wu@example.com", "q@e.test", "alex@sub.example.net", "noreply@github.com",
+                               "git@github.com:owner/repo.git", "123+bot@users.noreply.github.com", "abcdefghijkl@mnopqrst.com"])),
+        ("t.swift", "\n".join(["/Users/sample/my-app", "/Users/kim.sample/.claude", "/Users/Sample User/docs",
+                               "/Users/<name>/", "/Users/\\(n)"])),
+    ]
+    for f in secrets(secret_clean):
+        bad.append(f"secrets finds what isn't there: {f}")
     for b in bad: print("FAIL static-gates self-test: " + b)
     if not bad: print("static-gates: self-test passed")
     return 1 if bad else 0
