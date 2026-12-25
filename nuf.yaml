@@ -5,7 +5,7 @@
 #   - source: no Keychain read, no carrier of a raw token but AgentUsageDirect's one, no app named, no nonisolated(unsafe) or NSLock, no
 #     network in the modules that have none, each module's imports, and the gates' own self-test first (a planted breach of each is found);
 #   - package: agent-usage's headers are the split ones and no built library is tracked; Package.swift has no unsafeFlags, no dependency and Swift 6 only; the shared tools are as tools/SHA256SUMS lists them;
-#   - secrets: the salted-hash scan's self-test, then the scan.
+#   - secrets: fail-closed repo-wide scan of tracked files for key shapes, non-placeholder emails and /Users/<name>/ paths.
 # The build, the suites and the tests need macOS: .github/workflows/checks.yml runs them.
 version: 1
 ceilings:
