@@ -1,18 +1,12 @@
-# Checks for the public, free-only nuf runner: Linux, no secrets, no build. A request names them with "free-only" in
-# requires.capabilities.
-#
-# Only what reads the repository runs here (tools/static-gates.py: Python 3 and git):
-#   - source: no Keychain read, no carrier of a raw token but AgentUsageDirect's one, no app named, no nonisolated(unsafe) or NSLock, no
-#     network in the modules that have none, each module's imports, and the gates' own self-test first (a planted breach of each is found);
-#   - package: agent-usage's headers are the split ones and no built library is tracked; Package.swift has no unsafeFlags, no dependency and Swift 6 only; the shared tools are as tools/SHA256SUMS lists them;
-#   - secrets: fail-closed repo-wide scan of tracked files for key shapes, non-placeholder emails and /Users/<name>/ paths.
-# The build, the suites and the tests need macOS: .github/workflows/checks.yml runs them.
+# Checks for the public, free-only nuf runners (no secrets):
+#   - Linux (`remote-check`, `quick` / `full`): static gates (tools/static-gates.py).
+#   - macOS (`remote-check-macos`, `mac-*`): SwiftPM build/tests, agent-usage split, app-extension checks, and Checks/run.sh.
 version: 1
 ceilings:
-  total: 5m
+  total: 19m
 env:
   CI: "1"
-  PATH: "/usr/bin:/bin"
+  PATH: "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"
   LANG: "C.UTF-8"
 checks:
   quick:
@@ -21,3 +15,11 @@ checks:
     - { name: package, run: [python3, -I, -B, tools/static-gates.py, library, package, tools], timeout: 1m, proving: true }
     - { name: secrets, run: [python3, -I, -B, tools/static-gates.py, secrets], timeout: 1m, proving: true }
   full: [self-test, source, package, secrets]
+  mac-package:
+    - { name: mac-swift-build, run: [swift, build], timeout: 5m, proving: true }
+    - { name: mac-swift-test, run: [swift, test, --parallel], timeout: 6m, proving: true }
+    - { name: mac-agent-usage-split, run: [bash, tools/agent-usage.sh, split], timeout: 2m, proving: true }
+    - { name: mac-extensions, run: [bash, tools/package-mac.sh, extensions], timeout: 3m, proving: true }
+  mac-checks:
+    - { name: mac-scripts-build, run: [bash, scripts/build.sh], timeout: 6m, proving: true }
+    - { name: mac-checks-all, run: [bash, Checks/run.sh, all], timeout: 12m, proving: true }
