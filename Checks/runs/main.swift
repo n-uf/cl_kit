@@ -17,6 +17,14 @@ func check(_ ok: Bool, _ what: String, line: Int = #line) {
     if ok { passed += 1 } else { failed += 1; print("FAIL (line \(line)): \(what)") }
 }
 func took(_ f: () -> Void) -> TimeInterval { let t = Date(); f(); return Date().timeIntervalSince(t) }
+/// Waits until a program has made `file`, its word that its trap is set; when that was, nil if it never came. Called in
+/// `started`: the runner counts the timeout only from there on, so its SIGTERM never comes before the trap, however slow
+/// the machine is to start a shell. The caller unlinks `file` before the launch, so a leftover one can't stand in for it.
+func ready(_ file: String) -> Date? {
+    let until = Date().addingTimeInterval(20)
+    while access(file, F_OK) != 0 { if Date() >= until { return nil }; usleep(5_000) }
+    return Date()
+}
 
 // ============ 1. how a program ends ============
 do {
@@ -42,16 +50,26 @@ do {
     let t1 = took { r = Runner.run(Program("/bin/sleep", ["5"], timeout: 0.5, grace: 0.5)) }
     check(r! == nil && t1 < 2.5, "past its timeout it is asked to end and nil comes back (\(String(format: "%.1f", t1)) s)")
     // one that ignores SIGTERM: killed after the grace, never waited on for good
-    let t2 = took { r = Runner.run(Program("/bin/sh", ["-c", "trap '' TERM; while :; do sleep 0.1; done"], timeout: 0.5, grace: 0.5)) }
-    check(r! == nil && t2 < 3.5, "one that ignores SIGTERM: killed after the grace (\(String(format: "%.1f", t2)) s)")
+    var up2: Date?
+    unlink(home + "/ready-2")
+    r = Runner.run(Program("/bin/sh", ["-c", "trap '' TERM; : > \"$1\"; while :; do sleep 0.1; done", "sh", home + "/ready-2"],
+                           timeout: 0.5, grace: 0.5),
+                   started: { _ in up2 = ready(home + "/ready-2") })
+    // (from ready on: the timeout and the whole grace, so SIGTERM alone didn't end it)
+    let t2 = up2.map { Date().timeIntervalSince($0) } ?? -1
+    unlink(home + "/ready-2")
+    check(r! == nil && t2 > 0.99 && t2 < 3.5, "one that ignores SIGTERM: killed after the grace (\(String(format: "%.1f", t2)) s, -1: never ready)")
     // stop() on its own
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/bin/sh")
-    p.arguments = ["-c", "trap '' TERM; sleep 10"]
+    // (a loop of short sleeps: SIGKILL to the shell leaves no long sleep behind)
+    p.arguments = ["-c", "trap '' TERM; : > \"$1\"; while :; do sleep 0.1; done", "sh", home + "/ready-3"]
+    unlink(home + "/ready-3")
     try? p.run()
-    usleep(200_000)
+    let up3 = ready(home + "/ready-3")
     let t3 = took { Runner.stop(p, grace: 0.3) }
-    check(!p.isRunning && t3 < 2.5, "stop: SIGTERM, the grace, SIGKILL, reaped (\(String(format: "%.1f", t3)) s)")
+    unlink(home + "/ready-3")
+    check(up3 != nil && !p.isRunning && t3 > 0.29 && t3 < 2.5, "stop: SIGTERM, the grace, SIGKILL, reaped (\(String(format: "%.1f", t3)) s, ready \(up3 != nil))")
     let done = Process()
     done.executableURL = URL(fileURLWithPath: "/usr/bin/true")
     try? done.run()
@@ -137,12 +155,20 @@ do {
     _ = Runner.run(Program("/bin/sleep", ["0.3"], timeout: 5), started: { p in seen = p; aliveThen = kill(p, 0) == 0 })
     check(seen > 0 && aliveThen, "started: told its pid while it runs")
     // never killed: asked to end, given the grace, then left to end by itself (and nil, as a timeout)
-    var tpid: pid_t = 0
-    var left: Ran??
-    let tk = took { left = Runner.run(Program("/bin/sh", ["-c", "trap '' TERM; sleep 3"], timeout: 0.3, grace: 0.2, killAfterGrace: false),
-                                      started: { tpid = $0 }) }
-    check(left! == nil && tk < 1.5 && kill(tpid, 0) == 0, "killAfterGrace false: SIGTERM only, the caller goes on, the program still runs")
-    if tpid > 0 { kill(tpid, SIGKILL) }
+    var tpid: pid_t = 0, upk: Date?
+    unlink(home + "/ready-k")
+    let left = Runner.run(Program("/bin/sh", ["-c", "trap '' TERM; : > \"$1\"; while :; do sleep 0.1; done", "sh", home + "/ready-k"],
+                                  timeout: 0.3, grace: 0.2, killAfterGrace: false),
+                          started: { tpid = $0; upk = ready(home + "/ready-k") })
+    let tk = upk.map { Date().timeIntervalSince($0) } ?? -1
+    unlink(home + "/ready-k")
+    check(left == nil && tk > 0.49 && tk < 2 && tpid > 0 && kill(tpid, 0) == 0,
+          "killAfterGrace false: SIGTERM only, the caller goes on, the program still runs (\(String(format: "%.1f", tk)) s, -1: never ready)")
+    if tpid > 0 {
+        kill(tpid, SIGKILL)
+        let until = Date().addingTimeInterval(2)
+        while kill(tpid, 0) == 0 && Date() < until { usleep(20_000) }
+    }
     // an unlimited drain: the output read to its end
     let longDrain = Runner.run(Program("/bin/sh", ["-c", "echo a; (sleep 0.5; echo b) &"], timeout: 5, keepOutput: true, drain: .infinity))
     check(String(decoding: longDrain?.output ?? Data(), as: UTF8.self) == "a\nb\n" && longDrain?.complete == true,
@@ -236,14 +262,6 @@ do {
         return kill(-pgid, 0) != 0
     }
     func text(_ d: Data) -> String { String(decoding: d, as: UTF8.self) }
-    /// Waits until a program has made `file`, its word that its trap is set; when that was, nil if it never came. Called in
-    /// `started`: the runner counts the timeout only from there on, so its SIGTERM never comes before the trap, however slow
-    /// the machine is to start a shell.
-    func ready(_ file: String) -> Date? {
-        let until = Date().addingTimeInterval(20)
-        while access(file, F_OK) != 0 { if Date() >= until { return nil }; usleep(5_000) }
-        return Date()
-    }
     // the same rules as any run: status, output, errors, input, folder, environment
     let r = Runner.run(Program("/bin/sh", ["-c", "read x; echo \"$x-$V\"; echo err >&2; exit 3"], environment: ["V": "v", "PATH": "/usr/bin:/bin"],
                                input: Data("in\n".utf8), timeout: 5, keepOutput: true, keepErrors: true, ownGroup: true))
@@ -265,11 +283,13 @@ do {
     // a child that ignores SIGTERM, with children of its own ignoring it too: past the timeout, SIGKILL to the whole group
     var p1: pid_t = -1, up1: Date?
     // (a long-lived member that ignores SIGTERM too, `sleep 30`: the group stays until it really gets SIGKILL)
+    unlink(home + "/ready-1")
     let r1 = Runner.run(Program("/bin/sh", ["-c", "trap '' TERM; sleep 30 & : > \"$1\"; while :; do sleep 0.1; done", "sh", home + "/ready-1"],
                                 timeout: 0.5, grace: 0.5, ownGroup: true),
                         started: { p1 = $0; up1 = ready(home + "/ready-1") })
     // (from ready on: the timeout and the whole grace, so SIGTERM alone didn't end it)
     let t1 = up1.map { Date().timeIntervalSince($0) } ?? -1
+    unlink(home + "/ready-1")
     check(r1 == nil && t1 > 0.99 && t1 < 3.5 && gone(p1) && groupGone(p1),
           "group: one that ignores SIGTERM: the group killed after the grace, all of it gone (\(String(format: "%.1f", t1)) s, -1: never ready)")
     // a grandchild holding the output: when the program ends, the rest of its group is killed, so the output closes at once
@@ -289,10 +309,12 @@ do {
           "group: stopped mid-run, the whole group gone, the result says stopped (\(String(format: "%.1f", t3)) s, \(String(describing: r3)))")
     // killAfterGrace false: only asked to end, left to end by itself after the grace (then reaped off the caller's thread)
     var p4: pid_t = -1, up4: Date?
+    unlink(home + "/ready-4")
     let r4 = Runner.run(Program("/bin/sh", ["-c", "trap '' TERM; : > \"$1\"; while :; do sleep 0.1; done", "sh", home + "/ready-4"],
                                 timeout: 0.3, grace: 0.3, killAfterGrace: false, ownGroup: true),
                         started: { p4 = $0; up4 = ready(home + "/ready-4") })
     let t4 = up4.map { Date().timeIntervalSince($0) } ?? -1
+    unlink(home + "/ready-4")
     let left = p4 > 0 && kill(p4, 0) == 0
     if left { kill(-p4, SIGKILL) }
     check(r4 == nil && t4 > 0.59 && t4 < 2 && left && gone(p4) && groupGone(p4),
