@@ -34,7 +34,7 @@ public struct Redactor: Sendable {
         var scan = RedactorScan(raw, identity)
         scan.run()
         var spans = RedactSpan.union(scan.spans), steps = scan.steps
-        if let slice = DecodedSlice(raw, except: spans) {
+        if let slice = DecodedSlice(raw, except: spans, steps: &steps) {
             var inner = RedactorScan(slice.bytes, identity)
             inner.run()
             spans = RedactSpan.union(spans + inner.spans.map { RedactSpan(slice.source[$0.start], slice.source[$0.end], $0.kind) })
@@ -55,6 +55,8 @@ public struct Redactor: Sendable {
 
 /// What a span is, the least telling first: where spans overlap, the last of them names the whole.
 enum RedactionKind: Int, Sendable, CaseIterable {
+    /// The slashes a path begins with, where they are more than one: they say no more than one does.
+    case slashes
     case name
     /// One part of a signed token, cut off from the others. Below `id`: "eyJ" may as well stand in the middle of base64.
     case truncatedKey
@@ -62,6 +64,7 @@ enum RedactionKind: Int, Sendable, CaseIterable {
 
     var placeholder: String {
         switch self {
+        case .slashes: "/"
         case .name: "<name>"
         case .truncatedKey, .key: "<key>"
         case .id: "<id>"
@@ -199,6 +202,10 @@ struct RedactorScan {
     var authorities: [Range<Int>] = []
     /// Where a quote first had no end: one that begins later has none either.
     var earliestUnclosedPos: [UInt8: Int] = [:]
+    /// The same for a path's quotes, which end with their line: up to where each was looked for in vain.
+    var unclosedPathQuoteUntil: [UInt8: Int] = [:]
+    /// Up to where a flag's name was read, a run of base64 past a key in it, and what may be an address's host.
+    var flagUntil = 0, runUntil = 0, hostUntil = 0
     var partialTokenUntil = 0
     private var folds: [UInt32: [UInt32]] = [:]
 
@@ -220,9 +227,11 @@ struct RedactorScan {
     /// Nothing, a blank or one of `more` at `i`.
     func ends(_ i: Int, or more: ByteSet) -> Bool { i >= b.count || b[i].isBlank || more.contains(b[i]) }
 
-    func skip(_ c: UInt8, from i: Int) -> Int {
+    /// After any number of `c`, each of them counted.
+    mutating func skip(_ c: UInt8, from i: Int) -> Int {
         var j = i
         while j < b.count, b[j] == c { j += 1 }
+        steps += j - i
         return j
     }
 
@@ -231,6 +240,11 @@ struct RedactorScan {
         guard at(i) == .less else { return nil }
         for p in RedactionKind.literals where i + p.count <= b.count && b[i..<(i + p.count)].elementsEqual(p) { return i + p.count }
         return nil
+    }
+
+    /// Whether a placeholder ends right before `i`: it stands for the name or the word that was there.
+    func isPlaceholder(before i: Int) -> Bool {
+        at(i - 1) == .greater && RedactionKind.literals.contains { $0.count <= i && b[(i - $0.count)..<i].elementsEqual($0) }
     }
 
     /// Whether the bytes are that word, given in small letters, whatever their case.
@@ -282,12 +296,11 @@ struct RedactorScan {
     /// The end of the needle at `i`. A slash in it is any number of them here.
     mutating func end(of needle: Needle, at i: Int) -> Int? {
         var p = i, k = 0
-        defer { steps += p - i }
         while k < needle.scalars.count {
             guard p < b.count else { return nil }
             if b[p] < 0x80 {
                 guard UInt32(b[p].lower) == needle.scalars[k] else { return nil }
-                p = b[p] == .slash ? skip(.slash, from: p) : p + 1
+                if b[p] == .slash { p = skip(.slash, from: p) } else { p += 1; steps += 1 }
                 k += 1
                 continue
             }
@@ -295,7 +308,7 @@ struct RedactorScan {
             let folded = folds[s.value] ?? Needle.fold(s)
             folds[s.value] = folded
             guard k + folded.count <= needle.scalars.count, needle.scalars[k..<(k + folded.count)].elementsEqual(folded) else { return nil }
-            p += length; k += folded.count
+            p += length; k += folded.count; steps += length
         }
         // (a mark after it makes its last letter another one)
         if p < b.count, b[p] >= 0x80, [.nonspacingMark, .spacingMark, .enclosingMark].contains(scalar(p).0.properties.generalCategory) { return nil }

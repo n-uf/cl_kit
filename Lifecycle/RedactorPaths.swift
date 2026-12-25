@@ -34,20 +34,20 @@ extension RedactorScan {
             guard at(i + 1) == .slash else { return i + 1 }
             return belowHome(i + 1, quoted: quotesEnd(i))
         }
-        let next = skip(.slash, from: i), s = next - 1
-        steps += next - i
+        // (from the first of its slashes on: a quote before them is the path's)
+        let next = skip(.slash, from: i)
         guard identity.rootStarts.contains(at(next)) else { return next }
         for home in identity.homes {
-            guard let e = end(of: home, at: s) else { continue }
-            let quoted = quotesEnd(s)
+            guard let e = end(of: home, at: i) else { continue }
+            let quoted = quotesEnd(i)
             guard e == b.count || b[e] == .slash || e == quoted || nameEnd(e, quoted: nil) == e else { continue }
             // (in quotes a blank goes on with the folder's name)
             let homeEnd = quoted.map { nameEnd(e, quoted: $0) } ?? e
-            add(s, homeEnd, .home)
+            add(i, homeEnd, .home)
             return belowHome(homeEnd, quoted: quoted)
         }
-        if let u = follows(s, "System", "Volumes", "Data", "Users") ?? follows(s, "Users") ?? follows(s, "home") {
-            let quoted = quotesEnd(s)
+        if let u = follows(i, "System", "Volumes", "Data", "Users") ?? follows(i, "Users") ?? follows(i, "home") {
+            let quoted = quotesEnd(i)
             var e = nameEnd(u, quoted: quoted)
             guard e > u else { return u }
             // a first and a last name, when the path goes on after them
@@ -55,14 +55,16 @@ extension RedactorScan {
                 let second = nameEnd(e + 1, quoted: nil)
                 if second > e + 1, at(second) == .slash, !isSentence(e + 1, wordEnd(e + 1)) { e = second }
             }
-            add(s, e, .home)
+            add(i, e, .home)
             return belowHome(e, quoted: quoted)
         }
         // (the data volume's own folder names nobody)
-        if let v = follows(s, "System", "Volumes") { return v - 1 }
-        if let v = follows(s, "Volumes") ?? follows(s, "opt", "projects") {
-            let quoted = quotesEnd(s)
-            return nameEnd(v, quoted: quoted) > v ? redactPath(v, quoted: quoted) : v
+        if let v = follows(i, "System", "Volumes") { return v - 1 }
+        if let v = follows(i, "Volumes") ?? follows(i, "opt", "projects") {
+            let quoted = quotesEnd(i)
+            guard nameEnd(v, quoted: quoted) > v else { return v }
+            if next - i > 1 { add(i, next, .slashes) }
+            return redactPath(v, quoted: quoted)
         }
         return next
     }
@@ -92,7 +94,6 @@ extension RedactorScan {
         var e = quoted ?? wordEnd(i)
         while quoted == nil, at(e) == .space {
             let w = skip(.space, from: e), end = wordEnd(w)
-            steps += w - e
             guard end > w, !isSentence(w, end) else { break }
             e = end
         }
@@ -119,35 +120,38 @@ extension RedactorScan {
     /// The folders at `i`, each after any number of slashes, and those after the last: where the next name begins.
     private mutating func follows(_ i: Int, _ names: StaticString...) -> Int? {
         var p = i
-        defer { steps += p - i }
         for name in names {
             guard at(p) == .slash else { return nil }
             p = skip(.slash, from: p)
             let end = p + name.utf8CodeUnitCount
             guard end <= b.count, UnsafeBufferPointer(start: name.utf8Start, count: name.utf8CodeUnitCount).elementsEqual(b[p..<end]) else { return nil }
+            steps += end - p
             p = end
         }
         return at(p) == .slash ? skip(.slash, from: p) : nil
     }
 
-    /// The end of the quotes that open right before `i`, on its line.
+    /// The end of the quotes that open right before `i`, on its line. Where that line has none left, no later path on it looks again.
     private mutating func quotesEnd(_ i: Int) -> Int? {
         let quote = at(i - 1)
-        guard quote.isQuote || quote == .backtick else { return nil }
-        var j = i
-        defer { steps += j - i }
+        guard quote.isQuote || quote == .backtick, i >= unclosedPathQuoteUntil[quote] ?? 0 else { return nil }
+        var j = i, looked = i
+        defer { steps += looked - i }
         while j < b.count, !b[j].isLineEnd {
             if b[j] == quote {
                 // the shell's ' in single quotes: '\'' or '"'"'
                 if quote == .apostrophe, b[j...].starts(with: [39, 92, 39, 39]) { j += 4; continue }
                 if quote == .apostrophe, b[j...].starts(with: [39, 34, 39, 34, 39]) { j += 5; continue }
                 if quote != .apostrophe || !isWord(at: j + 1) {
-                    while j > i, b[j - 1] == .backslash { j -= 1 }
+                    looked = j + 1
+                    while j > i, b[j - 1] == .backslash { j -= 1; looked += 1 }
                     return j
                 }
             }
             j += 1
         }
+        looked = j
+        unclosedPathQuoteUntil[quote] = j
         return nil
     }
 

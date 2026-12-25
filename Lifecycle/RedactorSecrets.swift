@@ -58,9 +58,18 @@ extension RedactorScan {
             while v < b.count, b[v].isBlank { v += 1 }
             let e = plainEnd(v, isFlag: false)
             steps += v - i
-            if e - v >= 6, b[v].isRun || b[v] == .less || b[v] == .tilde, placeholderEnd(v) != e { add(v, e, .key) }
+            // (after a placeholder, only what is written right on to it: a "/x" there is what an earlier redaction left)
+            if let p = placeholderEnd(v) { if p < e, b[p].isAlnum { add(v, e, .key) } } else if at(v).isRun, isLong(v..<e) { add(v, e, .key) }
         }
         return i + 1
+    }
+
+    /// 6 characters or more, a placeholder being one: what was found in a value doesn't make it longer.
+    private mutating func isLong(_ r: Range<Int>) -> Bool {
+        var j = r.lowerBound, n = 0
+        while j < r.upperBound, n < 6 { j = placeholderEnd(j) ?? j + 1; n += 1 }
+        steps += n
+        return n > 5
     }
 
     private func prefixedKey(_ i: Int) -> Int? {
@@ -100,10 +109,10 @@ extension RedactorScan {
     /// At a run of dashes: an armoured block to its end, or a flag that names a secret with its value.
     private mutating func dashes(_ i: Int) -> Int {
         let name = skip(.dash, from: i)
-        steps += name - i
         if name - i == 5, b[i...].starts(with: Self.begin) {
             var e = i + Self.begin.count
             while e < b.count, b[e].isUpper || b[e].isDigit || b[e] == .space { e += 1 }
+            steps += e - name
             if b[e...].starts(with: Self.begin.prefix(5)) {
                 while e < b.count, !(b[e] == .dash && b[e...].starts(with: Self.end)) { e += 1 }
                 if e < b.count {
@@ -116,10 +125,13 @@ extension RedactorScan {
                 return e
             }
         }
-        guard name - i >= 2 else { return name }
+        // a flag stands on its own: dashes inside a name begin none, nor do those in a flag's name that was read already (its words are
+        // that flag's, but a key in it is still to be found: the cursor goes on right after the dashes)
+        guard name - i >= 2, i >= flagUntil, !(at(i - 1) < 0x80 ? at(i - 1).isName : isWord(before: i)), !isPlaceholder(before: i) else { return name }
         var e = name
         while e < b.count, b[e].isName { e += 1 }
         steps += e - name
+        flagUntil = e
         guard isSecret(name..<e, isFlag: true) else { return name }
         var v = e
         if at(e) == .equals {
@@ -133,12 +145,13 @@ extension RedactorScan {
         return name
     }
 
-    private func afterComma(_ i: Int) -> Int? {
-        var j = i
-        while at(j) == .space { j += 1 }
+    private mutating func afterComma(_ i: Int) -> Int? {
+        var j = skip(.space, from: i)
         guard at(j) == .comma else { return nil }
         j += 1
+        let from = j
         while j < b.count, b[j].isBlank { j += 1 }
+        steps += j - from
         return j
     }
 
@@ -158,6 +171,8 @@ extension RedactorScan {
     /// At "=" or ":": the name before it, and if that is a secret's, a cookie's or a sign-in header's, the value after it.
     private mutating func assignment(_ i: Int) {
         guard i >= credentialsUntil else { return }
+        // (inside a value that was read, with nothing between the sign and what follows it)
+        if i + 1 < quotedUntil, !b[i + 1].isBlank, b[i + 1] != .equals, b[i + 1] != .colon, b[i + 1] != .greater { return }
         // back over blanks and what closes the name: "name" , 'name', \"name\", ["name"]
         var e = i
         while e > 0, b[e - 1] == .space || b[e - 1] == .tab { e -= 1 }
@@ -168,7 +183,7 @@ extension RedactorScan {
         while s > 0, b[s - 1].isName { s -= 1 }
         steps += i - s
         guard s < e else { return }
-        let name = lastWord(s..<e), isCookie = isAny(name, of: ["cookie", "cookies"]), isHeader = begins(e - 13, "authorization") && e - s >= 13
+        let isCookie = (begins(e - 6, "cookie") || begins(e - 7, "cookies")) && isAny(lastWord(s..<e), of: ["cookie", "cookies"]), isHeader = begins(e - 13, "authorization") && e - s >= 13
         guard isCookie || isHeader || isSecret(s..<e, isFlag: false) else { return }
         var v = i + 1
         while v < i + 3, at(v) == .equals || at(v) == .colon || at(v) == .greater { v += 1 }
@@ -187,8 +202,9 @@ extension RedactorScan {
     }
 
     /// The part of a name after its last "-", "_", "." or small letter before a capital one.
-    func lastWord(_ r: Range<Int>) -> Range<Int> {
+    mutating func lastWord(_ r: Range<Int>) -> Range<Int> {
         var s = r.upperBound
+        defer { steps += r.upperBound - s }
         while s > r.lowerBound, b[s - 1].isAlnum || b[s - 1] >= 0x80 {
             s -= 1
             if s > r.lowerBound, b[s].isUpper, b[s - 1].isLower { break }
@@ -218,10 +234,12 @@ extension RedactorScan {
 
     /// "Authorization: scheme what-goes".
     private mutating func header(_ v: Int, from name: Int) {
-        let e = plainEnd(v, isFlag: false)
-        guard !isOpen(v), at(e) == .space, at(skip(.space, from: e)) != 0, b[v..<e].allSatisfy(\.isToken) else { return value(v, isFlag: false) }
+        guard v >= quotedUntil, !isOpen(v) else { return value(v, isFlag: false) }
+        // (inside a value that was read to a blank, the scheme ends where that did)
+        let e = v < plainUntil ? plainUntil : plainEnd(v, isFlag: false)
+        guard at(e) == .space, b[v..<e].allSatisfy(\.isToken) else { return value(v, isFlag: false) }
         let t = skip(.space, from: e)
-        if at(t).isLineEnd { return value(v, isFlag: false) }
+        if t == b.count || b[t].isLineEnd { return value(v, isFlag: false) }
         if isAny(v..<e, of: ["bearer", "basic"]) { value(t, isFlag: false) } else { line(t, from: name) }
     }
 
@@ -244,15 +262,18 @@ extension RedactorScan {
     // MARK: the reader of values
 
     /// A quote that opens at `i`, plain, escaped (\") or the shell's ($'): which one, how many backslashes, where its inside begins.
-    private func opening(_ i: Int) -> (quote: UInt8, level: Int, inside: Int)? {
+    private mutating func opening(_ i: Int) -> (quote: UInt8, level: Int, inside: Int)? {
         if at(i).isQuote { return (b[i], 0, i + 1) }
         if at(i) == .dollar, at(i + 1).isQuote { return (b[i + 1], 0, i + 2) }
-        guard at(i) == .backslash else { return nil }
-        let q = skip(.backslash, from: i), level = q - i
-        return level & (level + 1) == 0 && level < 8 && at(q).isQuote ? (b[q], level, q + 1) : nil
+        // (no more than 7 are looked at: this is asked at each of a long row of them)
+        var level = 0
+        while level < 8, at(i + level) == .backslash { level += 1 }
+        steps += level
+        let q = i + level
+        return level > 0 && level < 8 && level & (level + 1) == 0 && at(q).isQuote ? (b[q], level, q + 1) : nil
     }
 
-    private func isOpen(_ i: Int) -> Bool { opening(i) != nil || at(i) == .bracket || at(i) == .brace }
+    private mutating func isOpen(_ i: Int) -> Bool { opening(i) != nil || at(i) == .bracket || at(i) == .brace }
 
     private mutating func value(_ v: Int, isFlag: Bool) {
         guard v < b.count, v >= quotedUntil else { return }
@@ -283,7 +304,12 @@ extension RedactorScan {
                     let rest = slashes % (2 * (level + 1))
                     if rest == level {
                         // over a line's end only when it looks like an end: a cut-off line's quote would else be closed by the next one that opens
-                        if let lineEnd, !ends(j + 1, or: Self.closers) || ByteSet("{[(=:,").contains(at(j - 1 - level)) { return (lineEnd, lineEnd, false) }
+                        if let lineEnd {
+                            let last = j - 1 - level, isPadding = at(last) == .equals && endsBase64(last, from: from)
+                            if !ends(j + 1, or: Self.closers) || (!isPadding && ByteSet("{[(=:,").contains(at(last))) { return (lineEnd, lineEnd, false) }
+                            // (both at once, "…key=": what is before the quote goes, and what follows it is read as that name's value)
+                            if isPadding, at(last - 1) != .equals, endsSecretName(last, from: from) { return (j - level, j - level, false) }
+                        }
                         return (j - level, j + 1, true)
                     }
                     if rest < level || rest % 2 == 0 { let e = lineEnd ?? j - slashes; return (e, e, true) }
@@ -300,10 +326,28 @@ extension RedactorScan {
         return (lineEnd ?? j, lineEnd ?? j, false)
     }
 
+    /// Whether the "=" at `i` is base64's padding, not a name's: a second one, or one that ends a line of nothing but base64.
+    private mutating func endsBase64(_ i: Int, from: Int) -> Bool {
+        var s = i
+        while s > from, b[s - 1] == .equals { s -= 1 }
+        let e = s
+        while s > from, b[s - 1].isRun { s -= 1 }
+        let run = s
+        while s > from, b[s - 1] == .space || b[s - 1] == .tab { s -= 1 }
+        steps += i - s
+        return run < e && (e < i || s == from || b[s - 1].isLineEnd)
+    }
+
+    private mutating func endsSecretName(_ i: Int, from: Int) -> Bool {
+        var s = i
+        while s > from, b[s - 1].isName { s -= 1 }
+        steps += i - s
+        return isSecret(s..<i, isFlag: false)
+    }
+
     /// A quoted value, with what a shell joins to it: 'a'\''b', 'a'"'"'b', "a"'b'. The outer quotes stay when it ends as it began.
     private mutating func quoted(_ v: Int, _ open: (quote: UInt8, level: Int, inside: Int)) {
         var (end, p, isClosed) = quoteEnd(open.quote, open.level, from: open.inside)
-        if !isClosed { end = withoutProse(open.inside, end); p = end }
         var isWhole = true, isJoined = false
         while isClosed, p < b.count {
             if let next = opening(p), next.level == open.level, isJoined || !ends(next.inside, or: Self.closers) {
@@ -324,22 +368,6 @@ extension RedactorScan {
 
     /// The shell's \' or \" outside quotes, with more of the word after it.
     private func isEscaped(_ i: Int) -> Bool { at(i) == .backslash && at(i + 1).isQuote && !ends(i + 2, or: Self.closers) }
-
-    /// The end of an unclosed value, before the plain words of a sentence that follow it on its line.
-    private mutating func withoutProse(_ start: Int, _ end: Int) -> Int {
-        var e = end
-        while true {
-            var s = e
-            while s > start, b[s - 1].isBlank { s -= 1 }
-            let wordEnd = s
-            while s > start, !b[s - 1].isBlank { s -= 1 }
-            steps += e - s
-            guard s > start, isProse(s..<wordEnd) else { return e }
-            while s > start, b[s - 1].isBlank { s -= 1 }
-            guard s > start else { return e }
-            e = s
-        }
-    }
 
     /// A value without quotes: to a blank, whatever is in it, but for what closes or follows it in a list ("}", ", name=").
     private mutating func plainEnd(_ v: Int, isFlag: Bool) -> Int {
@@ -400,15 +428,17 @@ extension RedactorScan {
         quotedUntil = max(quotedUntil, p)
     }
 
-    /// A secret that is an object goes whole, between its braces; one cut off, to the end.
+    /// A secret that is an object goes whole, between its braces; one cut off, to the end. A brace in quotes, either kind and escaped
+    /// as they opened (", \"), is a value's.
     private mutating func object(_ v: Int) -> Int {
-        var j = v + 1, depth = 1, slashes = 0, isQuoted = false
+        var j = v + 1, depth = 1, slashes = 0, quote: UInt8?, level = 0
         while j < b.count {
             switch b[j] {
-            case .quote where slashes % 2 == 0: isQuoted.toggle()
-            case .newline: isQuoted = false
-            case .brace where !isQuoted: depth += 1
-            case .braceEnd where !isQuoted: depth -= 1
+            case .quote, .apostrophe:
+                if quote == nil { quote = b[j]; level = slashes } else if quote == b[j], slashes % (2 * (level + 1)) == level { quote = nil }
+            case .newline: quote = nil
+            case .brace where quote == nil: depth += 1
+            case .braceEnd where quote == nil: depth -= 1
             default: break
             }
             if depth == 0 { break }
@@ -459,9 +489,12 @@ struct DecodedSlice {
     var bytes: [UInt8] = []
     var source: [Int] = []
 
-    /// Nil when there is nothing to take off.
-    init?(_ raw: [UInt8], except found: [RedactSpan]) {
-        guard raw.contains(where: { $0 == .backslash || $0 == .percent }) else { return nil }
+    /// Nil when there is nothing to take off. The bytes looked at for it are added to `steps`.
+    init?(_ raw: [UInt8], except found: [RedactSpan], steps: inout Int) {
+        let first = raw.firstIndex { $0 == .backslash || $0 == .percent }
+        steps += first ?? raw.count
+        guard first != nil else { return nil }
+        steps += raw.count
         var i = 0, next = 0, isChanged = false
         bytes.reserveCapacity(raw.count); source.reserveCapacity(raw.count + 1)
         func hex(_ from: Int, _ n: Int) -> UInt32? {
