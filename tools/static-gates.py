@@ -12,7 +12,9 @@
   unsafe     no nonisolated(unsafe), no NSLock, no Data hashing (macOS <=26 80-byte bug); RunningProgram waits on nothing (no
              semaphore, no sleep); the two modules that call agent-usage's library trap on nothing it answers, wait on no semaphore
              and hold no untyped JSON
-  network    ClaudeAuth, ClaudeHooks, AgentUsageExchange and AgentUsageDirect ask nothing of the network: no URLSession, no request
+  network    ClaudeAuth, ClaudeHooks, AgentUsageExchange and AgentUsageDirect ask nothing of the network: no URLSession, no request. And no
+             module uses what may keep a request on the disk: the shared session, the default configuration, the shared URL cache
+             (but for the one line of Net/SafeNet.swift that turns that cache off)
   imports    each module imports only what its layer may
   library    agent-usage's headers: CAgentUsageV2 declares no direct read, both copies of agent_usage.h are one; and no library or
              other built file is tracked
@@ -39,9 +41,10 @@ MODULES = {
     "Auth": ("ClaudeAuth", APPLE | {"CryptoKit", "ProfileCore", "Runs"}),
     "Hooks": ("ClaudeHooks", APPLE | {"CryptoKit", "ClaudeAuth", "Runs", "SafeFS"}),
     "Lifecycle": ("AppLifecycle", APPLE | {"SafeFS"}),
+    "Net": ("SafeNet", APPLE | {"Darwin"}),
     "Privacy": ("AddressPrivacy", {"Foundation", "AppKit", "CoreImage", "Combine", "SwiftUI"}),
     "MenuRows": ("MenuRows", {"Foundation", "AppKit", "AddressPrivacy"}),
-    "Exchange": ("AgentUsageExchange", APPLE | {"CAgentUsageV2", "ProfileCore", "SafeFS", "ClaudeAuth", "AppLifecycle"}),
+    "Exchange": ("AgentUsageExchange", APPLE | {"CAgentUsageV2", "ProfileCore", "SafeFS", "AppLifecycle"}),
     "Direct": ("AgentUsageDirect", APPLE | {"CAgentUsageDirect", "AgentUsageExchange", "ProfileCore", "SafeFS", "ClaudeAuth", "AppLifecycle"}),
 }
 KEYCHAIN = re.compile(r"\bimport\s+(Security|LocalAuthentication)\b|\bSec(Item|Keychain|Access|Trust|Key|Certificate|Identity)[A-Z]\w*"
@@ -51,6 +54,13 @@ TOKENS = re.compile(rf"\bcase\s+{SECRET}\s*\(|\b(?:var|let)\s+{SECRET}\s*:\s*(?:
                     r"|\b(?:accessToken|refreshToken)\b")
 NETWORK = re.compile(r"\b(?:NS)?URL(?:Session|Connection|Request)\w*|\bNSMutableURLRequest\b")
 OFFLINE = ("Auth", "Hooks", "Exchange", "Direct")
+# what may keep a request, and what it carries, on the disk (written out, or as `.shared` and `.default` where the type is told)
+KEEPS = re.compile(r"\b(?:NS)?URLSession[?!]?\s*(?:=\s*)?\.\s*shared\b|\b(?:NS)?URLSessionConfiguration[?!]?\s*(?:=\s*)?\.\s*default\b"
+                   r"|\bURLSession\s*\(\s*configuration\s*:\s*\.\s*default\b")
+SHARED_CACHE = re.compile(r"\b(?:(?:NS)?URLCache|urlCache)[?!]?\s*(?:=\s*)?\.\s*shared\b")
+# the one file that may name the shared URL cache, and the one line it may do it with
+CACHE_OFF_FILE = "Net/SafeNet.swift"
+CACHE_OFF = re.compile(r"^[ \t]*URLCache\.shared = URLCache\(memoryCapacity: 0, diskCapacity: 0, directory: nil\)[ \t]*$", re.M)
 # the one file that may hold a token, and the names of everything that leads to it
 CREDENTIAL = "Direct/Credential.swift"
 DIRECT = re.compile(r"\bC?AgentUsageDirect\b|\bagent_usage_direct\b|\bau_(?:claude_(?:read|ask)|cache_read|find_claude|eval|credential_\w+|reader_\w+|http_\w+)\b"
@@ -139,7 +149,17 @@ def tokens(files):
     return (grep([f for f in files if f[1] != CREDENTIAL], TOKENS, "can carry a token or a key")
             + grep([f for f in files if f[0] != "Direct"], DIRECT, "reaches the direct read"))
 def apps(files): return grep(files, APPS, "names an app", comments=("Privacy",))
-def network(files): return grep([f for f in files if f[0] in OFFLINE], NETWORK, "asks the network")
+
+
+def network(files):
+    bad = grep([f for f in files if f[0] in OFFLINE], NETWORK, "asks the network")
+    for _, p, t in files:
+        # (the whole text, not line by line: `URLSession` and `.shared` may stand on two)
+        body = code(t)
+        if p == CACHE_OFF_FILE: body = CACHE_OFF.sub("", body, count=1)
+        for pattern, what in ((KEEPS, "may keep a request on the disk"), (SHARED_CACHE, "uses the shared URL cache")):
+            bad += [f"{p}:{body.count(chr(10), 0, m.start()) + 1} {what}: {' '.join(m.group(0).split())}" for m in pattern.finditer(body)]
+    return bad
 
 
 def unsafe(files):
@@ -290,14 +310,15 @@ OTHER = {"library": library, "package": package, "tools": tools, "secrets": secr
 
 def self_test():
     plant = {
-        "keychain": [("Auth", "Auth/X.swift", s) for s in ("import Security", "let a = SecItemCopyMatching(q, &r)", 'run("/usr/bin/security")', "q[kSecClass]")],
-        "tokens": [("Auth", "Auth/X.swift", s) for s in ("case token(String, expiresAt: Date?)", "public let token: String", "var accessToken = x",
+        "keychain": [(d, f"{d}/X.swift", s) for d in ("Auth", "Net") for s in ("import Security", "let a = SecItemCopyMatching(q, &r)", 'run("/usr/bin/security")', "q[kSecClass]")],
+        "tokens": [(d, f"{d}/X.swift", s) for d in ("Auth", "Net") for s in ("case token(String, expiresAt: Date?)", "public let token: String", "var accessToken = x",
                                                          "func f(_ apiKey: String)", "init(token: String)")]
                   + [("Direct", "Direct/Host.swift", "let bearerToken: String")]
                   + [("Exchange", "Exchange/X.swift", s) for s in ("internal import CAgentUsageDirect", "import AgentUsageDirect", "au_claude_read(r, &h)", "au_eval(op, i)", "var h = AuHost()",
                                                                    "au_credential_provide(s, 0, t, nil, 0, nil)", "au_reader_new(c, nil)", "let c: DirectCredential", "any CredentialSource")],
-        "apps": [("Hooks", "Hooks/X.swift", 'let m = "Denied from cl_quick"'), ("Run", "Run/X.swift", "enum UsageDock {}"), ("Privacy", "Privacy/X.swift", "// cl_audit's")],
-        "unsafe": [("Core", "Core/X.swift", "nonisolated(unsafe) var x = 1"), ("Run", "Run/X.swift", "let l = NSLock()"),
+        "apps": [("Net", "Net/X.swift", 'let id = "usage-n-uf"'), ("Hooks", "Hooks/X.swift", 'let m = "Denied from cl_quick"'), ("Run", "Run/X.swift", "enum UsageDock {}"), ("Privacy", "Privacy/X.swift", "// cl_audit's")],
+        "unsafe": [("Net", "Net/X.swift", "nonisolated(unsafe) var x = 1"), ("Net", "Net/X.swift", "let l = NSLock()"), ("Net", "Net/X.swift", "h.combine(body)"),
+                   ("Core", "Core/X.swift", "nonisolated(unsafe) var x = 1"), ("Run", "Run/X.swift", "let l = NSLock()"),
                    ("Run", "Run/Running.swift", "usleep(5)"), ("Run", "Run/Running.swift", "DispatchSemaphore(value: 0)"),
                    ("Core", "Core/X.swift", "hasher.combine(data)"), ("Core", "Core/X.swift", "h.combine(self.rawData)"),
                    ("Core", "Core/X.swift", "h.combine(a.b.data)"),
@@ -308,15 +329,29 @@ def self_test():
                   + [(d, f"{d}/X.swift", s) for d in BRIDGES for s in ('fatalError("no reader")', "try! f()", "let o = x as! Y", "JSONSerialization.data(withJSONObject: o)", "var o: [String: Any]",
                                                                        "DispatchSemaphore(value: 0)", "usleep(5)", "DispatchQueue.main.sync { }", "precondition(x)", "au_reader_restore(s, nil)")],
         "network": [(d, f"{d}/X.swift", s) for d in OFFLINE for s in ("let s = URLSession.shared", "URLSession(configuration: c)", "let c = URLSessionConfiguration.ephemeral",
-                                                                                "var r = URLRequest(url: u)", "NSURLConnection()")],
-        "imports": [("Core", "Core/X.swift", "import AppKit"), ("Run", "Run/X.swift", "import ProfileCore"), ("Privacy", "Privacy/X.swift", "@testable import Runs"),
+                                                                                "var r = URLRequest(url: u)", "NSURLConnection()")]
+                   + [(d, f"{d}/X.swift", s) for d in MODULES for s in ("let s = URLSession.shared", "URLSession\n    .shared.dataTask(with: r)", "let s: URLSession = .shared",
+                                                                        "let c = URLSessionConfiguration.default", "let c: URLSessionConfiguration = .default",
+                                                                        "URLSession(configuration: .default)", "let c = URLCache.shared", "c.urlCache = .shared",
+                                                                        "URLCache.shared = URLCache(memoryCapacity: 0, diskCapacity: 0, directory: nil)")]
+                   + [("Net", "Net/SafeNet.swift", s) for s in ("URLCache.shared.removeAllCachedResponses()", "let s = URLSession.shared",
+                                                                "URLCache.shared = URLCache(memoryCapacity: 0, diskCapacity: 1, directory: nil)",
+                                                                "let c = URLCache.shared; URLCache.shared = URLCache(memoryCapacity: 0, diskCapacity: 0, directory: nil)",
+                                                                "URLCache.shared = URLCache(memoryCapacity: 0, diskCapacity: 0, directory: nil)\nURLCache.shared.diskCapacity = 9")],
+        "imports": [("Exchange", "Exchange/X.swift", "import ClaudeAuth"), ("Net", "Net/X.swift", "import ClaudeAuth"), ("Net", "Net/X.swift", "import Security"),
+                    ("Net", "Net/X.swift", "import CryptoKit"),
+                    ("Core", "Core/X.swift", "import AppKit"), ("Run", "Run/X.swift", "import ProfileCore"), ("Privacy", "Privacy/X.swift", "@testable import Runs"),
                     ("Hooks", "Hooks/X.swift", "@_exported import ClaudeAuth"), ("SafeFS", "SafeFS/X.swift", "import struct AppKit.NSColor"),
                     ("Exchange", "Exchange/X.swift", "internal import CAgentUsageDirect"), ("Exchange", "Exchange/X.swift", "import AgentUsageDirect"), ("Exchange", "Exchange/X.swift", "import Security"),
                     ("Direct", "Direct/X.swift", "import Security"), ("Direct", "Direct/X.swift", "internal import CAgentUsageV2"), ("Auth", "Auth/X.swift", "import AgentUsageExchange")],
     }
     clean = [("Auth", "Auth/X.swift", '/* import Security */ // case token(String)\nlet s = "a // b" // cl_quick\n// no URLSession here\nlet keyHash8: String\nimport Foundation'),
              ("Core", "Core/X.swift", "h.combine(bytes: rawBuffer)\nh.combine(seconds)\nh.combine(data.count)\nh.combine(a.b.data.count)\nlet n = data.count"),
-             ("Lifecycle", "Lifecycle/X.swift", "let s = URLSession(configuration: c)"), ("Direct", "Direct/Credential.swift", "private let accessToken: String"),
+             ("Lifecycle", "Lifecycle/X.swift", "let s = URLSession(configuration: c)"),
+             ("Net", "Net/X.swift", "import Darwin\nimport os\n// never URLSession.shared, URLSessionConfiguration.default or URLCache.shared\n"
+                                    "let c = URLSessionConfiguration.ephemeral\nc.urlCache = nil\nfunc send(_ request: URLRequest, maxBytes: Int = defaultMaxBytes)"),
+             ("Net", "Net/SafeNet.swift", "func off() {\n    URLCache.shared = URLCache(memoryCapacity: 0, diskCapacity: 0, directory: nil)\n}"),
+             ("Direct", "Direct/Credential.swift", "private let accessToken: String"),
              ("Direct", "Direct/X.swift", "internal import CAgentUsageDirect\nvar host = AuHost()\nlet c: DirectCredential?"),
              ("Exchange", "Exchange/X.swift", "// au_claude_read is AgentUsageDirect's\ninternal import CAgentUsageV2\nau_v2_peek(r)\ntry await Task.sleep(for: d)")]
     bad = []
