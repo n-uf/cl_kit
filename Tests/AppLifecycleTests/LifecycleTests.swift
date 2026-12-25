@@ -488,7 +488,7 @@ import os
             ("a named key", {
                 let value = some(letters + digits, 8...40)
                 let name = ["", "oauth_", "anthropic_api_", "client_", "x-", some(letters, 1...9) + "_"].randomElement()! + ["token", "key", "secret", "password"].randomElement()!
-                return (shuffledCase(name) + ["=", ": ", " = ", "\": \"", "=\""].randomElement()! + value, [value])
+                let (open, close) = [("=", ""), (": ", ""), (" = ", ""), ("\": \"", "\""), ("=\"", "\"")].randomElement()!; return (shuffledCase(name) + open + value + close, [value])
             }),
             ("base64", {
                 while true {

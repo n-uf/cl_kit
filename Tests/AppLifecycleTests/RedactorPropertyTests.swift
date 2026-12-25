@@ -245,7 +245,143 @@ private struct Seeded: RandomNumberGenerator {
         #expect(Self.redactor.redact(dashes) == dashes)
     }
 
-    // MARK: 6 · changed after it was made
+    /// The same for what is looked back or ahead for: dashes in a name, a path's quote that never closes, escapes, headers, "@" alone;
+    /// and for rows of random pieces, whatever they come to.
+    @Test func theWorkOfLookingAheadGrowsWithTheTextToo() {
+        var g = Seeded(state: 9)
+        let pieces = ["-", "--", "--a", "--key", "a", "key", "token", "=", ":", ": ", " ", "\n", "\"", "'", "`", "\\", "\\\"", "\\/", "/", "//", "~/", "/Users/", "/Volumes/a", "/opt/projects/", "@", ".", ",", "{", "}", "[", "]", "<", "<key>", "(", "%2F",
+                      "Bearer ", "Authorization:", "Cookie:", "://", "sk-" + "abcdefg", "eyJ" + "a", "a1B2", "+", "“", "é", "7", "kim.sample", "-----BEGIN ", "-----END ", "$'", "&", ";", "#"]
+        var units = ["--a", "a--a", "--a”", "--key-", "\"/Users/sample","'/Volumes/a b", "`~/a ", "\"//opt/projects/a", "\\\"/Users/sample","@", "/@", "a,@", "=@", "@~", "Authorization:$''", "Authorization:\\\"x]", "Authorization:", "Authorization: ", "Authorization:Basic ", "token=\"a\"\\\\", "password=\"a\n=", "a=\"\n",
+                     "-----BEGIN ", "-----BEGIN A ", "a/sk-" + "abcdefg/", "a+sk-" + "abcdefg.", "sk-" + "abcdefg@", "x:sk-" + "abcdefg@", ":\\/", ":\\/\\/a@", "token={'", "token={\\\"}", "--key\" ", "%2F%2FUsers", "token= \n"]
+        for _ in 0..<400 { units.append((0..<Int.random(in: 1...5, using: &g)).map { _ in pieces.randomElement(using: &g)! }.joined()) }
+        for unit in units {
+            for head in ["", "password=\"", "'/Users/"] {
+                let text = head + String(repeating: unit, count: 3_000 / unit.utf8.count), steps = Self.redactor.redactWithStepCount(text).steps
+                #expect(steps <= 24 * text.utf8.count, "\(head)\(unit.debugDescription): \(Double(steps) / Double(text.utf8.count)) for each byte")
+            }
+        }
+        // (what is only skipped over is counted as well: the text itself, each of its blanks or backslashes, and the look for escapes)
+        for (text, least) in [("-----BEGIN " + String(repeating: "A ", count: 500), 3), ("token= " + String(repeating: " ", count: 1_000), 3), (String(repeating: "\\", count: 1_000), 4), (String(repeating: "a ", count: 500), 3)] {
+            #expect(Self.redactor.redactWithStepCount(text).steps >= least * text.utf8.count, "\(text.prefix(20).debugDescription)")
+        }
+    }
+
+    // MARK: 6 · one case for each way something was once left over
+
+    /// A quote that isn't closed hides its whole line: its words may be the passphrase's.
+    @Test func anUnclosedSecretGoesToTheEndOfItsLine() {
+        for (t, want) in [("PASSPHRASE=\"correct horse is full", "PASSPHRASE=\"<key>"), ("{\"api_key\":\"secret after", "{\"api_key\":\"<key>"), ("{\"passphrase\":\"my key will not be found here now", "{\"passphrase\":\"<key>"),
+                          ("password='it is\nnode/24 is here", "password='<key>\nnode/24 is here"), ("password=\"is not\r\nnode/24", "password=\"<key>\r\nnode/24"), ("password=\"and", "password=\"<key>")] {
+            #expect(Self.redactor.redact(t) == want)
+        }
+        var g = Seeded(state: 10)
+        let hostile = Redactor(home: "\(Self.users)user", user: "user", names: ["after", "key"])
+        for _ in 0..<300 {
+            // (without "can't" and the like: an apostrophe closes a single quote)
+            let words = (0..<Int.random(in: 1...5, using: &g)).map { _ in PathWords.prose.filter { !$0.contains("'") }.randomElement(using: &g)! }, a = g.canary()
+            for open in ["DB_PASSWORD=\"", "{\"secret\": \"", "{'token': '", "--password '"] {
+                check(open + a + " " + words.joined(separator: " ") + "\nnode/24", hides: [a], keeps: [open + "<key>\nnode/24"])
+            }
+            // ('user == "after"': a quote in the line that closes nothing)
+            for t in ["password=\"\(a) if user == \"after\"", "if user == \"after\" then key=\"\(a) is", "key = \"\(a)\nuser == \"after\" is", "user == \"after\""] {
+                for r in [Self.redactor, hostile] { check(t, hides: t.contains(a) ? [a] : [], with: r) }
+            }
+        }
+    }
+
+    /// The last line of a closed value may end in base64's padding; a name's "=" before a quote that opens looks the same.
+    @Test func aSecretOverMoreLinesGoesWithItsPadding() {
+        for (t, want) in [("password=\"QUJDRE" + "VGR0hJ\nSktMTU5P" + "UA==\" ok", "password=\"<key>\" ok"), ("password=\"QUJDRE" + "VGR0hJ\n  SktMTU5PUFE=\"\nnode/24", "password=\"<key>\"\nnode/24"),
+                          ("{'secret': 'QUJDRE" + "VGR0hJ\r\nSktMTU5P" + "UA=='}", "{'secret': '<key>'}"), ("password=\"cut off\nif name=\"x\" is", "password=\"<key>\nif name=\"x\" is"),
+                          ("password=\"cut off\nsee name=\" x\"", "password=\"<key>\nsee name=\" x\"")] {
+            #expect(Self.redactor.redact(t) == want)
+        }
+        check("password=\"cut Zqoff\nkey=\" Zqhidden words\"", hides: ["Zqoff", "Zqhidden", "words"])
+        check("password=\"cut Zqoff\nZqlast" + "key=\" ok", hides: ["Zqoff", "Zqlast"])
+    }
+
+    @Test func dashesInANameBeginNoFlag() {
+        let r = Self.redactor
+        #expect(r.redact("see a--key b and a_--token c") == "see a--key b and a_--token c")
+        for before in ["", " ", "(", "\"", "'", ",", "=", "“", "（", "\n"] { check(before + "--password Zqhidden ok", hides: ["Zqhidden"], keeps: [before + "--password <key>"]) }
+        // a key in a flag's name is found all the same
+        check("tool --x-ghp_" + "Zqabcdefgh --a--password Zqhidden", hides: ["Zqabcdefgh", "Zqhidden"], keeps: ["tool --x-<key> --a--password <key>"])
+    }
+
+    /// The user before a key, in an address: the first step finds the key, the address is both.
+    @Test func whatStandsBeforeAKeyInAnAddressGoesWithIt() {
+        var g = Seeded(state: 11)
+        let jwt = "eyJhbGci" + ".eyJzdWIi" + ".c2lnbmF0"
+        for _ in 0..<60 {
+            let a = g.canary(), b = g.canary()
+            for t in ["\(a):ghp_" + "\(b)12@example.test", "\(a):" + jwt + "@example.com", "\(a).sk-" + "\(b)@example.com", "\(a):x-" + jwt + "-\(b)@example.test", "\(a):AKIA" + "0123456789ABCDEF" + "/\(b)@example.test", "\(a):x@~\(b)@example.test"] {
+                for (before, after) in [("", ""), ("git clone ", " node/24"), ("\"", "\", node/24"), ("(", ") node/24"), ("https://\(a)\(b)@example.test/x ", "")] {
+                    check(before + t + after, hides: [a, b, "eyJ", "AKIA", "ghp_"], keeps: after.isEmpty ? [] : [after])
+                }
+            }
+        }
+        #expect(Self.redactor.redact("admin:ghp_" + "abcdef123456@example.test") == "<key>@example.test")
+        // what an address before it ended with isn't taken again, nor a URL's host
+        #expect(Self.redactor.redact("https://example.test/a@example.com") == "https://example.test/<address>")
+    }
+
+    @Test func aBraceInQuotesEndsNoObject() {
+        for t in ["{'credentials': {'a': 'x}y', 'b': 'mysecret'}} node/24", "{\"credentials\": {\"a\": \"x}y\", \"b\": \"mysecret\"}} node/24", "{'credentials': {'a': 'it\\'s x}y', 'b': 'mysecret'}} node/24",
+                  "{'credentials': {'a': \"it's x}y\", 'b': 'mysecret'}} node/24", "{\"credentials\": {\"a\": \"'x}y\", \"b\": \"mysecret\"}} node/24", #"{\"credentials\": {\"a\": \"x}y\", \"b\": \"mysecret\"}} node/24"#,
+                  #"{\"credentials\": {\"a\": \"x\\\"}y\", \"b\": \"mysecret\"}} node/24"#] {
+            check(t, hides: ["x}y", "}y", "mysecret"], keeps: ["credentials", ": {<key>}} node/24"])
+        }
+    }
+
+    @Test func theSlashesBeforeAPathAreOne() {
+        for (t, want) in [("//Users/kim.sample/Documents", "~/Documents"), ("//Users/sample/Documents", "~/Documents"), ("file:///Users/kim.sample/Documents", "file://~/Documents"), ("file:///Users/sample/Documents", "file://~/Documents"),
+                          ("\"//Volumes/Client is full\" ok", "\"/Volumes/<path>\" ok"), ("\"//opt/projects/client is full\" ok", "\"/opt/projects/<path>\" ok"), ("'///Users/kim.sample/Client is full' ok", "'~/<path>' ok"),
+                          ("\"//Users/Sample User/Client is full\" ok", "\"~/<path>\" ok"), ("a // b //c", "a // b //c")] {
+            #expect(Self.redactor.redact(t) == want)
+        }
+    }
+
+    /// A scheme's word before what is no key, and what the first pass leaves there.
+    @Test func whatFollowsBearerIsReadTheSameTwice() {
+        let hostile = Redactor(home: "\(Self.users)user", user: "user", names: ["key"])
+        let values = ["~/ab", "a@b/x", "key/z", "x/key", "=a@b", "/a@b", "key", "~/key/ab", "10.0.0.1", "x.key.z", "<address>/x", "~/<path>", "a,b@c", "key@b/x", "/Users/ann","abcdefgh", "<key>LEFT", "<name>LEFT/x"]
+        for scheme in ["Bearer", "Basic", "bearer"] {
+            for v in values {
+                for t in ["\(scheme) \(v)", "see \(scheme)  \(v), ok", "\"\(scheme) \(v)\""] {
+                    for r in [Self.redactor, hostile] { check(t, hides: ["LEFT", "abcdefgh"], with: r) }
+                }
+            }
+        }
+        #expect(Self.redactor.redact("Bearer a@b/x") == "Bearer <address>/x" && hostile.redact("Basic key/z") == "Basic <name>/z" && Self.redactor.redact("Bearer <key>LEFT") == "Bearer <key>")
+        #expect(Self.redactor.redact("Bearer ~/ab") == "Bearer ~/<path>")
+    }
+
+    /// "sk-" may stand in the middle of base64 as "eyJ" does.
+    @Test func base64ThatLooksLikeAKeyInItsMiddle() {
+        #expect(Self.redactor.redact("aB1cD2eF3gH4/" + "sk-5kL6mN7oP8qR9sT0uV1==") == "<key>")
+        let s = "aB1cD2eF3gH4iJ5kL6mN7oP8qR9sT0uV1"
+        for at in 0...20 {
+            for start in ["/sk-", "+sk-", "/ghp_", "+rk_"] {
+                check("read " + s.prefix(at) + start + s.dropFirst(at) + "== there", hides: (at > 2 ? [String(s.prefix(at))] : []) + [String(s.suffix(12))], keeps: ["read ", " there"])
+            }
+        }
+        // a path before a signed token is none
+        #expect(Self.redactor.redact("https://example.com/verify/" + "eyJhbGci" + ".eyJz.dWIi/next") == "https://example.com/verify/<key>/next")
+    }
+
+    @Test func aSchemeWithEscapedSlashesStays() {
+        for (t, want) in [(#"{"url": "https:\/\/user:pass@host.example.test\/x"}"#, #"{"url": "https:\/\/<credentials>@host.example.test\/x"}"#),
+                          (#"{"m": "{\"url\": \"https:\\/\\/user:pass@host.example.test\\/x\"}"}"#, #"{"m": "{\"url\": \"https:\\/\\/<credentials>@host.example.test\\/x\"}"}"#)] {
+            #expect(Self.redactor.redact(t) == want)
+        }
+        for t in [#"{"url": "https:\/\/Zquser@host.example.test\/x"}"#, #"{"url": "https:\/\/Zquser:Zqpa\/Zqss@host.example.test\/x"}"#] {
+            check(t, hides: ["Zq"], keeps: [#""https:\/\/<"#, #"\/x"}"#])
+        }
+        // (a password may begin with one)
+        check(#"Zquser:\/Zqpass@example.test"#, hides: ["Zquser", "Zqpass"])
+    }
+
+    // MARK: 7 · changed after it was made
 
     @Test func aChangedRedactorIsAsOneMadeSo() {
         var g = Seeded(state: 8)
