@@ -10,6 +10,8 @@ extension RedactorScan {
                                  "cc", "bcc", "by", "for"]
     private static let versions = ["version", "build"]
     private static let notMail = ByteSet("<>\"(),;:[]{}`"), hostEnds = ByteSet("/?#&|"), fieldEnds = ByteSet("=,;&?/|")
+    /// What a word of its own may begin after, besides a blank and the start of the text.
+    private static let wordOpeners = ByteSet("\"'=:,([{")
 
     mutating func scanEntities() {
         let found = RedactSpan.union(spans)
@@ -49,14 +51,57 @@ extension RedactorScan {
     // MARK: long ids
 
     /// Where the run of base64 at `i` ends: at what was found next, unless that is a key which begins after a "/" or a "+" of the run
-    /// and has nothing else in it ("sk-" may as well stand in the middle of base64). Such a run is read on once.
+    /// and the run is no path ("sk-" may as well stand in the middle of base64). Such a run is read on once.
     private mutating func runEnd(_ i: Int, _ limit: Int, before found: RedactSpan?) -> Int {
-        guard i >= runUntil, let found, found.kind == .key, limit > i, at(limit - 1) == .slash || at(limit - 1) == .plus, b[i..<limit].allSatisfy(\.isRun) else { return limit }
+        guard i >= runUntil, let found, found.kind == .key, limit > i, at(limit - 1) == .slash || at(limit - 1) == .plus, b[i..<limit].allSatisfy(\.isRun),
+              mayReadOn(i, limit) else { return limit }
+        // the key's own part, and each after a "/" that is base64's too and no word of a path ("/next")
         var e = limit
-        while e < b.count, b[e].isRun { e += 1 }
+        while e < b.count, b[e].isRun, b[e] != .slash || e < found.end { e += 1 }
         steps += e - i
+        while at(e) == .slash {
+            var j = e + 1
+            while j < b.count, b[j].isRun, b[j] != .slash { j += 1 }
+            steps += j - e
+            guard isRandom(b[(e + 1)..<j]) else { break }
+            e = j
+        }
         runUntil = e
         return e < found.end ? limit : e
+    }
+
+    /// Whether the run before a key may be base64 with it: it begins a word of its own, outside a URL's host and path, and each
+    /// of its parts before a "/" is random; the one before a "+" only needs letters and digits.
+    private mutating func mayReadOn(_ i: Int, _ limit: Int) -> Bool {
+        let v = valueStart(wordStart(i, limit), limit)
+        guard v < limit - 1, v == 0 || b[v - 1].isBlank || Self.wordOpeners.contains(b[v - 1]) else { return false }
+        while nextURLPath < urlPaths.count, urlPaths[nextURLPath].upperBound <= v { nextURLPath += 1 }
+        if nextURLPath < urlPaths.count, urlPaths[nextURLPath].lowerBound <= v { return false }
+        steps += limit - v
+        var parts = b[v..<(limit - 1)].split(separator: .slash, omittingEmptySubsequences: false)
+        if at(limit - 1) == .plus {
+            guard let last = parts.popLast(), last.count >= 4, isMixed(last) else { return false }
+        }
+        return parts.allSatisfy(isRandom)
+    }
+
+    /// 8 or more with small and capital letters, and a digit right beside a letter.
+    private func isRandom(_ part: ArraySlice<UInt8>) -> Bool {
+        part.count >= 8 && part.contains(where: \.isLower) && part.contains(where: \.isUpper)
+            && zip(part, part.dropFirst()).contains { ($0.isDigit && $1.isLetter) || ($0.isLetter && $1.isDigit) }
+    }
+
+    /// Past what a run begins with that is no letter, digit or "_".
+    private func wordStart(_ i: Int, _ e: Int) -> Int {
+        var s = i
+        while s < e, !b[s].isAlnum, b[s] != .underscore { s += 1 }
+        return s
+    }
+
+    /// "name=…": the name stays, unless it is one itself.
+    private func valueStart(_ s: Int, _ e: Int) -> Int {
+        guard let equals = b[s..<e].firstIndex(of: .equals), equals + 1 < e, b[equals + 1] != .equals, !(equals - s >= 24 && isMixed(b[s..<equals])) else { return s }
+        return wordStart(equals + 1, e)
     }
 
     /// 24 or more of base64's characters in a row that aren't words: a key or an id of a form not known here.
@@ -70,16 +115,10 @@ extension RedactorScan {
             e += 1
         }
         steps += e - i
-        var s = i
-        while s < e, !b[s].isAlnum, b[s] != .underscore { s += 1 }
+        let s = wordStart(i, e)
         guard e - s >= 24, hasDigit, hasSmall || hasCapital else { return }
         steps += e - s
-        // "name=…": the name stays, unless it is one itself
-        var v = s
-        if let equals = b[s..<e].firstIndex(of: .equals), equals + 1 < e, b[equals + 1] != .equals, !(equals - s >= 24 && isMixed(b[s..<equals])) {
-            v = equals + 1
-            while v < e, !b[v].isAlnum, b[v] != .underscore { v += 1 }
-        }
+        let v = valueStart(s, e)
         if isDigest(v..<e) { return }
         // small and capital letters, and a digit right beside a letter, which a plain path (node/24, word/1) doesn't have: whole, its
         // slashes too
@@ -149,14 +188,17 @@ extension RedactorScan {
         steps += i - s
         // (a host that was read already ends where it did)
         if e < hostUntil {
-            e = hostUntil
+            e = hostEnd
         } else {
             while e < b.count, isMail(e), !Self.hostEnds.contains(b[e]) { e += 1 }
             steps += e - i
             hostUntil = e
+            // (the "\"s are JSON's, before the "/" that ends the host: one, or more where it was escaped again)
+            if at(e) == .slash { while e > i + 1, b[e - 1] == .backslash { e -= 1 } }
+            while e > i + 1, b[e - 1] == .dot { e -= 1 }
+            steps += hostUntil - e
+            hostEnd = e
         }
-        // (the "\" is JSON's, before the "/" that ends the host)
-        while e > i + 1, b[e - 1] == .dot || (b[e - 1] == .backslash && at(e) == .slash) { e -= 1 }
         guard e > i + 1 else { return i + 1 }
 
         // user:password@host, to the last "@" of the word
@@ -178,7 +220,10 @@ extension RedactorScan {
 
         // "email=…" and "/users/…" before it stay
         if let equals = b[s..<i].lastIndex(of: .equals), b[s..<equals].allSatisfy({ $0.isToken || Self.fieldEnds.contains($0) }) { s = equals + 1 }
-        if at(s) == .slash || (at(s) == .backslash && at(s + 1) == .slash), let slash = b[s..<i].lastIndex(of: .slash) { s = slash + 1 }
+        var lead = s
+        while lead < i, b[lead] == .backslash { lead += 1 }
+        steps += lead - s
+        if at(lead) == .slash, let slash = b[s..<i].lastIndex(of: .slash) { s = slash + 1 }
         guard s < i else { return skip(.at, from: i) }
         // (nothing between a slash and the "@": a package's scope; and no host is a home folder, or what an earlier redaction left of one)
         guard b[i - 1] != .slash, b[i + 1] != .tilde else { return i + 1 }

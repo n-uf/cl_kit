@@ -200,12 +200,16 @@ struct RedactorScan {
     /// Up to where URLs were read: their credentials, a "@" looked for in vain; and each one's host with what stands before it.
     var credentialsUntil = 0, noCredentialsUntil = 0
     var authorities: [Range<Int>] = []
+    /// Each URL from its host to the end of its path, in order, and the first of them that a run of base64 may still stand in.
+    var urlPaths: [Range<Int>] = [], nextURLPath = 0
     /// Where a quote first had no end: one that begins later has none either.
     var earliestUnclosedPos: [UInt8: Int] = [:]
     /// The same for a path's quotes, which end with their line: up to where each was looked for in vain.
     var unclosedPathQuoteUntil: [UInt8: Int] = [:]
     /// Up to where a flag's name was read, a run of base64 past a key in it, and what may be an address's host.
     var flagUntil = 0, runUntil = 0, hostUntil = 0
+    /// Where the address's host that ends at `hostUntil` ends without the dots and backslashes after it.
+    var hostEnd = 0
     var partialTokenUntil = 0
     private var folds: [UInt32: [UInt32]] = [:]
 
