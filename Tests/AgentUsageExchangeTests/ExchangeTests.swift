@@ -148,6 +148,34 @@ import Testing
         #expect(home.files("own").isEmpty)
     }
 
+    /// The exchange's own reader says what ClaudeAuth's does, whatever stands where the record should, and again after each change.
+    @Test func bothReadersSayTheSame() throws {
+        let home = try Home(), folder = try home.sign("work", nil), p = Person(), file = URL(fileURLWithPath: folder.recordPath)
+        let own = RecordedAccounts(), auth = FolderRecordReader()
+        func same(_ what: String) -> ClaudeCodeAccount? {
+            let a = own.account(of: folder)
+            #expect(a == auth.account(of: folder) && a == own.account(of: folder), "\(what)")
+            return a
+        }
+        try home.sign("work", p)
+        #expect(same("signed in") == p.record)
+        for text in [#"{"oauthAccount":{"accountUuid":7,"emailAddress":" ann@example.com ","organizationUuid":"","organizationName":null,"planDisplayName":"Max"},"projects":{"a":[1]}}"#,
+                     #"{"oauthAccount":{"organizationName":"Side Lab"}}"#, #"{"oauthAccount":[]}"#, #"{"oauthAccount":null}"#, "{}", "[]", "", "{\"oauthAccount\":{"] {
+            try Data(text.utf8).write(to: file, options: .atomic)
+            let who = same(text)
+            #expect((who != nil) == text.contains("ann@example.com") && who.map { $0 == ClaudeCodeAccount(email: "ann@example.com", plan: "Max", origin: .record) } != false)
+        }
+        // through a link, as a person who keeps their settings elsewhere has it
+        try FileManager.default.removeItem(at: file)
+        #expect(same("none") == nil)
+        try home.sign("kept", p)
+        try FileManager.default.createSymbolicLink(atPath: file.path, withDestinationPath: "../.claude-kept/.claude.json")
+        #expect(same("a link") == p.record)
+        // not a file: no wait on it
+        try FileManager.default.removeItem(at: file)
+        #expect(mkfifo(file.path, 0o600) == 0 && same("a pipe") == nil)
+    }
+
     // MARK: asking, once for everyone
 
     @Test func oneAskForTwoPrograms() async throws {

@@ -51,7 +51,7 @@ targets += [
     module("AddressPrivacy", "Privacy", linked: ["AppKit", "SwiftUI", "CoreImage", "Combine"]),
     module("MenuRows", "MenuRows", ["AddressPrivacy"], linked: ["AppKit"]),
     headers("CAgentUsageV2"),
-    module("AgentUsageExchange", "Exchange", ["CAgentUsageV2", "ProfileCore", "SafeFS", "ClaudeAuth", "AppLifecycle"]),
+    module("AgentUsageExchange", "Exchange", ["CAgentUsageV2", "ProfileCore", "SafeFS", "AppLifecycle"]),
     headers("CAgentUsageDirect"),
     module("AgentUsageDirect", "Direct", ["CAgentUsageDirect", "AgentUsageExchange", "ProfileCore", "SafeFS", "ClaudeAuth", "AppLifecycle"]),
     tests("Runs"),

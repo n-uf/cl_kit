@@ -25,10 +25,10 @@
 # and the two that call agent-usage's C library, compiled against copies of its headers (CAgentUsageV2/, CAgentUsageDirect/); an app's
 # own link gives them the library:
 #
-#   AgentUsageExchange  Exchange/*.swift  imports ProfileCore, SafeFS, ClaudeAuth and AppLifecycle: the readings this user's programs share.
-#                                    With the library's minimal variant, or the consumer one
-#   AgentUsageDirect    Direct/*.swift    imports AgentUsageExchange and what it imports: reading with the app's own credential. With the
-#                                    consumer variant only
+#   AgentUsageExchange  Exchange/*.swift  imports ProfileCore, SafeFS and AppLifecycle, never ClaudeAuth: the readings this user's programs
+#                                    share. With the library's minimal variant, or the consumer one
+#   AgentUsageDirect    Direct/*.swift    imports AgentUsageExchange, what it imports, and ClaudeAuth: reading with the app's own
+#                                    credential. With the consumer variant only
 #
 #   kit_build OUT [swiftc flags...]                        builds the six layers into OUT (-O, -Onone, -enable-testing are the caller's)
 #   kit_link OUT                                           prints the flags that link them, one per line

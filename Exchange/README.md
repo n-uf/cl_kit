@@ -7,10 +7,16 @@ once for them. Both apps use it. New in 2.0; it takes the place of each app's ow
 **It can't read with a sign-in.** It is compiled against `CAgentUsageV2`, a copy of the library's `agent_usage.h`, which declares no such
 call, and links with the library's minimal variant, which has none. `tools/static-gates.py` and `tools/agent-usage.sh` hold that.
 
+**It needs no ClaudeAuth.** A Claude Code folder and account are ProfileCore's plain values (`ClaudeCodeFolder`, `ClaudeCodeAccount`); in
+an app that has ClaudeAuth they are its `AuthFolder` and `SignedInAccount`, and its `FolderRecordReader` goes in as `records:`. Without
+one the exchange reads the records itself (`RecordedAccounts`).
+
 | File | What it holds |
 | --- | --- |
 | `UsageExchange.swift` | the actor: `peek`, `publish`, `refresh`, `peerSeats`, `providers`, `discover`, `seatKey(for:)`, `seat(of:)`, the locks, `changes`, `close()` |
 | `AccountBracket.swift` | whose a measurement is: the three looks, and the `SeatProof` that only they (or the provider's own reply) give |
+| `RecordedAccounts.swift` | who a folder's record names, for an app that hands in no reader of its own |
+| `Requests.swift` | what is asked: a seat's subject, and `RefreshRequest` with its source (`claudeCode`, `codexSessions`, `antigravity(agy:home:)`, whose `home` is the exchange's unless given) |
 | `UsageRecord.swift`, `UsageResult.swift` | what is written and what is known, as types: amounts are `ExactDecimal`, times `UTCInstant`, and what the numbers mean (`level`, `pace`, `blocker`) is the library's |
 | `ChangeNotices.swift` | "look again" between programs, under the app's own prefix |
 | `SeatLock.swift` | the lock a refresh holds, held by this program instead |

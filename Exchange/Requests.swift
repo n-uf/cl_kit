@@ -1,7 +1,7 @@
 // AgentUsageExchange · what is asked of the library and the smaller answers, each a type of its own.
 
-import ClaudeAuth
 import Foundation
+import ProfileCore
 
 /// What names a seat.
 public enum SeatSubject: Encodable, Equatable, Sendable {
@@ -101,10 +101,12 @@ public enum PublishOutcome: Equatable, Sendable {
 public struct RefreshRequest: Equatable, Sendable {
     public enum Source: Equatable, Sendable {
         /// The installed `claude` (its full path) on a folder of this user's.
-        case claudeCode(claude: String, folder: AuthFolder)
+        case claudeCode(claude: String, folder: ClaudeCodeFolder)
         /// Codex's own session files; nil: the usual folder. (In the consumer library only, as the next.)
         case codexSessions(folder: String?)
-        case antigravity(agy: String)
+        /// Antigravity's own command (`agy`, its full path), run with `home` as its HOME; nil: the exchange's (`Configuration.home`).
+        /// Each home is a seat of its own.
+        case antigravity(agy: String, home: String? = nil)
     }
     public var source: Source
     /// Refused (`identityChanged`) when the source is on another seat.
@@ -148,8 +150,8 @@ struct NamedLockRequest: Encodable { var seatKey = "anthropic/named-sign-in", pr
 
 /// The default folder is run with no CLAUDE_CONFIG_DIR at all: null, and said so.
 struct FolderRequest: Encodable {
-    let folder: AuthFolder
-    init(_ folder: AuthFolder) { self.folder = folder }
+    let folder: ClaudeCodeFolder
+    init(_ folder: ClaudeCodeFolder) { self.folder = folder }
     private enum Key: String, CodingKey { case configDir, home }
     func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: Key.self)
@@ -194,8 +196,8 @@ struct Refresh: Encodable {
                 try c.encode(folder.isDefault ? nil : folder.path, forKey: .configDir); try c.encode(folder.home, forKey: .home)
             case .codexSessions(let folder):
                 try c.encode("codex_sessions", forKey: .kind); try c.encodeIfPresent(folder, forKey: .folder); try c.encode(home, forKey: .home)
-            case .antigravity(let agy):
-                try c.encode("antigravity_cli", forKey: .kind); try c.encode(agy, forKey: .agy); try c.encode(home, forKey: .home)
+            case let .antigravity(agy, own):
+                try c.encode("antigravity_cli", forKey: .kind); try c.encode(agy, forKey: .agy); try c.encode(own ?? home, forKey: .home)
             }
         }
     }

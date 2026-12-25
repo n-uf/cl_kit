@@ -10,39 +10,11 @@
 import Foundation
 import ProfileCore
 
-/// An account as one source names it. Never a token: ids, address, organisation and plan only.
-public struct SignedInAccount: Equatable, Hashable, Sendable {
-    /// Where it was read. `process` and `server` are verified; `record` is guessed.
-    public enum Origin: String, Codable, Sendable { case process, server, record }
+/// An account as one source names it. The value itself is ProfileCore's (see `AuthFolder`); how two of them compare here, and how
+/// each source is read, is below.
+public typealias SignedInAccount = ClaudeCodeAccount
 
-    public var accountID: String?          // Claude's accountUuid (a running process doesn't say it)
-    public var email: String?
-    public var organizationID: String?     // organizationUuid
-    public var organizationName: String?   // what a running process says of its organisation
-    public var plan: String?               // the record's planDisplayName, as it is
-    public var origin: Origin
-
-    public init(accountID: String? = nil, email: String? = nil, organizationID: String? = nil, organizationName: String? = nil,
-                plan: String? = nil, origin: Origin) {
-        func clean(_ s: String?) -> String? {
-            s.flatMap { let t = $0.trimmingCharacters(in: .whitespacesAndNewlines); return t.isEmpty ? nil : t }
-        }
-        self.accountID = clean(accountID); self.email = clean(email); self.organizationID = clean(organizationID)
-        self.organizationName = clean(organizationName); self.plan = clean(plan); self.origin = origin
-    }
-
-    /// Verified (said by the process or by Anthropic) or guessed (read from a file).
-    public var source: AccountIdentity.Source { origin == .record ? .guessed : .verified }
-
-    /// It names someone: an account id or an address (either is enough to be signed in).
-    public var names: Bool { accountID != nil || email != nil }
-
-    /// ProfileCore's identity (the organisation by its id and its name), where the one seat comparison lives.
-    public var identity: AccountIdentity {
-        AccountIdentity(account: accountID, email: email, organization: organizationID, organizationName: organizationName,
-                        source: source)
-    }
-
+extension ClaudeCodeAccount {
     /// Maybe the same account: `match` isn't `.different` (the same seat, or the same account whose seat isn't known).
     /// Looser than ProfileCore's `AccountIdentity.matches` (the same seat): named apart so the two aren't taken for one.
     public func maybeSame(_ o: SignedInAccount) -> Bool { match(o) != .different }

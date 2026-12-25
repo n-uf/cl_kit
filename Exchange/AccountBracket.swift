@@ -8,21 +8,21 @@
 // It is the rule of the library's own refresh (agent-usage-model, bracket_verify_claude_among), for an answer the app heard
 // itself.
 
-import ClaudeAuth
 import Foundation
+import ProfileCore
 
 /// A folder's account as a program on it began. Made by reading the record, so it can't say what the record didn't.
 public struct AccountBracket: Equatable, Sendable {
-    public let folder: AuthFolder
+    public let folder: ClaudeCodeFolder
     /// The account the record named; nil: nobody.
-    public let before: SignedInAccount?
+    public let before: ClaudeCodeAccount?
 
     /// Reads the folder's record now: do it right before the program starts. It is one look at the file's stamp, and a read of it
     /// when it changed since `records` last did.
-    public init(opening folder: AuthFolder, records: FolderRecordReader = FolderRecordReader()) {
-        self.init(folder: folder, before: records.look(folder).account)
+    public init(opening folder: ClaudeCodeFolder, records: any ClaudeCodeRecords = RecordedAccounts()) {
+        self.init(folder: folder, before: records.account(of: folder))
     }
-    init(folder: AuthFolder, before: SignedInAccount?) { self.folder = folder; self.before = before }
+    init(folder: ClaudeCodeFolder, before: ClaudeCodeAccount?) { self.folder = folder; self.before = before }
 
     /// Why a measurement is nobody's.
     public enum Refusal: String, Error, Equatable, Sendable {
@@ -40,7 +40,7 @@ public struct AccountBracket: Equatable, Sendable {
 
     /// The ids the measurement belongs to. `word`: what the program said of itself; `after`: the record now; `others`: the records
     /// of the other folders on this Mac.
-    func verify(word: SignedInAccount?, after: SignedInAccount?, others: [SignedInAccount]) throws(Refusal) -> IDs {
+    func verify(word: ClaudeCodeAccount?, after: ClaudeCodeAccount?, others: [ClaudeCodeAccount]) throws(Refusal) -> IDs {
         guard let before, let ids = Self.ids(before) else { throw .notKnown }
         guard let after, Self.ids(after) == ids else { throw .switched }
         guard let word, word.origin == .process, let said = Self.words(word), let own = Self.words(before) else { throw .notKnown }
@@ -51,13 +51,13 @@ public struct AccountBracket: Equatable, Sendable {
     }
 
     /// An id's case counts unless it is a UUID, as in the library's seat keys.
-    static func ids(_ a: SignedInAccount) -> IDs? {
+    static func ids(_ a: ClaudeCodeAccount) -> IDs? {
         guard let account = a.accountID, let organization = a.organizationID else { return nil }
         func plain(_ id: String) -> String { UUID(uuidString: id) == nil ? id : id.lowercased() }
         return IDs(account: plain(account), organization: plain(organization))
     }
     /// The address (its case doesn't count) and the organisation's name; nil without both.
-    private static func words(_ a: SignedInAccount) -> [String]? {
+    private static func words(_ a: ClaudeCodeAccount) -> [String]? {
         guard let email = a.email, let name = a.organizationName else { return nil }
         return [email.lowercased(), name]
     }
@@ -67,9 +67,9 @@ public struct AccountBracket: Equatable, Sendable {
 public struct SeatProof: Equatable, Sendable {
     enum Basis: Equatable, Sendable {
         /// The three looks agreed; the folder must still name the seat as the record is written.
-        case bracket(AuthFolder)
+        case bracket(ClaudeCodeFolder)
         /// The folder's record alone. Enough to say that asking its source gave nothing, never for numbers.
-        case folder(AuthFolder)
+        case folder(ClaudeCodeFolder)
         /// The provider's own reply named the account.
         case provider
     }

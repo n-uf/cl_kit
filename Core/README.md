@@ -16,6 +16,7 @@ vendored copy of cl_kit. `Sources/…` paths below are cl_audit's.
 | `Pace.swift` | `Pace`: how far through its window a limit is against how much of it is used (see Pace below) |
 | `Exact.swift` | `ExactDecimal`: a decimal number of any length kept as it was written, compared by value, saved as text (a JSON number is refused: it may have been rounded already). `approximate` is a Double for drawing only |
 | `Surface.swift` | `SurfaceSnapshot`: what a surface with no usage engine draws (a widget, an icon's badge), worked out by agent-usage-model; `degraded(at:)` ages it (see below) |
+| `ClaudeCode.swift` | `ClaudeCodeFolder` and `ClaudeCodeAccount`, the plain values ClaudeAuth calls `AuthFolder` and `SignedInAccount`, and `ClaudeCodeRecords`, who a folder's record names: what AgentUsageExchange takes without knowing ClaudeAuth. They read nothing |
 | `Feed.swift` | `Feed`: one live value for a screen, on the main actor, telling its watchers only when it changed; an `ObservableObject` where there is Combine |
 | `Rules.swift` | the limit rules this module's own values use; not public |
 

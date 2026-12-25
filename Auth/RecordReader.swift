@@ -95,3 +95,8 @@ public final class FolderRecordReader: @unchecked Sendable {
         }
     }
 }
+
+/// What AgentUsageExchange asks of an app's reader: this one, so that a record is parsed once for the whole app.
+extension FolderRecordReader: ClaudeCodeRecords {
+    public func account(of folder: ClaudeCodeFolder) -> ClaudeCodeAccount? { look(folder).account }
+}
