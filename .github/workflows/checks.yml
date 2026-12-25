@@ -11,10 +11,10 @@ on:
 permissions:
   contents: read
 
-# A newer push to the same branch or pull request replaces the run still going.
+# A newer push to a pull request replaces the run still going; on main a run that started is always finished.
 concurrency:
   group: checks-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 defaults:
   run:

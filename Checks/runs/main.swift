@@ -236,6 +236,14 @@ do {
         return kill(-pgid, 0) != 0
     }
     func text(_ d: Data) -> String { String(decoding: d, as: UTF8.self) }
+    /// Waits until a program has made `file`, its word that its trap is set; when that was, nil if it never came. Called in
+    /// `started`: the runner counts the timeout only from there on, so its SIGTERM never comes before the trap, however slow
+    /// the machine is to start a shell.
+    func ready(_ file: String) -> Date? {
+        let until = Date().addingTimeInterval(20)
+        while access(file, F_OK) != 0 { if Date() >= until { return nil }; usleep(5_000) }
+        return Date()
+    }
     // the same rules as any run: status, output, errors, input, folder, environment
     let r = Runner.run(Program("/bin/sh", ["-c", "read x; echo \"$x-$V\"; echo err >&2; exit 3"], environment: ["V": "v", "PATH": "/usr/bin:/bin"],
                                input: Data("in\n".utf8), timeout: 5, keepOutput: true, keepErrors: true, ownGroup: true))
@@ -255,12 +263,15 @@ do {
     close(leak)
     check(leak >= 0 && text(fdr?.output ?? Data()) == "closed\n", "group: a descriptor of the caller's is closed in it: \(text(fdr?.output ?? Data()))")
     // a child that ignores SIGTERM, with children of its own ignoring it too: past the timeout, SIGKILL to the whole group
-    var p1: pid_t = -1
-    var r1: Ran?? = .none
+    var p1: pid_t = -1, up1: Date?
     // (a long-lived member that ignores SIGTERM too, `sleep 30`: the group stays until it really gets SIGKILL)
-    let t1 = took { r1 = Runner.run(Program("/bin/sh", ["-c", "trap '' TERM; sleep 30 & while :; do sleep 0.1; done"], timeout: 0.5, grace: 0.5, ownGroup: true),
-                                    started: { p1 = $0 }) }
-    check(r1! == nil && t1 < 3.5 && gone(p1) && groupGone(p1), "group: one that ignores SIGTERM: the group killed after the grace, all of it gone (\(String(format: "%.1f", t1)) s)")
+    let r1 = Runner.run(Program("/bin/sh", ["-c", "trap '' TERM; sleep 30 & : > \"$1\"; while :; do sleep 0.1; done", "sh", home + "/ready-1"],
+                                timeout: 0.5, grace: 0.5, ownGroup: true),
+                        started: { p1 = $0; up1 = ready(home + "/ready-1") })
+    // (from ready on: the timeout and the whole grace, so SIGTERM alone didn't end it)
+    let t1 = up1.map { Date().timeIntervalSince($0) } ?? -1
+    check(r1 == nil && t1 > 0.99 && t1 < 3.5 && gone(p1) && groupGone(p1),
+          "group: one that ignores SIGTERM: the group killed after the grace, all of it gone (\(String(format: "%.1f", t1)) s, -1: never ready)")
     // a grandchild holding the output: when the program ends, the rest of its group is killed, so the output closes at once
     var r2: Ran?? = .none
     let t2 = took { r2 = Runner.run(Program("/bin/sh", ["-c", "sleep 20 & echo $!"], timeout: 10, keepOutput: true, drain: .infinity, ownGroup: true)) }
@@ -277,13 +288,15 @@ do {
     check(r3??.stopped == true && r3??.ok == false && t3 < 3 && grand3 > 0 && gone(grand3) && gone(p3) && groupGone(p3),
           "group: stopped mid-run, the whole group gone, the result says stopped (\(String(format: "%.1f", t3)) s, \(String(describing: r3)))")
     // killAfterGrace false: only asked to end, left to end by itself after the grace (then reaped off the caller's thread)
-    var p4: pid_t = -1
-    var r4: Ran?? = .none
-    let t4 = took { r4 = Runner.run(Program("/bin/sh", ["-c", "trap '' TERM; while :; do sleep 0.1; done"], timeout: 0.3, grace: 0.3, killAfterGrace: false, ownGroup: true),
-                                    started: { p4 = $0 }) }
-    let left = kill(p4, 0) == 0
-    kill(-p4, SIGKILL)
-    check(r4! == nil && t4 < 2 && left && gone(p4), "group: killAfterGrace false: asked to end only, left running after the grace (then cleaned up here)")
+    var p4: pid_t = -1, up4: Date?
+    let r4 = Runner.run(Program("/bin/sh", ["-c", "trap '' TERM; : > \"$1\"; while :; do sleep 0.1; done", "sh", home + "/ready-4"],
+                                timeout: 0.3, grace: 0.3, killAfterGrace: false, ownGroup: true),
+                        started: { p4 = $0; up4 = ready(home + "/ready-4") })
+    let t4 = up4.map { Date().timeIntervalSince($0) } ?? -1
+    let left = p4 > 0 && kill(p4, 0) == 0
+    if left { kill(-p4, SIGKILL) }
+    check(r4 == nil && t4 > 0.59 && t4 < 2 && left && gone(p4) && groupGone(p4),
+          "group: killAfterGrace false: asked to end only, left running after the grace, then cleaned up here (left \(left), \(String(format: "%.1f", t4)) s, -1: never ready)")
     // killGroupOnEnd false: a normal end leaves what it started running (an updater, say); a timeout still ends the group
     let r5 = Runner.run(Program("/bin/sh", ["-c", "sleep 20 >/dev/null 2>&1 & echo $!"], timeout: 10, keepOutput: true, ownGroup: true, killGroupOnEnd: false))
     let kept = pid_t(text(r5?.output ?? Data()).trimmingCharacters(in: .whitespacesAndNewlines)) ?? -1
