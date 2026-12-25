@@ -18,6 +18,7 @@ cl_kit: the Swift modules shared by cl_audit and cl_quick (ProfileCore `Core/`, 
   imports it. The suites' lints and tools/static-gates.py hold this; keep them passing, never weaken them.
 - The usage rules are agent-usage-model's. ProfileCore's calculators (`Freshness`, `AtLimit`, `Pace`, `Credits.parse`) are
   deprecated and go in the next release: add no rule there. `SurfaceSnapshot.degraded(at:)` only takes away.
+  `FreshnessPolicy` and `PrimaryLimits` say what a surface shows (how old, which two), never what a number means.
 - The kit never reads the Keychain: an app that does passes its own `StoredSignInReader` (cl_audit's Keychain reader is
   its own). `Auth/Folder.swift` only names the item. No type here carries a token or a key: `SignInMetadata` has 8 hex
   characters of its hash. The one exception is `DirectCredential` in `Direct/Credential.swift`, for cl_audit; nothing outside `Direct/` may
