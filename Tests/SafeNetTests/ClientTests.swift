@@ -25,6 +25,7 @@ enum Client: CaseIterable, Sendable {
     @Test func configurationKeepsNothing() {
         for c in [AuthenticatedClient.configuration(), PublicClient.configuration()] {
             #expect(c.urlCache == nil && c.httpCookieStorage == nil && !c.httpShouldSetCookies && c.httpCookieAcceptPolicy == .never)
+            #expect(c.urlCredentialStorage == nil)
             #expect(c.requestCachePolicy == .reloadIgnoringLocalCacheData && c.httpAdditionalHeaders?.isEmpty == true)
             #expect(c.timeoutIntervalForRequest == 20 && c.timeoutIntervalForResource == 30)
         }
@@ -246,12 +247,13 @@ enum Client: CaseIterable, Sendable {
     @Test func aCallersConfigurationKeepsNothingEither() async throws {
         let given = StandIn.instead(.ephemeral), cache = URLCache(memoryCapacity: 1 << 20, diskCapacity: 0, directory: nil)
         given.urlCache = cache; given.requestCachePolicy = .returnCacheDataElseLoad; given.httpAdditionalHeaders = ["X-Own": "kept"]
-        #expect(given.httpCookieStorage != nil)
+        #expect(given.httpCookieStorage != nil && given.urlCredentialStorage != nil)
         let c = CappedSession(maxBytes: 10, redirects: .none), u = StandIn.serve([.reply(200, length: nil)])
         c.start(URLRequest(url: u), configuration: given) { _, _, _ in }
         let session = try #require(c.state.withLock { $0.session }), used = session.configuration
         #expect(used.urlCache == nil && used.httpCookieStorage == nil && !used.httpShouldSetCookies && used.httpCookieAcceptPolicy == .never)
         #expect(used.requestCachePolicy == .reloadIgnoringLocalCacheData && used.httpAdditionalHeaders?["X-Own"] as? String == "kept")
+        #expect(used.urlCredentialStorage == nil && given.urlCredentialStorage != nil)
         #expect(given.urlCache === cache && given.httpCookieStorage != nil && given.requestCachePolicy == .returnCacheDataElseLoad)
         session.invalidateAndCancel()
         #expect(await comes { c.state.withLock { $0.ended } })

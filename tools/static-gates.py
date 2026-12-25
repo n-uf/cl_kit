@@ -54,9 +54,10 @@ TOKENS = re.compile(rf"\bcase\s+{SECRET}\s*\(|\b(?:var|let)\s+{SECRET}\s*:\s*(?:
                     r"|\b(?:accessToken|refreshToken)\b")
 NETWORK = re.compile(r"\b(?:NS)?URL(?:Session|Connection|Request)\w*|\bNSMutableURLRequest\b")
 OFFLINE = ("Auth", "Hooks", "Exchange", "Direct")
-# what may keep a request, and what it carries, on the disk (written out, or as `.shared` and `.default` where the type is told)
-KEEPS = re.compile(r"\b(?:NS)?URLSession[?!]?\s*(?:=\s*)?\.\s*shared\b|\b(?:NS)?URLSessionConfiguration[?!]?\s*(?:=\s*)?\.\s*default\b"
-                   r"|\bURLSession\s*\(\s*configuration\s*:\s*\.\s*default\b")
+# what may keep a request, and what it carries, on the disk (written out, or as `.shared` and `.default` where the type is told, or
+# `.default` handed to anything as its `configuration:`; `default` in backticks is the same name)
+KEEPS = re.compile(r"\b(?:NS)?URLSession[?!]?\s*(?:=\s*)?\.\s*shared\b"
+                   r"|(?:\b(?:NS)?URLSessionConfiguration[?!]?\s*(?:=\s*)?|configuration\s*:\s*)\.\s*(?:default\b|`default`)")
 SHARED_CACHE = re.compile(r"\b(?:(?:NS)?URLCache|urlCache)[?!]?\s*(?:=\s*)?\.\s*shared\b")
 # the one file that may name the shared URL cache, and the one line it may do it with
 CACHE_OFF_FILE = "Net/SafeNet.swift"
@@ -332,7 +333,10 @@ def self_test():
                                                                                 "var r = URLRequest(url: u)", "NSURLConnection()")]
                    + [(d, f"{d}/X.swift", s) for d in MODULES for s in ("let s = URLSession.shared", "URLSession\n    .shared.dataTask(with: r)", "let s: URLSession = .shared",
                                                                         "let c = URLSessionConfiguration.default", "let c: URLSessionConfiguration = .default",
-                                                                        "URLSession(configuration: .default)", "let c = URLCache.shared", "c.urlCache = .shared",
+                                                                        "URLSession(configuration: .default)", "URLSession.init(configuration: .default)",
+                                                                        "AuthenticatedClient.send(r, configuration: .default)", "PublicClient.send(r, configuration: .default)",
+                                                                        "PublicClient.send(r, configuration : . `default`)", "let c = URLSessionConfiguration.`default`",
+                                                                        "let c: URLSessionConfiguration = .`default`", "let c = URLCache.shared", "c.urlCache = .shared",
                                                                         "URLCache.shared = URLCache(memoryCapacity: 0, diskCapacity: 0, directory: nil)")]
                    + [("Net", "Net/SafeNet.swift", s) for s in ("URLCache.shared.removeAllCachedResponses()", "let s = URLSession.shared",
                                                                 "URLCache.shared = URLCache(memoryCapacity: 0, diskCapacity: 1, directory: nil)",
@@ -349,7 +353,8 @@ def self_test():
              ("Core", "Core/X.swift", "h.combine(bytes: rawBuffer)\nh.combine(seconds)\nh.combine(data.count)\nh.combine(a.b.data.count)\nlet n = data.count"),
              ("Lifecycle", "Lifecycle/X.swift", "let s = URLSession(configuration: c)"),
              ("Net", "Net/X.swift", "import Darwin\nimport os\n// never URLSession.shared, URLSessionConfiguration.default or URLCache.shared\n"
-                                    "let c = URLSessionConfiguration.ephemeral\nc.urlCache = nil\nfunc send(_ request: URLRequest, maxBytes: Int = defaultMaxBytes)"),
+                                    "let c = URLSessionConfiguration.ephemeral\nc.urlCache = nil\nfunc send(_ request: URLRequest, maxBytes: Int = defaultMaxBytes)\n"
+                                    "PublicClient.send(r, configuration: .ephemeral)\nf(configuration: .defaults)"),
              ("Net", "Net/SafeNet.swift", "func off() {\n    URLCache.shared = URLCache(memoryCapacity: 0, diskCapacity: 0, directory: nil)\n}"),
              ("Direct", "Direct/Credential.swift", "private let accessToken: String"),
              ("Direct", "Direct/X.swift", "internal import CAgentUsageDirect\nvar host = AuHost()\nlet c: DirectCredential?"),

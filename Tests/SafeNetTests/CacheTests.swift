@@ -85,6 +85,21 @@ private final class Scratch {
         #expect(s.all == before)
     }
 
+    /// Nor does a slash with a combining mark after it, which isn't the Character "/" but is the system's slash.
+    @Test func aSlashWithAMarkIsASlash() throws {
+        let s = try Scratch(), ids = ["/\u{0301}", "a/\u{0301}b"]
+        for folder in ["\u{0301}", "a/\u{0301}b"].map(s.caches.appendingPathComponent) {
+            try s.folder(folder)
+            try s.put(folder.appendingPathComponent("Cache.db"))
+        }
+        let before = s.all
+        for id in ids {
+            #expect(s.there(s.caches.appendingPathComponent(id).appendingPathComponent("Cache.db")), "the id does lead to a file")
+            #expect(SafeNet.purgeLegacyURLCaches(in: s.caches, bundleIDs: [id]).isEmpty)
+        }
+        #expect(s.all == before)
+    }
+
     @Test func nothingThereAndWhatIsLeft() throws {
         let s = try Scratch(), folder = s.caches.appendingPathComponent(Self.id), before = s.all
         #expect(SafeNet.purgeLegacyURLCaches(in: s.caches, bundleIDs: [Self.id]).isEmpty && SafeNet.purgeLegacyURLCaches(in: nil, bundleIDs: [Self.id]).isEmpty)

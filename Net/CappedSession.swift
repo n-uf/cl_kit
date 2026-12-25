@@ -64,6 +64,7 @@ final class CappedSession: NSObject, URLSessionDataDelegate {
 
     private static func keepNothing(_ c: URLSessionConfiguration) {
         c.urlCache = nil
+        c.urlCredentialStorage = nil
         c.httpCookieStorage = nil
         c.httpShouldSetCookies = false
         c.httpCookieAcceptPolicy = .never
