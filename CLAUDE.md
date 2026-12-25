@@ -11,8 +11,8 @@ cl_kit: the Swift modules shared by cl_audit and cl_quick (ProfileCore `Core/`, 
 - `Package.swift` holds no `unsafeFlags`; tools/package-mac.sh passes what a manifest can't. ProfileCore, SafeFS and
   AddressPrivacy must stay usable in an app extension, ProfileCore and SafeFS on Linux.
 - Layers: ProfileCore, SafeFS and Runs import nothing of ours; ClaudeAuth imports ProfileCore and Runs; ClaudeHooks ClaudeAuth,
-  Runs and SafeFS; AppLifecycle SafeFS; AgentUsageExchange ProfileCore, SafeFS, ClaudeAuth and AppLifecycle; AgentUsageDirect those and
-  AgentUsageExchange. No AppKit or SwiftUI in them, no app's paths, words or global state, no logging.
+  Runs and SafeFS; AppLifecycle SafeFS; AgentUsageExchange ProfileCore, SafeFS and AppLifecycle, never ClaudeAuth;
+  AgentUsageDirect those, ClaudeAuth and AgentUsageExchange. No AppKit or SwiftUI in them, no app's paths, words or global state, no logging.
   AddressPrivacy may use Apple's UI frameworks but imports nothing of ours, names no app, never logs, and no layer imports it.
   MenuRows imports AddressPrivacy only (and AppKit), holds no rule of its own, names no app, never logs, and nothing of ours
   imports it. The suites' lints and tools/static-gates.py hold this; keep them passing, never weaken them.

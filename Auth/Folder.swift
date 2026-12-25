@@ -13,52 +13,14 @@
 
 import CryptoKit
 import Foundation
+import ProfileCore
 import Runs
 
-/// One Claude Code folder, as `claude` is pointed at it: the default one (~/.claude, run with CLAUDE_CONFIG_DIR unset) or
-/// any other (run with CLAUDE_CONFIG_DIR set to `path`).
-public struct AuthFolder: Equatable, Hashable, Sendable {
-    /// The folder's path, expanded (no ~), as CLAUDE_CONFIG_DIR is set to it: the Keychain item's name is made from it.
-    public let path: String
-    /// Claude Code's default folder: run with CLAUDE_CONFIG_DIR UNSET. Set to ~/.claude, Claude Code takes it for a custom
-    /// folder (its record inside the folder, its Keychain item with a hash), which is not the default folder's sign-in.
-    public let isDefault: Bool
-    /// The home folder the default folder and its record are in (a parameter, so the checks use a throwaway home).
-    public let home: String
+/// The folder a profile signs in. The value itself (path, default or not, where its record is) is ProfileCore's, so that a
+/// module without a sign-in can take one (AgentUsageExchange); what a sign-in needs of it is here.
+public typealias AuthFolder = ClaudeCodeFolder
 
-    /// `isDefault`: the app's own answer where it has one (cl_audit's FolderKey); else the rule below.
-    public init(path: String, isDefault: Bool? = nil, home: String = NSHomeDirectory()) {
-        self.home = home
-        self.path = Self.expand(path, home: home)
-        self.isDefault = isDefault ?? Self.isDefault(path, home: home)
-    }
-
-    /// The default folder however it is spelled: ~ or the full path, a trailing slash, a link to it, another case (the
-    /// disk ignores case). The same rule as cl_audit's FolderKey.canonical.
-    public static func isDefault(_ path: String, home: String = NSHomeDirectory()) -> Bool {
-        canonical(path, home: home) == canonical(home + "/.claude", home: home)
-    }
-
-    static func canonical(_ path: String, home: String) -> String {
-        var p = URL(fileURLWithPath: expand(path, home: home)).standardizedFileURL.resolvingSymlinksInPath().path
-        while p.count > 1 && p.hasSuffix("/") { p.removeLast() }
-        return p.lowercased()
-    }
-
-    static func expand(_ path: String, home: String) -> String {
-        if path == "~" { return home }
-        if path.hasPrefix("~/") { return home + path.dropFirst(1) }
-        return path
-    }
-
-    // MARK: the sign-in record
-
-    /// The file where Claude Code records which account the folder is signed in to (oauthAccount): the default folder
-    /// keeps it in the home folder (~/.claude.json), any other inside the folder.
-    public var recordPath: String {
-        isDefault ? (home as NSString).appendingPathComponent(".claude.json") : (path as NSString).appendingPathComponent(".claude.json")
-    }
-
+extension ClaudeCodeFolder {
     // MARK: the Keychain item
 
     /// The Keychain item (a generic password's service) Claude Code keeps the folder's sign-in in: "Claude Code-credentials"

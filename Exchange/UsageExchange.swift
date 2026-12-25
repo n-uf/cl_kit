@@ -9,8 +9,8 @@
 
 import AppLifecycle
 internal import CAgentUsageV2
-import ClaudeAuth
 import Foundation
+import ProfileCore
 import SafeFS
 
 public actor UsageExchange {
@@ -27,12 +27,12 @@ public actor UsageExchange {
         public var isReadOnly: Bool
         /// The gate all of the app's writers go through: once it closes, nothing is written here either.
         public var gate: LifecycleGate?
-        /// The app's one reader of folders' records.
-        public var records: FolderRecordReader
+        /// The app's one reader of folders' records (ClaudeAuth's `FolderRecordReader`), or the exchange's own.
+        public var records: any ClaudeCodeRecords
         public var clock: @Sendable () -> Date
 
         public init(owner: URL, peers: [URL] = [], home: String = NSHomeDirectory(), notificationPrefix: String, isReadOnly: Bool = false,
-                    gate: LifecycleGate? = nil, records: FolderRecordReader = FolderRecordReader(), clock: @escaping @Sendable () -> Date = { Date() }) {
+                    gate: LifecycleGate? = nil, records: any ClaudeCodeRecords = RecordedAccounts(), clock: @escaping @Sendable () -> Date = { Date() }) {
             self.owner = owner; self.peers = peers; self.home = home; self.notificationPrefix = notificationPrefix
             self.isReadOnly = isReadOnly; self.gate = gate; self.records = records; self.clock = clock
         }
@@ -94,28 +94,28 @@ public actor UsageExchange {
     private static func key(_ subject: SeatSubject) throws -> SeatKey { try Wire.ask(au_v2_seat_key, subject, as: Key.self).seatKey }
 
     /// The seat a Claude Code folder's own record names now, or why it names none.
-    public func seat(of folder: AuthFolder) async throws(AgentUsageError) -> FolderSeat {
+    public func seat(of folder: ClaudeCodeFolder) async throws(AgentUsageError) -> FolderSeat {
         try await call(files) { try Self.seat(folder) }
     }
-    private static func seat(_ folder: AuthFolder) throws -> FolderSeat { try Wire.ask(au_claude_folder_identity, FolderRequest(folder)) }
+    private static func seat(_ folder: ClaudeCodeFolder) throws -> FolderSeat { try Wire.ask(au_claude_folder_identity, FolderRequest(folder)) }
 
     // MARK: whose it is
 
     /// The folder's account now: right before a program starts on it.
-    public func bracket(_ folder: AuthFolder) async throws(AgentUsageError) -> AccountBracket {
+    public func bracket(_ folder: ClaudeCodeFolder) async throws(AgentUsageError) -> AccountBracket {
         let records = configuration.records
         return try await call(files) { AccountBracket(opening: folder, records: records) }
     }
 
     /// Whether what the program answered is its folder's account's: asked after it answered. `word`: what it said of itself;
     /// `others`: the other Claude Code folders on this Mac (the same folder among them doesn't count).
-    public func verify(_ bracket: AccountBracket, said word: SignedInAccount?, others: [AuthFolder]) async throws(AgentUsageError) -> BracketVerdict {
+    public func verify(_ bracket: AccountBracket, said word: ClaudeCodeAccount?, others: [ClaudeCodeFolder]) async throws(AgentUsageError) -> BracketVerdict {
         let records = configuration.records
         return try await call(files) {
-            func real(_ f: AuthFolder) -> String { URL(fileURLWithPath: f.recordPath).resolvingSymlinksInPath().path }
-            let own = real(bracket.folder), theirs = others.filter { real($0) != own }.compactMap { records.look($0).account }
+            func real(_ f: ClaudeCodeFolder) -> String { URL(fileURLWithPath: f.recordPath).resolvingSymlinksInPath().path }
+            let own = real(bracket.folder), theirs = others.filter { real($0) != own }.compactMap { records.account(of: $0) }
             do {
-                let ids = try bracket.verify(word: word, after: records.look(bracket.folder).account, others: theirs)
+                let ids = try bracket.verify(word: word, after: records.account(of: bracket.folder), others: theirs)
                 let seat = try Self.key(.account(vendor: "anthropic", id: ids.account, organization: ids.organization))
                 // (the library reads the same record its own way: both must name the seat)
                 guard try Self.seat(bracket.folder).seatKey == seat else { return .refused(.switched) }
@@ -125,7 +125,7 @@ public actor UsageExchange {
     }
 
     /// The folder's word alone, for a record that only says that asking gave nothing. nil: the folder names no seat.
-    public func folderProof(_ folder: AuthFolder) async throws(AgentUsageError) -> SeatProof? {
+    public func folderProof(_ folder: ClaudeCodeFolder) async throws(AgentUsageError) -> SeatProof? {
         try await seat(of: folder).seatKey.map { SeatProof(seat: $0, basis: .folder(folder)) }
     }
 

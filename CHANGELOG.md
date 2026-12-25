@@ -8,6 +8,11 @@ Versions and release).
 - `ClaudeSignIn` no longer fails with `processesUnreadable` when a process merely starts or ends while the login guard reads the
   process table: a table with a hidden process, or none at all, is read again up to 3 times, 30 ms apart. One that stays
   unreadable still fails.
+- **AgentUsageExchange no longer imports ClaudeAuth**, so an app without a Claude sign-in can use it. No call changes:
+  `AuthFolder` and `SignedInAccount` are now names for ProfileCore's `ClaudeCodeFolder` and `ClaudeCodeAccount`, and `records:` takes any
+  `ClaudeCodeRecords`, which `FolderRecordReader` is. Given none, the exchange reads the records itself, with the same answers.
+- **AgentUsageExchange**: `RefreshRequest.Source.antigravity(agy:home:)`. `home` is the one `agy` runs in, for a second profile; left out, it
+  is the exchange's, as before.
 
 ## 26.12.6
 

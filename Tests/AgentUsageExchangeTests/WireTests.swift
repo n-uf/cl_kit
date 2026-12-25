@@ -75,6 +75,30 @@ import Testing
         }
     }
 
+    // MARK: what is asked
+
+    /// Each source as the library reads it (wire_v2, "source"): its own home where it names one, else the exchange's.
+    @Test func aSourceGoesOverAsItWasNamed() throws {
+        let c = UsageExchange.Configuration(owner: URL(fileURLWithPath: "/nonexistent/own"), home: "/nonexistent/home", notificationPrefix: "test", clock: { noon })
+        // (a member that is there without a value reads "null")
+        func wire(_ s: RefreshRequest.Source, readOnly: Bool = false) throws -> [String: String]? {
+            var c = c
+            c.isReadOnly = readOnly
+            let all = try #require(try JSONSerialization.jsonObject(with: Data(Wire.text(Refresh(.init(s), c, wait: .zero)).utf8)) as? [String: Any])
+            return (all["source"] as? [String: Any])?.mapValues { $0 as? String ?? "null" }
+        }
+        let agy = "/nonexistent/bin/agy"
+        #expect(try wire(.antigravity(agy: agy)) == ["kind": "antigravity_cli", "agy": agy, "home": "/nonexistent/home"])
+        #expect(try wire(.antigravity(agy: agy, home: "/nonexistent/second home")) == ["kind": "antigravity_cli", "agy": agy, "home": "/nonexistent/second home"])
+        #expect(try wire(.antigravity(agy: agy, home: "/nonexistent/second"), readOnly: true) == nil, "nothing is asked")
+        #expect(RefreshRequest.Source.antigravity(agy: agy) == .antigravity(agy: agy, home: nil) && RefreshRequest.Source.antigravity(agy: agy, home: "/a") != .antigravity(agy: agy, home: "/b"))
+        #expect(RefreshRequest(.antigravity(agy: agy, home: "/a")).product == .antigravity)
+        #expect(try wire(.codexSessions(folder: nil)) == ["kind": "codex_sessions", "home": "/nonexistent/home"])
+        let work = ClaudeCodeFolder(path: "/nonexistent/.claude-work", isDefault: false, home: "/nonexistent/other"), usual = ClaudeCodeFolder(path: "~/.claude", home: "/nonexistent/other")
+        #expect(try wire(.claudeCode(claude: "/c", folder: work)) == ["kind": "claude_code", "claude": "/c", "configDir": "/nonexistent/.claude-work", "home": "/nonexistent/other"])
+        #expect(try wire(.claudeCode(claude: "/c", folder: usual)) == ["kind": "claude_code", "claude": "/c", "configDir": "null", "home": "/nonexistent/other"])
+    }
+
     // MARK: what isn't an answer
 
     /// Whatever stands where an answer should: an error that says so, never a trap.
