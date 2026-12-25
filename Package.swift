@@ -47,7 +47,7 @@ targets += [
     module("Runs", "Run"),
     module("ClaudeAuth", "Auth", ["ProfileCore", "Runs"]),
     module("ClaudeHooks", "Hooks", ["ClaudeAuth", "Runs", "SafeFS"]),
-    module("AppLifecycle", "Lifecycle", ["SafeFS"]),
+    module("AppLifecycle", "Lifecycle", ["SafeFS", "SafeNet"]),
     module("SafeNet", "Net"),
     module("AddressPrivacy", "Privacy", linked: ["AppKit", "SwiftUI", "CoreImage", "Combine"]),
     module("MenuRows", "MenuRows", ["AddressPrivacy"], linked: ["AppKit"]),

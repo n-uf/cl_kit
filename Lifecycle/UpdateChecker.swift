@@ -8,7 +8,7 @@
 
 import Foundation
 import SafeFS
-import os
+import SafeNet
 
 /// Which tags are versions, and which is newer.
 public enum ReleaseVersion {
@@ -167,143 +167,18 @@ public actor UpdateChecker {
     // MARK: GitHub
 
     static func sessionConfiguration() -> URLSessionConfiguration {
-        let c = URLSessionConfiguration.ephemeral
-        c.httpCookieStorage = nil; c.httpShouldSetCookies = false; c.urlCache = nil; c.urlCredentialStorage = nil
-        c.timeoutIntervalForRequest = 15; c.timeoutIntervalForResource = 30
-        return c
-    }
-
-    /// Streams a response with a strict byte cap (`maxBytes`) and no caching, cancelling immediately if `expectedContentLength`
-    /// or received bytes exceed the cap.
-    private final class CappedDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-        // Sendable: `maxBytes` is immutable and all mutable state is guarded by `lock`.
-        enum Outcome: Sendable {
-            case response(status: Int, data: Data)
-            case tooLarge
-            case failed
-        }
-
-        private struct State {
-            var status: Int?
-            var data = Data()
-            var tooLarge = false
-            var task: URLSessionDataTask?
-            var continuation: CheckedContinuation<Outcome, Never>?
-            var finished = false
-            var cancelled = false
-        }
-
-        let maxBytes: Int
-        private let lock = OSAllocatedUnfairLock(initialState: State())
-
-        init(maxBytes: Int) { self.maxBytes = maxBytes }
-
-        /// Registers `task` and `continuation`. If the Swift task was already cancelled before `start`, resolves immediately
-        /// without resuming the network task (an unresumed URLSessionTask never calls `didCompleteWithError`).
-        func start(task: URLSessionDataTask, continuation: CheckedContinuation<Outcome, Never>) {
-            let resumeNow: CheckedContinuation<Outcome, Never>? = lock.withLock { state in
-                if state.cancelled || state.finished {
-                    state.finished = true
-                    return continuation
-                }
-                state.task = task
-                state.continuation = continuation
-                return nil
-            }
-            if let resumeNow {
-                task.cancel()
-                resumeNow.resume(returning: .failed)
-            } else {
-                task.resume()
-            }
-        }
-
-        func cancel() {
-            let task: URLSessionDataTask? = lock.withLock { state in
-                state.cancelled = true
-                return state.task
-            }
-            task?.cancel()
-        }
-
-        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
-                        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-            let allow: Bool = lock.withLock { state in
-                guard !state.finished, !state.cancelled else { return false }
-                state.status = (response as? HTTPURLResponse)?.statusCode
-                if response.expectedContentLength > Int64(maxBytes) {
-                    state.tooLarge = true
-                    return false
-                }
-                return true
-            }
-            completionHandler(allow ? .allow : .cancel)
-        }
-
-        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-            let overLimit: Bool = lock.withLock { state in
-                guard !state.finished, !state.tooLarge, !state.cancelled else { return true }
-                if state.data.count + data.count > maxBytes {
-                    state.tooLarge = true
-                    state.data.removeAll(keepingCapacity: false)
-                    return true
-                }
-                state.data.append(data)
-                return false
-            }
-            if overLimit { dataTask.cancel() }
-        }
-
-        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, willCacheResponse proposedResponse: CachedURLResponse,
-                        completionHandler: @escaping (CachedURLResponse?) -> Void) {
-            completionHandler(nil)
-        }
-
-        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-            finish(error: error)
-        }
-
-        func urlSession(_ session: URLSession, didBecomeInvalidWithError error: (any Error)?) {
-            finish(error: error ?? URLError(.cancelled))
-        }
-
-        private func finish(error: (any Error)?) {
-            let resolved: (CheckedContinuation<Outcome, Never>, Outcome)? = lock.withLock { state in
-                guard !state.finished else { return nil }
-                state.finished = true
-                let continuation = state.continuation
-                state.continuation = nil
-                state.task = nil
-                let body = state.data
-                state.data.removeAll(keepingCapacity: false)
-                guard let continuation else { return nil }
-                if state.tooLarge { return (continuation, .tooLarge) }
-                if error == nil, let status = state.status { return (continuation, .response(status: status, data: body)) }
-                return (continuation, .failed)
-            }
-            if let (continuation, outcome) = resolved {
-                continuation.resume(returning: outcome)
-            }
-        }
+        PublicClient.configuration(timeoutForRequest: 15, timeoutForResource: 30)
     }
 
     @Sendable static func fetch(_ request: URLRequest, configuration: URLSessionConfiguration = sessionConfiguration(),
                                 maxBytes: Int = responseMaxBytes) async -> Answer {
-        let delegate = CappedDelegate(maxBytes: maxBytes)
-        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
-        let outcome = await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                let task = session.dataTask(with: request)
-                delegate.start(task: task, continuation: continuation)
-            }
-        } onCancel: {
-            delegate.cancel()
-        }
-        switch outcome {
-        case .response(let status, let data): return answer(status: status, data)
-        case .tooLarge: return .notNow
-        case .failed: return .offline
+        do {
+            let (data, response) = try await PublicClient.send(request, maxBytes: maxBytes, redirects: .sameOrigin, configuration: configuration)
+            return answer(status: response.statusCode, data)
+        } catch let error as URLError where error.code == .dataLengthExceedsMaximum {
+            return .notNow
+        } catch {
+            return .offline
         }
     }
 

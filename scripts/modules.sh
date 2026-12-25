@@ -11,12 +11,13 @@
 #   ClaudeAuth    Auth/*.swift       imports ProfileCore and Runs: one folder's Claude Code sign-in, ClaudeSignIn, a switch's state.
 #                                    It never reads the Keychain and never holds a token
 #   ClaudeHooks   Hooks/*.swift      imports ClaudeAuth, Runs and SafeFS: Claude Code's settings file, Waiting on you and its ask
-#   AppLifecycle  Lifecycle/*.swift  imports SafeFS: the trash watch, the writers' gate, data removal, the update check, the doctor
+#   SafeNet       Net/*.swift        Foundation, os, Darwin: https requests that keep nothing, capped, with no redirect elsewhere; the
+#                                    process's shared URL cache off. Imports nothing of ours; holds no token
+#   AppLifecycle  Lifecycle/*.swift  imports SafeFS and SafeNet: the trash watch, the writers' gate, data removal, the update check,
+#                                    the doctor
 #
-# and two on their own, apart from the layers (they import nothing of ours, and no layer imports them):
+# and one on its own, apart from the layers (it imports nothing of ours, and no layer imports it):
 #
-#   SafeNet      Net/*.swift         Foundation, os, Darwin: https requests that keep nothing, capped, with no redirect elsewhere; the
-#                                    process's shared URL cache off. It holds no token
 #   AddressPrivacy  Privacy/*.swift  Foundation, AppKit, CoreImage, Combine, SwiftUI: an account address hidden on screen. For app
 #                                    extensions too
 #
@@ -32,10 +33,10 @@
 #   AgentUsageDirect    Direct/*.swift    imports AgentUsageExchange, what it imports, and ClaudeAuth: reading with the app's own
 #                                    credential. With the consumer variant only
 #
-#   kit_build OUT [swiftc flags...]                        builds the six layers into OUT (-O, -Onone, -enable-testing are the caller's)
+#   kit_build OUT [swiftc flags...]                        builds the seven layers into OUT (-O, -Onone, -enable-testing are the caller's)
 #   kit_link OUT                                           prints the flags that link them, one per line
-#   kit_build_net OUT [swiftc flags...]                    builds SafeNet into OUT (it needs none of the others there)
-#   kit_net_link OUT                                       prints the flags that link it, one per line
+#   kit_build_net OUT [swiftc flags...]                    builds SafeNet on its own into OUT (it needs none of the others there)
+#   kit_net_link OUT                                       prints the flags that link it on its own, one per line
 #   kit_build_privacy OUT [swiftc flags...]                builds AddressPrivacy into OUT
 #   kit_privacy_link OUT                                   prints the flags that link it (with its frameworks), one per line
 #   kit_build_menurows OUT [swiftc flags...]               builds MenuRows into OUT, which must already hold AddressPrivacy
@@ -43,7 +44,7 @@
 #   kit_menurows_link OUT                                  prints the flags that link it, one per line: put them BEFORE
 #                                                          kit_privacy_link's (a static library comes before the ones it
 #                                                          needs)
-#   kit_build_exchange OUT [swiftc flags...]               builds AgentUsageExchange into OUT, which must already hold the six layers
+#   kit_build_exchange OUT [swiftc flags...]               builds AgentUsageExchange into OUT, which must already hold the seven layers
 #   kit_exchange_link OUT LIBRARY                          prints the flags that link it with agent-usage's LIBRARY (the .a file), one per
 #                                                          line: put them BEFORE kit_link's
 #   kit_build_direct OUT [swiftc flags...]                 builds AgentUsageDirect into OUT, which must already hold AgentUsageExchange
@@ -87,10 +88,11 @@ kit_build() {
   kit_module Runs Run "$out" "$@" || return 1
   kit_module ClaudeAuth Auth "$out" "$@" || return 1
   kit_module ClaudeHooks Hooks "$out" "$@" || return 1
+  kit_module SafeNet Net "$out" "$@" || return 1
   kit_module AppLifecycle Lifecycle "$out" "$@" || return 1
 }
 
-kit_link() { printf '%s\n' -I "$1" -L "$1" -lAppLifecycle -lClaudeHooks -lClaudeAuth -lRuns -lSafeFS -lProfileCore; }
+kit_link() { printf '%s\n' -I "$1" -L "$1" -lAppLifecycle -lSafeNet -lClaudeHooks -lClaudeAuth -lRuns -lSafeFS -lProfileCore; }
 
 kit_build_net() { local out="$1"; shift; kit_module SafeNet Net "$out" "$@"; }
 

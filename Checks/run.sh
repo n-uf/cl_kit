@@ -148,7 +148,7 @@ run_nokeychain() {
   # each tool's output is captured whole first, then searched: a `tool | grep -q` under pipefail can pass vacuously (an
   # early match ends grep, the tool dies of SIGPIPE, and the pipeline's status is the tool's); an empty capture is a failure
   local undefined syms text
-  for lib in "$out"/lib{ProfileCore,SafeFS,Runs,ClaudeAuth,ClaudeHooks,AppLifecycle}.a; do
+  for lib in "$out"/lib{ProfileCore,SafeFS,SafeNet,Runs,ClaudeAuth,ClaudeHooks,AppLifecycle}.a; do
     [[ -f "$lib" ]] || { echo "FAIL nokeychain: no $lib"; return 1; }
     n=$((n + 2))
     undefined="$(nm -u "$lib" 2>/dev/null)"; text="$(strings "$lib" 2>/dev/null)"
