@@ -36,7 +36,7 @@ public final class RecordedAccounts: ClaudeCodeRecords {
 
     private static func read(_ path: String) -> ClaudeCodeAccount? {
         let file = URL(fileURLWithPath: path).resolvingSymlinksInPath()
-        guard let data = try? Folder(file.deletingLastPathComponent().path, followingLink: true).read(file.lastPathComponent, max: max, owned: false),
+        guard let data = try? Folder(file.deletingLastPathComponent().path, followingLink: true).read(file.lastPathComponent, max: max),
               let account = (try? JSONDecoder().decode(Record.self, from: data))?.account, account.names else { return nil }
         return account
     }

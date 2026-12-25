@@ -49,7 +49,7 @@ public struct FreshnessPolicy: Equatable, Sendable {
     /// One limit's number. nil: there is none to show; besides the above, its reset has passed. Full is 100% as a person reads it
     /// (rounded); a full limit whose reset nobody knows isn't held, and ages like any other.
     public func stage(usedPercent: Double?, resetsAt: Date?, observedAt: Date?, now: Date = Date()) -> Stage? {
-        guard let byAge = stage(observedAt: observedAt, now: now), !LimitRules.passed(resetsAt, now: now) else { return nil }
+        guard let byAge = stage(observedAt: observedAt, now: now), resetsAt.map({ $0 > now }) ?? true else { return nil }
         return LimitRules.datedFull(usedPercent, resetsAt, now: now) ? .held : byAge
     }
 }
