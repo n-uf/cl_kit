@@ -48,6 +48,7 @@ targets += [
     module("ClaudeAuth", "Auth", ["ProfileCore", "Runs"]),
     module("ClaudeHooks", "Hooks", ["ClaudeAuth", "Runs", "SafeFS"]),
     module("AppLifecycle", "Lifecycle", ["SafeFS"]),
+    module("SafeNet", "Net"),
     module("AddressPrivacy", "Privacy", linked: ["AppKit", "SwiftUI", "CoreImage", "Combine"]),
     module("MenuRows", "MenuRows", ["AddressPrivacy"], linked: ["AppKit"]),
     headers("CAgentUsageV2"),
@@ -58,6 +59,7 @@ targets += [
     tests("ClaudeAuth"),
     tests("ClaudeHooks", ["ClaudeAuth"]),
     tests("AppLifecycle"),
+    tests("SafeNet"),
     tests("AddressPrivacy"),
     tests("MenuRows", ["AddressPrivacy"]),
 ]
