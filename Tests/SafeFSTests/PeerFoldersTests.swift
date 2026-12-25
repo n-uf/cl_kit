@@ -8,10 +8,32 @@ import Musl
 #endif
 
 @Suite struct PeerFoldersTests {
+    /// Makes each folder of `below` that isn't there, with exactly `mode` whatever the umask is (Foundation gives the ones on the
+    /// way the umask's).
+    private func folders(_ root: Scratch, _ below: String, mode: mode_t = 0o700) throws {
+        var path = root.path
+        for part in below.split(separator: "/") {
+            path += "/" + part
+            if mkdir(path, mode) == 0 { try #require(chmod(path, mode) == 0) } else { try #require(errno == EEXIST) }
+        }
+    }
+
+    /// A peer's store; its root `n-uf/<slug>`, as `discover` returns it.
     private func makeStore(_ root: Scratch, slug: String) throws -> URL {
-        let dir = root.path + "/n-uf/" + slug + "/readings/v2"
-        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        return URL(fileURLWithPath: PeerFolders.canonicalPath(dir), isDirectory: true)
+        try folders(root, "n-uf/" + slug + "/readings/v2")
+        return URL(fileURLWithPath: PeerFolders.canonicalPath(root.path + "/n-uf/" + slug), isDirectory: true)
+    }
+
+    private func url(_ root: Scratch, _ below: String = "") -> URL { URL(fileURLWithPath: root.path + below, isDirectory: true) }
+
+    /// Where a level's folder of the store `slug` is, below the scratch folder.
+    private func place(_ level: PeerFolders.Level, slug: String) -> String {
+        switch level {
+        case .nuf: "/n-uf"
+        case .slug: "/n-uf/" + slug
+        case .readings: "/n-uf/" + slug + "/readings"
+        case .v2: "/n-uf/" + slug + "/readings/v2"
+        }
     }
 
     @Test func validatesSlugGrammar() {
@@ -26,6 +48,15 @@ import Musl
         }
     }
 
+    /// agent-usage adds `readings/v2` to the root it is given: the root is what is returned, not the folder that was looked for.
+    @Test func returnsStoreRootsNotReadingsFolders() throws {
+        let root = try Scratch()
+        _ = try makeStore(root, slug: "alpha")
+        let found = PeerFolders.discover(under: url(root))
+        #expect(found.map(\.path) == [PeerFolders.canonicalPath(root.path) + "/n-uf/alpha"])
+        #expect(found.allSatisfy { FileManager.default.fileExists(atPath: $0.path + "/readings/v2") })
+    }
+
     @Test func discoversSortedPeersAndExcludesOwnSlug() throws {
         let root = try Scratch()
         let zeta = try makeStore(root, slug: "zeta")
@@ -33,77 +64,106 @@ import Musl
         let own = try makeStore(root, slug: "my-app")
         let mid = try makeStore(root, slug: "mid_2")
         // Non-store directories and invalid slugs are ignored.
-        try FileManager.default.createDirectory(atPath: root.path + "/n-uf/.hidden/readings/v2", withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(atPath: root.path + "/n-uf/BadCase/readings/v2", withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(atPath: root.path + "/n-uf/no-readings", withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(atPath: root.path + "/n-uf/no-v2/readings", withIntermediateDirectories: true)
+        for other in [".hidden/readings/v2", "BadCase/readings/v2", "no-readings", "no-v2/readings"] { try folders(root, "n-uf/" + other) }
 
-        let appSupport = URL(fileURLWithPath: root.path, isDirectory: true)
-        let found = PeerFolders.discover(under: appSupport, ownSlug: "my-app")
-        #expect(found == [alpha, mid, zeta])
-        #expect(!found.contains(own))
-
-        // excludingStore also excludes own store even when ownSlug is omitted.
-        let foundByStore = PeerFolders.discover(under: appSupport, excludingStore: own)
-        #expect(foundByStore == [alpha, mid, zeta])
+        #expect(PeerFolders.discover(under: url(root)) == [alpha, mid, own, zeta])
+        #expect(PeerFolders.discover(under: url(root), ownSlug: "my-app") == [alpha, mid, zeta])
+        // excludingStore, the caller's own store root, excludes it without ownSlug, also through a link and as a legacy store.
+        #expect(PeerFolders.discover(under: url(root), excludingStore: own) == [alpha, mid, zeta])
+        #expect(symlink(own.path, root.path + "/own-alias") == 0)
+        #expect(PeerFolders.discover(under: url(root), legacyStores: [own], excludingStore: url(root, "/own-alias")) == [alpha, mid, zeta])
     }
 
     @Test func rejectsSymlinksAndNonDirectoriesAtEveryLevel() throws {
         let root = try Scratch(), external = try Scratch()
-        try FileManager.default.createDirectory(atPath: external.path + "/real/readings/v2", withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(atPath: external.path + "/readings/v2", withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(atPath: external.path + "/v2", withIntermediateDirectories: true)
-
-        let appSupport = URL(fileURLWithPath: root.path, isDirectory: true)
+        for real in ["real/readings/v2", "readings/v2", "v2"] { try folders(external, real) }
 
         // 1. Symlinked `n-uf` directory is rejected completely.
         let nufLinkRoot = try Scratch()
         #expect(symlink(external.path, nufLinkRoot.path + "/n-uf") == 0)
-        #expect(PeerFolders.discover(under: URL(fileURLWithPath: nufLinkRoot.path, isDirectory: true)).isEmpty)
+        #expect(PeerFolders.discover(under: url(nufLinkRoot)).isEmpty)
 
         // 2. Valid `n-uf` containing symlinked `<app-slug>`, `readings`, and `v2`, plus regular files.
         let valid = try makeStore(root, slug: "good")
         #expect(symlink(external.path + "/real", root.path + "/n-uf/sym-slug") == 0)
-
-        try FileManager.default.createDirectory(atPath: root.path + "/n-uf/sym-readings", withIntermediateDirectories: true)
+        try folders(root, "n-uf/sym-readings")
         #expect(symlink(external.path + "/readings", root.path + "/n-uf/sym-readings/readings") == 0)
-
-        try FileManager.default.createDirectory(atPath: root.path + "/n-uf/sym-v2/readings", withIntermediateDirectories: true)
+        try folders(root, "n-uf/sym-v2/readings")
         #expect(symlink(external.path + "/v2", root.path + "/n-uf/sym-v2/readings/v2") == 0)
 
         root.put("n-uf/file-slug", "not a dir")
-        try FileManager.default.createDirectory(atPath: root.path + "/n-uf/file-readings", withIntermediateDirectories: true)
+        try folders(root, "n-uf/file-readings")
         root.put("n-uf/file-readings/readings", "not a dir")
-        try FileManager.default.createDirectory(atPath: root.path + "/n-uf/file-v2/readings", withIntermediateDirectories: true)
+        try folders(root, "n-uf/file-v2/readings")
         root.put("n-uf/file-v2/readings/v2", "not a dir")
 
-        let found = PeerFolders.discover(under: appSupport)
-        #expect(found == [valid])
+        #expect(PeerFolders.discover(under: url(root)) == [valid])
     }
 
-    @Test func enforcesUIDOwnership() throws {
+    /// A FIFO is refused at once: opening one to read would wait for a writer.
+    @Test func rejectsFIFOsAtEveryLevel() throws {
+        let nufRoot = try Scratch()
+        #expect(mkfifo(nufRoot.path + "/n-uf", 0o600) == 0)
+        #expect(PeerFolders.discover(under: url(nufRoot)).isEmpty)
+
+        let root = try Scratch()
+        let valid = try makeStore(root, slug: "good")
+        #expect(mkfifo(root.path + "/n-uf/fifo-slug", 0o600) == 0)
+        try folders(root, "n-uf/fifo-readings")
+        #expect(mkfifo(root.path + "/n-uf/fifo-readings/readings", 0o600) == 0)
+        try folders(root, "n-uf/fifo-v2/readings")
+        #expect(mkfifo(root.path + "/n-uf/fifo-v2/readings/v2", 0o600) == 0)
+        #expect(PeerFolders.discover(under: url(root)) == [valid])
+    }
+
+    /// Each level's owner is looked at on its own: one that is another user's is enough, whoever owns the other three.
+    @Test(arguments: PeerFolders.Level.allCases) func rejectsAnotherUsersDirectory(at level: PeerFolders.Level) throws {
+        let root = try Scratch(), user = geteuid(), other = user &+ 1
+        let valid = try makeStore(root, slug: "alpha")
+        #expect(PeerFolders.discover(under: url(root), expectedUID: { _ in user }) == [valid])
+        #expect(PeerFolders.discover(under: url(root), expectedUID: { $0 == level ? other : user }).isEmpty)
+    }
+
+    /// The same rule as agent-usage's `own_folder`: what the group or others can write to isn't this user's alone.
+    @Test(arguments: PeerFolders.Level.allCases) func rejectsDirectoriesOthersCanWriteTo(at level: PeerFolders.Level) throws {
         let root = try Scratch()
         let valid = try makeStore(root, slug: "alpha")
-        let appSupport = URL(fileURLWithPath: root.path, isDirectory: true)
-        let myUID = geteuid()
-        let otherUID: uid_t = myUID == 0 ? 1 : 0
-
-        #expect(PeerFolders.discover(under: appSupport, expectedUID: myUID) == [valid])
-        #expect(PeerFolders.discover(under: appSupport, expectedUID: otherUID).isEmpty)
-
-        // Real non-user-owned directory check when running as a non-root user.
-        if myUID != 0 {
-            let systemRoot = URL(fileURLWithPath: "/", isDirectory: true)
-            #expect(PeerFolders.discover(under: systemRoot).isEmpty)
+        let path = root.path + place(level, slug: "alpha")
+        for mode: mode_t in [0o777, 0o775, 0o757, 0o720, 0o702] {
+            #expect(chmod(path, mode) == 0)
+            #expect(PeerFolders.discover(under: url(root)).isEmpty, "\(String(mode, radix: 8))")
         }
+        for mode: mode_t in [0o755, 0o700] {
+            #expect(chmod(path, mode) == 0)
+            #expect(PeerFolders.discover(under: url(root)) == [valid], "\(String(mode, radix: 8))")
+        }
+    }
+
+    /// The path is resolved after the folders were checked by descriptor. One put in the place of a checked one meanwhile, a link or
+    /// a folder, is not returned in its stead.
+    @Test(arguments: [PeerFolders.Level.nuf, .slug], [true, false]) func returnsOnlyTheDirectoryItValidated(swapped: PeerFolders.Level, byLink: Bool) throws {
+        let root = try Scratch(), external = try Scratch(), user = geteuid()
+        _ = try makeStore(root, slug: "alpha")
+        for real in ["alpha/readings/v2", "readings/v2"] { try folders(external, real) }
+        let path = root.path + place(swapped, slug: "alpha")
+        var done = false
+        let found = PeerFolders.discover(under: url(root), expectedUID: { level in
+            // `n-uf` and `<slug>` are open by now, and `readings` is checked
+            if level == .v2, !done {
+                done = rename(path, root.path + "/moved") == 0
+                    && (byLink ? symlink(external.path + (swapped == .slug ? "/alpha" : ""), path) == 0 : rename(external.path + (swapped == .slug ? "/alpha" : ""), path) == 0)
+            }
+            return user
+        })
+        #expect(done && found.isEmpty)
     }
 
     @Test func capsDiscoveredSlugsAtMax16Deterministically() throws {
         let root = try Scratch()
         var all: [URL] = []
         // Create 22 valid peers out of order, plus invalid / non-v2 entries that must not consume cap slots.
-        try FileManager.default.createDirectory(atPath: root.path + "/n-uf/00-no-readings", withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(atPath: root.path + "/n-uf/.00-hidden/readings/v2", withIntermediateDirectories: true)
+        try folders(root, "n-uf/00-no-readings")
+        try folders(root, "n-uf/.00-hidden/readings/v2")
         _ = try makeStore(root, slug: "00-own")
         for i in (1...22).reversed() {
             let slug = String(format: "peer-%02d", i)
@@ -111,12 +171,8 @@ import Musl
         }
         all.sort { $0.path.utf8.lexicographicallyPrecedes($1.path.utf8) }
 
-        let legacy = URL(fileURLWithPath: root.path + "/legacy-store", isDirectory: true)
-        let found = PeerFolders.discover(
-            under: URL(fileURLWithPath: root.path, isDirectory: true),
-            ownSlug: "00-own",
-            legacyStores: [legacy]
-        )
+        let legacy = url(root, "/legacy-store")
+        let found = PeerFolders.discover(under: url(root), ownSlug: "00-own", legacyStores: [legacy])
         #expect(found.count == PeerFolders.maxDiscovered + 1)
         #expect(Array(found.prefix(16)) == Array(all.prefix(16)))
         #expect(found.last == legacy)
@@ -127,45 +183,33 @@ import Musl
         let alpha = try makeStore(root, slug: "alpha")
         let beta = try makeStore(root, slug: "beta")
 
-        // Create a symlink alias in another folder pointing to alpha's real v2 store.
-        let aliasPath = root.path + "/legacy-alias"
-        #expect(symlink(alpha.path, aliasPath) == 0)
-
-        let existingLegacyPath = root.path + "/legacy-real"
-        try FileManager.default.createDirectory(atPath: existingLegacyPath, withIntermediateDirectories: true)
-        let missingLegacyA = URL(fileURLWithPath: root.path + "/legacy-missing/v2", isDirectory: true)
-        let missingLegacyADup = URL(fileURLWithPath: root.path + "/./legacy-missing/v2/", isDirectory: true)
+        // A symlink alias in another folder pointing to alpha's real store root.
+        #expect(symlink(alpha.path, root.path + "/legacy-alias") == 0)
+        try folders(root, "legacy-real")
+        let existing = url(root, "/legacy-real"), missing = url(root, "/legacy-missing/store")
 
         let found = PeerFolders.discover(
-            under: URL(fileURLWithPath: root.path, isDirectory: true),
+            under: url(root),
             legacyStores: [
-                URL(fileURLWithPath: aliasPath, isDirectory: true),
-                URL(fileURLWithPath: root.path + "/n-uf/beta/readings/v2/", isDirectory: true),
-                URL(fileURLWithPath: existingLegacyPath, isDirectory: true),
-                URL(fileURLWithPath: existingLegacyPath + "/", isDirectory: true),
-                missingLegacyA,
-                missingLegacyADup,
+                url(root, "/legacy-alias"),
+                url(root, "/n-uf/beta/"),
+                beta,
+                existing,
+                url(root, "/legacy-real/"),
+                missing,
+                url(root, "/./legacy-missing/store/"),
             ]
         )
-
-        #expect(found.count == 4)
-        #expect(found[0] == alpha)
-        #expect(found[1] == beta)
-        #expect(PeerFolders.canonicalPath(found[2].path) == PeerFolders.canonicalPath(existingLegacyPath))
-        #expect(PeerFolders.canonicalPath(found[3].path) == PeerFolders.canonicalPath(missingLegacyA.path))
+        #expect(found == [alpha, beta, existing, missing])
     }
 
     @Test func ignoresMissingOrUnreadableNufDirectoryCleanly() throws {
         let root = try Scratch()
-        let legacy = URL(fileURLWithPath: root.path + "/legacy", isDirectory: true)
+        let legacy = url(root, "/legacy")
 
-        // Missing applicationSupport root
-        let missingRoot = URL(fileURLWithPath: root.path + "/does-not-exist", isDirectory: true)
-        #expect(PeerFolders.discover(under: missingRoot, legacyStores: [legacy]) == [legacy])
-
-        // Existing applicationSupport without `n-uf/`
-        let appSupport = URL(fileURLWithPath: root.path, isDirectory: true)
-        #expect(PeerFolders.discover(under: appSupport, legacyStores: [legacy]) == [legacy])
+        // Missing applicationSupport root, then one without `n-uf/`
+        #expect(PeerFolders.discover(under: url(root, "/does-not-exist"), legacyStores: [legacy]) == [legacy])
+        #expect(PeerFolders.discover(under: url(root), legacyStores: [legacy]) == [legacy])
 
         // Unreadable `n-uf/` directory (mode 000) when not running as root
         if geteuid() != 0 {
@@ -173,7 +217,7 @@ import Musl
             _ = try makeStore(root, slug: "hidden-by-perms")
             #expect(chmod(nuf, 0o000) == 0)
             defer { _ = chmod(nuf, 0o700) }
-            #expect(PeerFolders.discover(under: appSupport, legacyStores: [legacy]) == [legacy])
+            #expect(PeerFolders.discover(under: url(root), legacyStores: [legacy]) == [legacy])
         }
     }
 }

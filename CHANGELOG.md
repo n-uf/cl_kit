@@ -10,7 +10,13 @@ Versions and release).
   unreadable still fails.
 - **AgentUsageExchange no longer imports ClaudeAuth**, so an app without a Claude sign-in can use it. No call changes:
   `AuthFolder` and `SignedInAccount` are now names for ProfileCore's `ClaudeCodeFolder` and `ClaudeCodeAccount`, and `records:` takes any
-  `ClaudeCodeRecords`, which `FolderRecordReader` is. Given none, the exchange reads the records itself, with the same answers.
+  `ClaudeCodeRecords`, which `FolderRecordReader` is. Given none, the exchange reads the records itself, with the same answers but for
+  a record file another user owns, which it doesn't take (nor does agent-usage).
+- **AgentUsageExchange**: `Configuration.peerDiscovery` finds the other programs' stores, `<applicationSupport>/n-uf/<slug>`, on every
+  call, so an app needn't list them (`PeerStores`, over SafeFS's new `PeerFolders`). Only plain folders of this user's that nobody else
+  can write to, at most 16; `peers` stays, and each store is read once. Left out, nothing changes.
+- **AgentUsageExchange**: `verifiedIdentity` on `UsageRecord` and `UsageResult`, agent-usage's optional word for how a writer knew whose the
+  numbers are (`"bracketed"` or `"claimed"`); nil is left out of the JSON.
 - **AgentUsageExchange**: `RefreshRequest.Source.antigravity(agy:home:)`. `home` is the one `agy` runs in, for a second profile; left out, it
   is the exchange's, as before.
 - **ProfileCore**: `FreshnessPolicy`, one ladder for how old a number may be (fresh under 15 minutes, aging under 30, then stale; a full

@@ -15,11 +15,11 @@ import SafeFS
 
 public actor UsageExchange {
     public struct Configuration: Sendable {
-        /// This app's own folder, the only one written to.
+        /// This app's own folder, the only one written to. The library adds `readings/v2` to it, and to each peer's.
         public var owner: URL
         /// Other programs' folders, only read. One that isn't there has no readings, and is never made.
         public var peers: [URL]
-        /// Optional discovery of peer stores under `<applicationSupport>/n-uf/<app-slug>/readings/v2/`.
+        /// Optional discovery of peer store roots `<applicationSupport>/n-uf/<app-slug>`, looked for anew by each call.
         public var peerDiscovery: PeerStores.Discovery?
         /// The home folder whose Claude Code folders are looked at.
         public var home: String
@@ -41,7 +41,7 @@ public actor UsageExchange {
             self.records = records; self.clock = clock
         }
 
-        /// Discovers peer stores under `<applicationSupport>/n-uf/<app-slug>/readings/v2/` alongside any explicit legacy stores.
+        /// Discovers peer store roots `<applicationSupport>/n-uf/<app-slug>` alongside any explicit legacy stores.
         public static func discoverPeers(applicationSupport: URL, ownSlug: String? = nil, legacyStores: [URL] = []) -> [URL] {
             PeerStores.discover(applicationSupport: applicationSupport, ownSlug: ownSlug, legacyStores: legacyStores)
         }
