@@ -194,13 +194,222 @@ import os
         #expect(await w.checker(file: folder.appendingPathComponent("updates.json")).checkIfDue() != nil)
         #expect(!FileManager.default.fileExists(atPath: folder.path))
     }
+
+    private final class StubProtocol: URLProtocol, @unchecked Sendable {
+        // Sendable: all mutable state is guarded by `lock` or `stopped`.
+        struct Plan: Sendable {
+            var status: Int
+            var expectedLength: Int64
+            var chunks: [Data]
+            var error: (any Error)?
+            var redirectTo: URL? = nil
+            /// When set, holds after delivering this many chunks until `stopLoading()` or a fallback deadline.
+            var holdAfterChunks: Int? = nil
+        }
+
+        private struct Registry {
+            var plans: [URL: Plan] = [:]
+            var deliveredChunks: [URL: Int] = [:]
+            var cancelled: Set<URL> = []
+        }
+
+        private static let lock = OSAllocatedUnfairLock(initialState: Registry())
+        private let stopped = OSAllocatedUnfairLock(initialState: false)
+        private let stopSignal = DispatchSemaphore(value: 0)
+
+        static func register(_ url: URL, _ plan: Plan) {
+            lock.withLock {
+                $0.plans[url] = plan
+                $0.deliveredChunks[url] = 0
+                $0.cancelled.remove(url)
+            }
+        }
+
+        static func unregister(_ url: URL) {
+            lock.withLock {
+                $0.plans.removeValue(forKey: url)
+                $0.deliveredChunks.removeValue(forKey: url)
+                $0.cancelled.remove(url)
+            }
+        }
+
+        static func stats(_ url: URL) -> (chunks: Int, cancelled: Bool) {
+            lock.withLock { ($0.deliveredChunks[url] ?? 0, $0.cancelled.contains(url)) }
+        }
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+        override func startLoading() {
+            guard let url = request.url, let plan = Self.lock.withLock({ $0.plans[url] }) else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+                return
+            }
+            if let error = plan.error {
+                client?.urlProtocol(self, didFailWithError: error)
+                return
+            }
+            if let target = plan.redirectTo {
+                let redirectResponse = HTTPURLResponse(url: url, statusCode: plan.status, httpVersion: "HTTP/1.1",
+                                                       headerFields: ["Location": target.absoluteString])!
+                client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: target), redirectResponse: redirectResponse)
+                return
+            }
+            var headers: [String: String] = ["Content-Type": "application/json"]
+            if plan.expectedLength >= 0 { headers["Content-Length"] = String(plan.expectedLength) }
+            let response = HTTPURLResponse(url: url, statusCode: plan.status, httpVersion: "HTTP/1.1", headerFields: headers)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            // Deliver chunks asynchronously so cancellation from delegate callbacks takes effect cleanly;
+            // when `holdAfterChunks` is set, wait for `stopLoading()` (or fallback deadline) before later chunks.
+            let chunks = plan.chunks
+            let holdAfter = plan.holdAfterChunks
+            DispatchQueue.global(qos: .userInitiated).async { [self] in
+                for (index, chunk) in chunks.enumerated() {
+                    if let holdAfter, index == holdAfter {
+                        _ = stopSignal.wait(timeout: .now() + 2)
+                    }
+                    if stopped.withLock({ $0 }) { return }
+                    Self.lock.withLock { $0.deliveredChunks[url, default: 0] += 1 }
+                    client?.urlProtocol(self, didLoad: chunk)
+                }
+                if stopped.withLock({ $0 }) { return }
+                client?.urlProtocolDidFinishLoading(self)
+            }
+        }
+
+        override func stopLoading() {
+            stopped.withLock { $0 = true }
+            stopSignal.signal()
+            if let url = request.url { Self.lock.withLock { _ = $0.cancelled.insert(url) } }
+        }
+    }
+
+    private func stubbedConfig() -> URLSessionConfiguration {
+        let c = UpdateChecker.sessionConfiguration()
+        c.protocolClasses = [StubProtocol.self]
+        return c
+    }
+
+    @Test func responseCapAndEphemeralConfiguration() async {
+        #expect(UpdateChecker.responseMaxBytes == 1 << 20)
+        let base = UpdateChecker.sessionConfiguration()
+        #expect(base.urlCache == nil && base.httpCookieStorage == nil && !base.httpShouldSetCookies && base.urlCredentialStorage == nil)
+
+        func waitForStop(_ url: URL) async -> (chunks: Int, cancelled: Bool) {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while !StubProtocol.stats(url).cancelled, ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            return StubProtocol.stats(url)
+        }
+
+        // 1. expectedContentLength > 1 MiB: cancelled before streaming body, returns .notNow
+        let oversizedHeaderURL = URL(string: "https://api.example.test/oversized-header/\(UUID().uuidString)")!
+        let chunk64k = Data(repeating: 0x20, count: 64 << 10)
+        StubProtocol.register(oversizedHeaderURL, .init(status: 200, expectedLength: Int64(UpdateChecker.responseMaxBytes + 1),
+                                                        chunks: Array(repeating: chunk64k, count: 20), error: nil, holdAfterChunks: 0))
+        defer { StubProtocol.unregister(oversizedHeaderURL) }
+        let headerAnswer = await UpdateChecker.fetch(URLRequest(url: oversizedHeaderURL), configuration: stubbedConfig())
+        let headerStats = await waitForStop(oversizedHeaderURL)
+        #expect(headerAnswer == .notNow && headerStats.cancelled && headerStats.chunks < 20, "header cap: \(headerAnswer), \(headerStats)")
+
+        // 2. unknown expectedContentLength (-1) streaming past 1 MiB: cancelled mid-stream, returns .notNow
+        let oversizedStreamURL = URL(string: "https://api.example.test/oversized-stream/\(UUID().uuidString)")!
+        // 40 * 64 KiB = 2.5 MiB; cap is 16 * 64 KiB = 1 MiB, so chunk 17 trips the cap well before chunk 40
+        StubProtocol.register(oversizedStreamURL, .init(status: 200, expectedLength: -1,
+                                                        chunks: Array(repeating: chunk64k, count: 40), error: nil, holdAfterChunks: 17))
+        defer { StubProtocol.unregister(oversizedStreamURL) }
+        let streamAnswer = await UpdateChecker.fetch(URLRequest(url: oversizedStreamURL), configuration: stubbedConfig())
+        let streamStats = await waitForStop(oversizedStreamURL)
+        #expect(streamAnswer == .notNow && streamStats.cancelled && streamStats.chunks < 40, "stream cap: \(streamAnswer), \(streamStats)")
+
+        // 3. valid JSON right at the exact 1 MiB boundary succeeds
+        let exactCapURL = URL(string: "https://api.example.test/exact-cap/\(UUID().uuidString)")!
+        let prefix = #"{"tag_name":"v26.12.9","html_url":"https://github.com/example/app/releases/tag/v26.12.9","pad":""#
+        let suffix = #""}"#
+        let padCount = UpdateChecker.responseMaxBytes - prefix.utf8.count - suffix.utf8.count
+        let exactBody = Data((prefix + String(repeating: "a", count: padCount) + suffix).utf8)
+        #expect(exactBody.count == UpdateChecker.responseMaxBytes)
+        StubProtocol.register(exactCapURL, .init(status: 200, expectedLength: Int64(exactBody.count), chunks: [exactBody], error: nil))
+        defer { StubProtocol.unregister(exactCapURL) }
+        let exactAnswer = await UpdateChecker.fetch(URLRequest(url: exactCapURL), configuration: stubbedConfig())
+        #expect(exactAnswer == .release(tag: "v26.12.9", page: "https://github.com/example/app/releases/tag/v26.12.9"))
+
+        // 4. network error returns .offline
+        let offlineURL = URL(string: "https://api.example.test/offline/\(UUID().uuidString)")!
+        StubProtocol.register(offlineURL, .init(status: 0, expectedLength: -1, chunks: [], error: URLError(.notConnectedToInternet)))
+        defer { StubProtocol.unregister(offlineURL) }
+        let offlineAnswer = await UpdateChecker.fetch(URLRequest(url: offlineURL), configuration: stubbedConfig())
+        #expect(offlineAnswer == .offline)
+
+        // 5. already-cancelled Swift task returns .offline without hanging
+        let cancelledURL = URL(string: "https://api.example.test/cancelled/\(UUID().uuidString)")!
+        StubProtocol.register(cancelledURL, .init(status: 200, expectedLength: -1, chunks: [exactBody], error: nil))
+        defer { StubProtocol.unregister(cancelledURL) }
+        let cfg = stubbedConfig()
+        let cancelledTask = Task {
+            while !Task.isCancelled { await Task.yield() }
+            return await UpdateChecker.fetch(URLRequest(url: cancelledURL), configuration: cfg)
+        }
+        cancelledTask.cancel()
+        #expect(await cancelledTask.value == .offline)
+
+        // 6. mid-stream Swift task cancellation stops the underlying request and returns .offline
+        let midCancelURL = URL(string: "https://api.example.test/mid-cancel/\(UUID().uuidString)")!
+        StubProtocol.register(midCancelURL, .init(status: 200, expectedLength: -1, chunks: [chunk64k, chunk64k], error: nil, holdAfterChunks: 1))
+        defer { StubProtocol.unregister(midCancelURL) }
+        let midCancelCfg = stubbedConfig()
+        let midCancelTask = Task {
+            await UpdateChecker.fetch(URLRequest(url: midCancelURL), configuration: midCancelCfg)
+        }
+        let chunkDeadline = ContinuousClock.now + .seconds(2)
+        while StubProtocol.stats(midCancelURL).chunks < 1, ContinuousClock.now < chunkDeadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(StubProtocol.stats(midCancelURL).chunks == 1)
+        midCancelTask.cancel()
+        let midCancelAnswer = await midCancelTask.value
+        let midCancelStats = await waitForStop(midCancelURL)
+        #expect(midCancelAnswer == .offline && midCancelStats.cancelled && midCancelStats.chunks == 1, "mid-cancel: \(midCancelAnswer), \(midCancelStats)")
+
+        // 7. HTTP redirects follow to the target and still enforce the response byte cap
+        let redirectTargetOK = URL(string: "https://api.example.test/redirect-target-ok/\(UUID().uuidString)")!
+        let redirectOK = URL(string: "https://api.example.test/redirect-ok/\(UUID().uuidString)")!
+        let okJSON = Data(#"{"tag_name":"v26.12.10","html_url":"https://github.com/example/app/releases/tag/v26.12.10"}"#.utf8)
+        StubProtocol.register(redirectTargetOK, .init(status: 200, expectedLength: Int64(okJSON.count), chunks: [okJSON], error: nil))
+        StubProtocol.register(redirectOK, .init(status: 302, expectedLength: 0, chunks: [], error: nil, redirectTo: redirectTargetOK))
+        defer { StubProtocol.unregister(redirectOK); StubProtocol.unregister(redirectTargetOK) }
+        let redirectOKAnswer = await UpdateChecker.fetch(URLRequest(url: redirectOK), configuration: stubbedConfig())
+        #expect(redirectOKAnswer == .release(tag: "v26.12.10", page: "https://github.com/example/app/releases/tag/v26.12.10"))
+
+        let redirectTargetOver = URL(string: "https://api.example.test/redirect-target-over/\(UUID().uuidString)")!
+        let redirectOver = URL(string: "https://api.example.test/redirect-over/\(UUID().uuidString)")!
+        StubProtocol.register(redirectTargetOver, .init(status: 200, expectedLength: Int64(UpdateChecker.responseMaxBytes + 1),
+                                                        chunks: [chunk64k], error: nil, holdAfterChunks: 0))
+        StubProtocol.register(redirectOver, .init(status: 302, expectedLength: 0, chunks: [], error: nil, redirectTo: redirectTargetOver))
+        defer { StubProtocol.unregister(redirectOver); StubProtocol.unregister(redirectTargetOver) }
+        let redirectOverAnswer = await UpdateChecker.fetch(URLRequest(url: redirectOver), configuration: stubbedConfig())
+        let redirectOverStats = await waitForStop(redirectTargetOver)
+        #expect(redirectOverAnswer == .notNow && redirectOverStats.cancelled && redirectOverStats.chunks == 0)
+
+        // 8. non-200 HTTP replies map cleanly through fetch (404 -> .none, 403/429/500 -> .notNow)
+        for (status, expected) in [(404, UpdateChecker.Answer.none), (403, .notNow), (429, .notNow), (500, .notNow)] {
+            let statusURL = URL(string: "https://api.example.test/status-\(status)/\(UUID().uuidString)")!
+            let body = Data(#"{"message":"error"}"#.utf8)
+            StubProtocol.register(statusURL, .init(status: status, expectedLength: Int64(body.count), chunks: [body], error: nil))
+            defer { StubProtocol.unregister(statusURL) }
+            let answer = await UpdateChecker.fetch(URLRequest(url: statusURL), configuration: stubbedConfig())
+            #expect(answer == expected, "status \(status): \(answer)")
+        }
+    }
 }
 
 @Suite struct DoctorTests {
     static let redactor = Redactor(home: "/Users/kim.sample", user: "kim.sample", names: ["Acme Payroll"])
 
     @Test func takesOutWhatNamesAPersonOrOpensADoor() {
-        let secrets = ["zed.sample@example.com", "кім@приклад.укр", "00000000-0000-4000-8000-0000000000AB", "sk-ant-oat01-AbC_dEf-123456", "ghp_abcdef123456", "eyJhbGciOi.J9eyJz.dWIi",
+        let secrets = ["zed.sample@example.com", "кім@приклад.укр", "00000000-0000-4000-8000-0000000000AB",
+                       "sk-ant-" + "oat01-AbC_dEf-123456", "ghp_" + "abcdef123456", "eyJhbGciOi" + ".J9eyJz.dWIi",
                        "/Users/kim.sample", "/Users/someone.else", "kim.sample", "Acme Payroll", "a1b2c3d4e5f6a7b8c9d0e1f2a3b4"]
         for s in secrets {
             for t in ["\(s)", "see \(s).", "(\(s))", "path=\(s)/x", "\"\(s)\", then", "x\n\(s)\ny", "<\(s)>"] {
@@ -248,7 +457,8 @@ import os
         }
         let around = [("", ""), ("see ", " there"), ("https://example.com/verify/", "/next"), ("?t=", "&x=1"), ("\"", "\",")]
         // the real ones: signed (three parts), encrypted (five), and one without its signature
-        for s in ["eyJhbGciOiJub25lIn0.eyJzdWIiOiJhbm4ifQ.c2lnbmF0dXJl", "eyJhbGci.eyJz.dWIi", "eyJhbGci.a2V5.aXY.dGV4dA.dGFn", "eyJhbGci.eyJz"] {
+        for s in ["eyJhbGciOiJub25lIn0" + ".eyJzdWIiOiJhbm4ifQ." + "c2lnbmF0dXJl", "eyJhbGci" + ".eyJz.dWIi",
+                  "eyJhbGci" + ".a2V5.aXY.dGV4dA.dGFn", "eyJhbGci" + ".eyJz"] {
             for (before, after) in around { #expect(Self.redactor.redact(before + s + after) == before + "<key>" + after) }
         }
         // one part alone goes too (in a path as base64 would, its neighbours with it)

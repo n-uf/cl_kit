@@ -206,14 +206,17 @@ do {
     check(errText == Data("oops\n".utf8) && eexit?.0 == 3 && eexit?.1 == false, "its errors come apart; its own exit status (3)")
     // one that ignores SIGTERM is killed after the grace; stop returns at once
     let k = Seen()
-    let kr = RunningProgram(Program("/bin/sh", ["-c", "trap '' TERM; while :; do sleep 0.1; done"], timeout: .infinity))
+    let readyKr = home + "/ready-kr"
+    unlink(readyKr)
+    let kr = RunningProgram(Program("/bin/sh", ["-c", "trap '' TERM; : > \"$1\"; while :; do sleep 0.1; done", "sh", readyKr], timeout: .infinity))
     kr.onExit = { st, sig in k.lock.lock(); k.exit = (st, sig); k.lock.unlock() }
     try? kr.start()
-    usleep(200_000)
+    let upKr = ready(readyKr)
     check(took { kr.stop(grace: 0.4) } < 0.2, "stop returns at once")
     until { k.lock.lock(); defer { k.lock.unlock() }; return k.exit != nil }
+    unlink(readyKr)
     k.lock.lock(); let kex = k.exit; k.lock.unlock()
-    check(kex?.1 == true && kex?.0 == SIGKILL && !kr.isRunning, "one that ignores SIGTERM: killed after the grace (SIGKILL)")
+    check(upKr != nil && kex?.1 == true && kex?.0 == SIGKILL && !kr.isRunning, "one that ignores SIGTERM: killed after the grace (SIGKILL, ready \(upKr != nil))")
     // a program that can't start
     let bad = RunningProgram(Program(home + "/no-such-program", timeout: .infinity))
     var threw = false
