@@ -2,7 +2,8 @@
 // measured under a folder of its own and reads the others', so all show the same numbers and a source is asked once for them.
 //
 // Nothing here takes a sign-in or reaches one, and nothing here could: the module knows only the calls of agent_usage.h, which has
-// none that would. An app links it with agent-usage's minimal library, or with the consumer one, which has these calls too.
+// none that would. An app links it with agent-usage's minimal library, with the providers one (the same calls, and Codex and
+// Antigravity beside Claude), or with the consumer one, which has these calls too.
 //
 // Every call reads files, waits for a lock or starts a program, so it runs on a serial queue of its own and is awaited. There are
 // two: one for the files, one for asking a source, so a look never waits for a `claude` that takes its time.
@@ -120,6 +121,14 @@ public actor UsageExchange {
         try await call(files) { try Self.key(subject) }
     }
     private static func key(_ subject: SeatSubject) throws -> SeatKey { try Wire.ask(au_v2_seat_key, subject, as: Key.self).seatKey }
+
+    /// The key of a product's profile on one machine, for a product whose account has no stable id: the one `seatKey(for: .local(…))`
+    /// gives, and the same in every program. "default" is the product's usual folder in the user's own home; for another folder take
+    /// the key `discover` or `refresh` has for it. `machineId` nil: this Mac's own. Never compare or export a key across machines.
+    public func localSeatKey(vendor: String, product: Product, profile: String = "default", machineId: String? = nil) async throws(AgentUsageError) -> SeatKey {
+        let request = LocalSeatKeyRequest(vendor: vendor, product: product, profile: profile, machineId: machineId)
+        return try await call(files) { try Wire.ask(au_v2_local_seat_key, request, as: Key.self).seatKey }
+    }
 
     /// The seat a Claude Code folder's own record names now, or why it names none.
     public func seat(of folder: ClaudeCodeFolder) async throws(AgentUsageError) -> FolderSeat {

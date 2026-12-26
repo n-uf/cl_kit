@@ -44,13 +44,14 @@ is `@Sendable` and marked `@preconcurrency`, so an app still in the Swift 5 mode
 
 ## agent-usage's library
 
-AgentUsageExchange and AgentUsageDirect call the C library of [agent-usage](https://github.com/n-uf/agent-usage), which comes in two
-variants. The kit holds copies of the headers (`CAgentUsageV2/`, `CAgentUsageDirect/`: 0.2.0's, never edited here) and never the library:
+AgentUsageExchange and AgentUsageDirect call the C library of [agent-usage](https://github.com/n-uf/agent-usage), which comes in three
+variants. The kit holds copies of the headers (`CAgentUsageV2/`, `CAgentUsageDirect/`: 0.4.0's, never edited here) and never the library:
 `swift build` needs none, as a static library is only looked at when a program is linked.
 
 | An app that uses | links | and has |
 | --- | --- | --- |
-| AgentUsageExchange | `libagent_usage-mac-minimal.a` | the shared readings. No direct read is in its library, its headers or its package graph |
+| AgentUsageExchange | `libagent_usage-mac-minimal.a` | the shared readings, of Claude alone. No direct read is in its library, its headers or its package graph |
+| AgentUsageExchange | `libagent_usage-mac-providers.a` | the same calls and as little of a direct read, with Claude, Codex and Antigravity |
 | AgentUsageDirect | `libagent_usage-mac-consumer.a` (alone: it has the other's calls too) | both |
 
 The app names the variant in its own target and gives the folder on the command line, which a manifest may not:
@@ -72,7 +73,8 @@ AGENT_USAGE_LOCAL=~/agent-usage/dist tools/agent-usage.sh link              # a 
 tools/agent-usage.sh split                                                 # the same split from the kit alone (CI)
 ```
 
-Each module's tests are linked with their own variant only. A library whose headers aren't the ones here is refused.
+Each module's tests are linked with their own variant only (`minimal`, `consumer`), so the folder must have those two; `link` also tries
+`providers` when it is there. A library whose headers aren't the ones here is refused.
 
 ## No Keychain read, no token
 

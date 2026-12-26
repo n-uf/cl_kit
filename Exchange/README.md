@@ -5,7 +5,7 @@ writes what it measured in a folder of its own and reads the others', so all of 
 once for them. Both apps use it. New in 2.0; it takes the place of each app's own bridge.
 
 **It can't read with a sign-in.** It is compiled against `CAgentUsageV2`, a copy of the library's `agent_usage.h`, which declares no such
-call, and links with the library's minimal variant, which has none. `tools/static-gates.py` and `tools/agent-usage.sh` hold that.
+call, and links with the library's minimal variant, or its providers one, which have none. `tools/static-gates.py` and `tools/agent-usage.sh` hold that.
 
 **It needs no ClaudeAuth.** A Claude Code folder and account are ProfileCore's plain values (`ClaudeCodeFolder`, `ClaudeCodeAccount`); in
 an app that has ClaudeAuth they are its `AuthFolder` and `SignedInAccount`, and its `FolderRecordReader` goes in as `records:`. Without
@@ -13,7 +13,7 @@ one the exchange reads the records itself (`RecordedAccounts`), and takes only a
 
 | File | What it holds |
 | --- | --- |
-| `UsageExchange.swift` | the actor: `peek`, `publish`, `refresh`, `peerSeats`, `providers`, `discover`, `seatKey(for:)`, `seat(of:)`, the locks, `changes`, `close()` |
+| `UsageExchange.swift` | the actor: `peek`, `publish`, `refresh`, `peerSeats`, `providers`, `discover`, `seatKey(for:)`, `localSeatKey(vendor:product:profile:machineId:)`, `seat(of:)`, the locks, `changes`, `close()` |
 | `AccountBracket.swift` | whose a measurement is: the three looks, and the `SeatProof` that only they (or the provider's own reply) give |
 | `RecordedAccounts.swift` | who a folder's record names, for an app that hands in no reader of its own |
 | `PeerStores.swift` | the other programs' store roots under `<applicationSupport>/n-uf/`, found and not listed: `PeerStores.discover`, and `Discovery` for `Configuration.peerDiscovery` |

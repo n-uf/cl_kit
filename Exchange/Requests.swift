@@ -102,7 +102,7 @@ public struct RefreshRequest: Equatable, Sendable {
     public enum Source: Equatable, Sendable {
         /// The installed `claude` (its full path) on a folder of this user's.
         case claudeCode(claude: String, folder: ClaudeCodeFolder)
-        /// Codex's own session files; nil: the usual folder. (In the consumer library only, as the next.)
+        /// Codex's own session files; nil: the usual folder. (Not in the minimal library; nor is the next.)
         case codexSessions(folder: String?)
         /// Antigravity's own command (`agy`, its full path), run with `home` as its HOME; nil: the exchange's (`Configuration.home`).
         /// Each home is a seat of its own.
@@ -138,6 +138,8 @@ public struct RefreshRequest: Equatable, Sendable {
 
 struct Home: Encodable { var home: String }
 struct Key: Decodable { var seatKey: SeatKey }
+/// No `machineId`, no member: the library then takes this Mac's own.
+struct LocalSeatKeyRequest: Encodable { var vendor: String; var product: Product; var profile: String; var machineId: String? }
 struct Providers: Decodable { var providers: [UsageProvider] }
 struct Found: Decodable { var sources: [UsageSourceFound] }
 struct Observed: Decodable { var published: Bool; var reason: PublishOutcome.Reason? }
