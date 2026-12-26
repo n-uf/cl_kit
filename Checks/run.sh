@@ -197,7 +197,7 @@ run_addressprivacy() {
   done
   n=$((n + 1))
   bad="$(grep -n -E '^[[:space:]]*(@[A-Za-z_]+(\([^)]*\))?[[:space:]]+)*import[[:space:]]+([a-z]+[[:space:]]+)?AddressPrivacy([^A-Za-z0-9_]|$)' \
-    "$kit_root"/{Core,SafeFS,Run,Net,Auth,Hooks,Lifecycle}/*.swift || true)"
+    "$kit_root"/{Core,SafeFS,Run,Net,Auth,Hooks,Lifecycle,Exchange,Direct}/*.swift || true)"
   [[ -z "$bad" ]] || { echo "FAIL privacy lint: a layer module imports AddressPrivacy: $bad"; lint=1; }
   [[ $lint -ne 0 ]] || echo "privacy lint: $n/$n (Apple's frameworks only, no logging, no app named, imported by no layer)"
   local mods="$WORK/addressprivacy/modules" bin="$WORK/addressprivacy/cl_kit-checks-addressprivacy" plink=()
@@ -233,7 +233,7 @@ run_menurows() {
   done
   n=$((n + 1))
   bad="$(grep -n -E '^[[:space:]]*(@[A-Za-z_]+(\([^)]*\))?[[:space:]]+)*import[[:space:]]+([a-z]+[[:space:]]+)?MenuRows([^A-Za-z0-9_]|$)' \
-    "$kit_root"/{Core,SafeFS,Run,Net,Auth,Hooks,Lifecycle,Privacy}/*.swift || true)"
+    "$kit_root"/{Core,SafeFS,Run,Net,Auth,Hooks,Lifecycle,Exchange,Direct,Privacy}/*.swift || true)"
   [[ -z "$bad" ]] || { echo "FAIL menurows lint: a module of ours imports MenuRows: $bad"; lint=1; }
   [[ $lint -ne 0 ]] || echo "menurows lint: $n/$n (AddressPrivacy and AppKit only, no logging, no app named, imported by nothing of ours)"
   local mods="$WORK/menurows/modules" bin="$WORK/menurows/cl_kit-checks-menurows" mlink=()

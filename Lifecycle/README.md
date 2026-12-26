@@ -13,7 +13,7 @@ SafeNet only, no app's paths, names or words: everything of the app is a paramet
 | `Doctor.swift` | `Doctor.examine` runs the app's read-only looks into a `Report`; `Report.export()` and `exportJSON()` are the only way to text or JSON (a report isn't `Encodable`), and always redact via `Redactor` |
 | `RedactorCore.swift` | `Redactor`: linear, zero-regex, 3-phase UTF-8 byte pipeline (structure, entities, and a pass over JSON/URL-unescaped slices mapped back to source bytes), span union by precedence, and step-counted linear-time bounds |
 | `RedactorSecrets.swift` | Phase 1 secrets: prefixed keys (including AWS `AKIA`/`ASIA`/`ABIA`/`ACCA`, `sk-`/`pk-`/`rk-`, GitHub/Slack tokens, JWTs, PEM blocks), named values and passphrases, secret flags (e.g. `--api-key`), `Authorization` / `Cookie` / `Set-Cookie` headers, and URL credentials |
-| `RedactorPaths.swift` | Phase 1 paths: home folders (including spaced names like `/Users/Sample User/`), `/Volumes/`, and `/opt/projects/`, keeping only known shared top-level names under `~` and failing closed on unknown dotfiles and deeper paths |
+| `RedactorPaths.swift` | Phase 1 paths: home folders (including spaced names like `/Users/Sample User/`), `/Volumes/`, and `/opt/projects/`, keeping only known shared top-level names under `~` and failing closed on unknown dotfiles and deeper paths (except the name of a file directly in `~/.claude`) |
 | `RedactorEntities.swift` | Phase 2 entities: emails and credentialed hosts, IPv4 addresses, UUIDs, configured names, and long high-entropy IDs while preserving only explicitly labeled 40/64-char hex digests (`sha256`, `sha1`, `commit`, etc.) |
 
 ## Stopping before removing
