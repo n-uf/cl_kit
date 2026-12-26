@@ -5,6 +5,17 @@ Versions and release).
 
 ## Unreleased
 
+- **SafeNet**: new module for HTTPS-only, ephemeral, size-capped requests with explicit redirect control (`PublicClient`,
+  `AuthenticatedClient`, `RedirectPolicy`) and process cache hardening (`SafeNet.hardenProcessCaches(bundleIDs:)`, disabling
+  the shared `URLCache` and purging legacy `Cache.db` files through a held folder).
+- **AppLifecycle**: `UpdateChecker` now sends requests through `SafeNet.PublicClient` with a `1 MiB` streaming response cap,
+  strict same-origin HTTPS redirect policy, and no shared cache, cookies, or credential storage.
+- **AppLifecycle**: `Redactor` replaced its regular expressions with a linear, zero-regex, 3-phase UTF-8 byte pipeline
+  (`RedactorCore`, `RedactorSecrets`, `RedactorPaths`, `RedactorEntities`), covering prefixed/AWS keys, passphrases, secret
+  flags, `Set-Cookie`/`Authorization` headers, spaced home paths, `/Volumes/` and `/opt/projects/`, fail-closed unknown
+  dotfiles, and labeled-only 40/64-char hex digests.
+- **Static gates**: `tools/static-gates.py` now fails closed on repo-wide secret scans, bans `Data` hashing
+  (`Data.hashValue` / `Data.hash(into:)`), and bans shared `URLSession` and cache usage across modules.
 - `ClaudeSignIn` no longer fails with `processesUnreadable` when a process merely starts or ends while the login guard reads the
   process table: a table with a hidden process, or none at all, is read again up to 3 times, 30 ms apart. One that stays
   unreadable still fails.

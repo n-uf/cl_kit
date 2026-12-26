@@ -4,6 +4,8 @@ import os
 @testable import AppLifecycle
 
 @Suite(.timeLimit(.minutes(1))) struct UpdateCheckerSafeNetTests {
+    // Foundation's `URLProtocol` is not `Sendable`; all mutable state on `StubProtocol`
+    // is guarded by `private static let lock = OSAllocatedUnfairLock(initialState: Registry())`.
     private final class StubProtocol: URLProtocol, @unchecked Sendable {
         struct Plan: Sendable {
             var status: Int
