@@ -22,7 +22,7 @@ apps (planned higher tiers: `cl_shell`, `cl_devkit`). See `README.md`.
   `-application-extension`. `ProfileCore`, `SafeFS`, and `AddressPrivacy` stay app-extension-safe; `ProfileCore` and
   `SafeFS` stay Linux-portable.
 - **Layers:** `ProfileCore`, `SafeFS`, `Runs`, and `SafeNet` import nothing of ours; `ClaudeAuth` imports `ProfileCore`
-  and `Runs`; `ClaudeHooks` imports `ClaudeAuth`, `Runs`, and `SafeFS`; `AppLifecycle` imports `SafeFS`;
+  and `Runs`; `ClaudeHooks` imports `ClaudeAuth`, `Runs`, and `SafeFS`; `AppLifecycle` imports `SafeFS` and `SafeNet`;
   `AgentUsageExchange` imports `ProfileCore`, `SafeFS`, and `AppLifecycle` (never `ClaudeAuth` and never hardcoding a
   vendor); `AgentUsageDirect` imports those, `ClaudeAuth`, and `AgentUsageExchange`. No AppKit or SwiftUI in T1/T2 core
   or provider modules, no app paths/names or global state, no logging. `AddressPrivacy` may use Apple's UI frameworks,
