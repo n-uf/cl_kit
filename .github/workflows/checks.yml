@@ -44,7 +44,7 @@ jobs:
       - name: swift build
         run: swift build
 
-      - name: swift test --parallel
+      - name: swift test (parallel, then Redactor property suite)
         run: |
           swift test --parallel --skip RedactorPropertyTests
           swift test --skip-build --filter RedactorPropertyTests
