@@ -3,7 +3,14 @@
 All notable changes to cl_kit are listed here, newest first. Calendar versions, `YY.M.R`, tagged `vYY.M.R` (see README ▸
 Versions and release).
 
-## Unreleased
+## 26.12.7
+
+**What an app changes when it takes it:**
+
+- **Take with `agent-usage` `v0.4.0`.** `CAgentUsageV2` and `CAgentUsageDirect` now carry `agent-usage` `0.4.0`'s headers (`au_v2_local_seat_key` and `verifiedIdentity`).
+- **One more layer (`SafeNet`, `Net/`).** `kit_build` builds `SafeNet` and `kit_link` links it (as a dependency of `AppLifecycle`); an app whose build script stamps layer folders adds `Net`.
+
+New and changed:
 
 - **SafeNet**: new module for HTTPS-only, ephemeral, size-capped requests with explicit redirect control (`PublicClient`,
   `AuthenticatedClient`, `RedirectPolicy`) and process cache hardening (`SafeNet.hardenProcessCaches(bundleIDs:)`, disabling
