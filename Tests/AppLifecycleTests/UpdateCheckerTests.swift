@@ -11,6 +11,11 @@ import os
             var status: Int
             var body: Data = Data()
             var redirectTo: URL? = nil
+            /// Set `true` only for redirects expected to be refused: CFNetwork does not synthesize a response
+            /// for a custom `URLProtocol` after `completionHandler(nil)`, while emitting `didReceive`/`didFinishLoading`
+            /// after `wasRedirectedTo` on a followed redirect races CFNetwork's async `willPerformHTTPRedirection`
+            /// callback and can finish the task with 302 instead of 200.
+            var deliverRedirectResponse: Bool = false
         }
 
         private struct Registry {
@@ -58,8 +63,10 @@ import os
                 let redirectResponse = HTTPURLResponse(url: url, statusCode: plan.status, httpVersion: "HTTP/1.1",
                                                        headerFields: ["Location": target.absoluteString])!
                 client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: target), redirectResponse: redirectResponse)
-                client?.urlProtocol(self, didReceive: redirectResponse, cacheStoragePolicy: .notAllowed)
-                client?.urlProtocolDidFinishLoading(self)
+                if plan.deliverRedirectResponse {
+                    client?.urlProtocol(self, didReceive: redirectResponse, cacheStoragePolicy: .notAllowed)
+                    client?.urlProtocolDidFinishLoading(self)
+                }
                 return
             }
             let headers = ["Content-Type": "application/json", "Content-Length": String(plan.body.count)]
@@ -124,7 +131,7 @@ import os
         for (fromString, toString) in cases {
             let from = URL(string: fromString)!, to = URL(string: toString)!
             StubProtocol.register(to, .init(status: 200, body: okBody))
-            StubProtocol.register(from, .init(status: 302, redirectTo: to))
+            StubProtocol.register(from, .init(status: 302, redirectTo: to, deliverRedirectResponse: true))
             defer { StubProtocol.unregister(from); StubProtocol.unregister(to) }
 
             let answer = await UpdateChecker.fetch(URLRequest(url: from), configuration: stubbedConfig())

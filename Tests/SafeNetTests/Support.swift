@@ -9,7 +9,11 @@ final class StandIn: URLProtocol, @unchecked Sendable {
     enum Step: Sendable {
         case reply(Int, length: Int?)
         case body(Data)
-        case redirect(URL)
+        /// A 302 redirect to `to`. Set `deliverFallbackResponse: true` only when the redirect is expected to be
+        /// refused: CFNetwork does not synthesize a response for a custom `URLProtocol` after `completionHandler(nil)`,
+        /// whereas emitting `didReceive`/`didFinishLoading` after `wasRedirectedTo` on a followed redirect races
+        /// CFNetwork's async `willPerformHTTPRedirection` callback and can finish the task with 302 instead of 200.
+        case redirect(URL, deliverFallbackResponse: Bool = false)
         case fail(URLError.Code)
         case finish
     }
@@ -50,11 +54,14 @@ final class StandIn: URLProtocol, @unchecked Sendable {
                 let r = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
                 client?.urlProtocol(self, didReceive: r, cacheStoragePolicy: .allowed)
             case .body(let data): client?.urlProtocol(self, didLoad: data)
-            case .redirect(let to):
+            case .redirect(let to, let deliverFallbackResponse):
                 let r = HTTPURLResponse(url: url, statusCode: 302, httpVersion: "HTTP/1.1", headerFields: ["Location": to.absoluteString])!
                 client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: to), redirectResponse: r)
-                // (as the system's own loader: the redirect's answer is the reply when it isn't followed, and is passed over when it is)
-                client?.urlProtocol(self, didReceive: r, cacheStoragePolicy: .notAllowed)
+                if deliverFallbackResponse {
+                    client?.urlProtocol(self, didReceive: r, cacheStoragePolicy: .notAllowed)
+                    client?.urlProtocolDidFinishLoading(self)
+                }
+                return
             case .fail(let code): client?.urlProtocol(self, didFailWithError: URLError(code))
             case .finish: client?.urlProtocolDidFinishLoading(self)
             }

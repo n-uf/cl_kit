@@ -143,7 +143,7 @@ enum Client: CaseIterable, Sendable {
                                     ("https://api.example.com:8443", "https://api.example.com:8443", true),
                                     ("https://api.example.com", "https://other.example.com", false), ("https://api.example.com", "https://api.example.com:8443", false),
                                     ("https://api.example.com:8443", "https://api.example.com", false), ("https://api.example.com", "http://api.example.com", false)] {
-            let target = StandIn.serve(to, [.reply(200, length: body.count), .body(body), .finish]), first = StandIn.serve(from, [.redirect(target), .finish])
+            let target = StandIn.serve(to, [.reply(200, length: body.count), .body(body), .finish]), first = StandIn.serve(from, [.redirect(target, deliverFallbackResponse: !follows)])
             let e = await end { try await AuthenticatedClient.send(URLRequest(url: first), configuration: Client.authenticated.configuration()) }
             #expect(e == (follows ? .answer(200, body) : .answer(302, Data())), "\(from) to \(to): \(e)")
             #expect(StandIn.started(target) == follows, "\(from) to \(to)")
@@ -198,7 +198,7 @@ enum Client: CaseIterable, Sendable {
         for (policy, to, follows) in [(RedirectPolicy.sameOrigin, same, true), (.sameOrigin, other, false), (.none, same, false), (.httpsOnly, other, true), (.httpsOnly, plain, false),
                                       (.allowedHosts(["WWW.example.com"]), other, true), (.allowedHosts(["www.example.com"]), same, false), (.allowedHosts(["www.example.com"]), plain, false),
                                       (.allowedHosts([]), same, false)] {
-            let target = StandIn.serve(to, [.reply(200, length: body.count), .body(body), .finish]), first = StandIn.serve(same, [.redirect(target), .finish])
+            let target = StandIn.serve(to, [.reply(200, length: body.count), .body(body), .finish]), first = StandIn.serve(same, [.redirect(target, deliverFallbackResponse: !follows)])
             let e = await end { try await PublicClient.send(URLRequest(url: first), redirects: policy, configuration: Client.anonymous.configuration()) }
             #expect(e == (follows ? .answer(200, body) : .answer(302, Data())), "\(policy) to \(to): \(e)")
             #expect(StandIn.started(target) == follows, "\(policy) to \(to)")
@@ -207,10 +207,10 @@ enum Client: CaseIterable, Sendable {
 
     /// The cap is the reply's that comes in the end; a second redirect is held against the address first asked.
     @Test func afterARedirect() async {
-        let big = StandIn.serve("https://www.example.com", [.reply(200, length: nil), .body(Data(count: 101))]), first = StandIn.serve([.redirect(big), .finish])
+        let big = StandIn.serve("https://www.example.com", [.reply(200, length: nil), .body(Data(count: 101))]), first = StandIn.serve([.redirect(big)])
         #expect(await end { try await PublicClient.send(URLRequest(url: first), maxBytes: 100, redirects: .httpsOnly, configuration: Client.anonymous.configuration()) }
                 == .error(.dataLengthExceedsMaximum))
-        let away = StandIn.serve("https://www.example.com", [.reply(200, length: 0), .finish]), hop = StandIn.serve([.redirect(away), .finish]), start = StandIn.serve([.redirect(hop), .finish])
+        let away = StandIn.serve("https://www.example.com", [.reply(200, length: 0), .finish]), hop = StandIn.serve([.redirect(away, deliverFallbackResponse: true)]), start = StandIn.serve([.redirect(hop)])
         #expect(await end { try await Client.anonymous.send(start) } == .answer(302, Data()))
         #expect(StandIn.started(hop) && !StandIn.started(away))
     }
