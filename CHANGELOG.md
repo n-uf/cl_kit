@@ -13,7 +13,7 @@ Versions and release).
 - **AppLifecycle**: `Redactor` replaced its regular expressions with a linear, zero-regex, 3-phase UTF-8 byte pipeline
   (`RedactorCore`, `RedactorSecrets`, `RedactorPaths`, `RedactorEntities`), covering prefixed/AWS keys, passphrases, secret
   flags, `Set-Cookie`/`Authorization` headers, spaced home paths, `/Volumes/` and `/opt/projects/`, fail-closed unknown
-  dotfiles, and labeled-only 40/64-char hex digests.
+  dotfiles; 40/64-char hex digests are kept only when labeled.
 - **Static gates**: `tools/static-gates.py` now fails closed on repo-wide secret scans, bans `Data` hashing
   (`Data.hashValue` / `Data.hash(into:)`), and bans shared `URLSession` and cache usage across modules.
 - `ClaudeSignIn` no longer fails with `processesUnreadable` when a process merely starts or ends while the login guard reads the
