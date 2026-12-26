@@ -19,7 +19,7 @@ private struct Seeded: RandomNumberGenerator {
 
 /// What holds for every text, tried on generated ones: each secret form in each quoting in each container, each folder form in each
 /// place, and what they leave alone.
-@Suite(.timeLimit(.minutes(2))) struct RedactorPropertyTests {
+@Suite(.serialized, .timeLimit(.minutes(2))) struct RedactorPropertyTests {
     static let redactor = Redactor(home: "/Users/kim.sample", user: "kim.sample", names: ["Acme Payroll"])
     static let email = "zed.sample@example.com"
     /// (apart from the names put after it, which a scan of the sources for people's folders would stop at)
@@ -99,12 +99,13 @@ private struct Seeded: RandomNumberGenerator {
         #expect(r.redact("mailto:zed.sample@example.com") == "mailto:<address>")
     }
 
-    @Test func nothingIsLeftOfAFolderHoweverItIsWritten() {
+    @Test func nothingIsLeftOfAFolderHoweverItIsWritten() async {
         var g = Seeded(state: 3)
         let home = "\(Self.users)José Sample", r = Redactor(home: home, user: "jsample")
         let roots = ["/Users/kim.sample/", "\(Self.users)Kim Sample/", "/home/kim/", "/System/Volumes/Data\(Self.users)kim/", "/Volumes/", "/opt/projects/", "~/", "~/Documents/", "~/.claude/projects/", "~/.config/",
                      home.precomposedStringWithCanonicalMapping + "/", home.decomposedStringWithCanonicalMapping.uppercased() + "/Library/", "/System/Volumes/Data" + home + "/"]
         for root in roots {
+            await Task.yield()
             for _ in 0..<12 {
                 let a = g.canary(), b = g.canary(), c = g.canary(), low = g.canary().lowercased()
                 for tail in ["\(a)/\(b)/\(c).csv", "\(a)//\(b)///\(c).csv", "\(a).com \(b)/2026/\(c).pdf", "\(a)'s \(b)/x/\(c).txt", "\(a) \(b) 2026/\(c)", "\(a)/\(b) \(c) 2026.pdf", "\(a) (\(b))/\(c)"] {
@@ -197,13 +198,14 @@ private struct Seeded: RandomNumberGenerator {
 
     // MARK: 4 · twice is once
 
-    @Test func aSecondPassChangesNothing() {
+    @Test func aSecondPassChangesNothing() async {
         var g = Seeded(state: 7)
         let hostile = Redactor(home: "\(Self.users)key", user: "key", names: ["path", "name", "ip"])
         let words = Self.sentinels + ["key", "path", "name", "ip", "<key>", "<key>LEFT", "<path>", "--secret=<key>LEFT", "token: <name>LEFT", "~/<path>LEFT", "/Volumes/<path>LEFT/x", "password=\"<key>LEFT\"",
                                       "key = \"key\"", "\(Self.users)key/key/path", "path=\(Self.users)key", Self.email, "10.0.0.1", "Bearer abcdefgh", "Basic key", "Cookie: name=key", "\"password\": \"a b",
                                       "{\"m\": \"\\\"token\\\": \\\"a b\\\"\"}", "?f=%2FUsers%2Fkey%2Fab%20c", "admin:pw!@10.0.0.9/db", "a1b2c3d4e5f6a7b8c9d0e1f2a3b4", "Acme Payroll", "eyJ" + "abcdef", "and", "is"]
-        for _ in 0..<4_000 {
+        for i in 0..<4_000 {
+            if i & 0xFF == 0 { await Task.yield() }
             let text = (0..<Int.random(in: 1...6, using: &g)).map { _ in words.randomElement(using: &g)! }.joined(separator: [" ", "\n", ", ", "; "].randomElement(using: &g)!)
             for r in [Self.redactor, hostile] {
                 let once = r.redact(text), twice = r.redact(once)
@@ -219,17 +221,19 @@ private struct Seeded: RandomNumberGenerator {
     // MARK: 5 · linear
 
     /// The bytes looked at are no more than 8 for each byte of the text, at every size, on texts made to be read over and over.
-    @Test func theWorkGrowsWithTheTextAndNoFaster() {
+    @Test func theWorkGrowsWithTheTextAndNoFaster() async {
         for size in [4_000, 40_000, 400_000] {
             // (the largest size only for some: without the optimiser each takes most of a second)
             for unit in size == 400_000 ? ["-", "a", "Set-Cookie: [", "token='", "a@"] : ["-", "a", "Set-Cookie: [", "token=", "token='", "token=\"token='", "token=\\\"", "token={\n", "token=\"\n", "token=[", "--token ", "a@", "a:b@", "x://a:b/", "sk-", "eyJ-", "eyJa.", "/", "/Users/", "~/a ",
                          "~/.claude/a b ", "'~/x", "/Volumes/A ", "\\", "\\/a", "%41", "bearer ", " ", "=", "1.", "<", "\"", "-----BEGIN A", "kim.sampl "] {
+                await Task.yield()
                 let text = String(repeating: unit, count: size / unit.utf8.count), steps = Self.redactor.redactWithStepCount(text).steps
                 #expect(steps <= 8 * text.utf8.count, "\(unit.debugDescription) × \(size): \(Double(steps) / Double(text.utf8.count)) for each byte")
             }
             for unit in ["zqcanary ", "zqcanary\\\" ", "zqcanary' "] {
                 let value = String(repeating: unit, count: size / unit.utf8.count)
                 for (text, want) in [("password=\"\(value)\" ok", "password=\"<key>\" ok"), ("password=\"\(value)", "password=\"<key>"), ("{\"token\": \"\(value)\", \"n\": 1}", "{\"token\": \"<key>\", \"n\": 1}")] {
+                    await Task.yield()
                     let start = ContinuousClock.now, (out, steps) = Self.redactor.redactWithStepCount(text), took = ContinuousClock.now - start
                     #expect(out == want && steps <= 8 * text.utf8.count, "\(unit) × \(size): \(steps) steps, \(out.prefix(80))")
                     // (the steps are the measure; the clock only says that a step is a small one, and less so without the optimiser)
@@ -247,14 +251,15 @@ private struct Seeded: RandomNumberGenerator {
 
     /// The same for what is looked back or ahead for: dashes in a name, a path's quote that never closes, escapes, headers, "@" alone;
     /// and for rows of random pieces, whatever they come to.
-    @Test func theWorkOfLookingAheadGrowsWithTheTextToo() {
+    @Test func theWorkOfLookingAheadGrowsWithTheTextToo() async {
         var g = Seeded(state: 9)
         let pieces = ["-", "--", "--a", "--key", "a", "key", "token", "=", ":", ": ", " ", "\n", "\"", "'", "`", "\\", "\\\"", "\\/", "/", "//", "~/", "/Users/", "/Volumes/a", "/opt/projects/", "@", ".", ",", "{", "}", "[", "]", "<", "<key>", "(", "%2F",
                       "Bearer ", "Authorization:", "Cookie:", "://", "sk-" + "abcdefg", "eyJ" + "a", "a1B2", "+", "“", "é", "7", "kim.sample", "-----BEGIN ", "-----END ", "$'", "&", ";", "#"]
         var units = ["--a", "a--a", "--a”", "--key-", "\"/Users/sample","'/Volumes/a b", "`~/a ", "\"//opt/projects/a", "\\\"/Users/sample","@", "/@", "a,@", "=@", "@~", "Authorization:$''", "Authorization:\\\"x]", "Authorization:", "Authorization: ", "Authorization:Basic ", "token=\"a\"\\\\", "password=\"a\n=", "a=\"\n",
                      "-----BEGIN ", "-----BEGIN A ", "a/sk-" + "abcdefg/", "a+sk-" + "abcdefg.", "sk-" + "abcdefg@", "x:sk-" + "abcdefg@", ":\\/", ":\\/\\/a@", "token={'", "token={\\\"}", "--key\" ", "%2F%2FUsers", "token= \n"]
         for _ in 0..<400 { units.append((0..<Int.random(in: 1...5, using: &g)).map { _ in pieces.randomElement(using: &g)! }.joined()) }
-        for unit in units {
+        for (i, unit) in units.enumerated() {
+            if i & 0xF == 0 { await Task.yield() }
             for head in ["", "password=\"", "'/Users/"] {
                 let text = head + String(repeating: unit, count: 3_000 / unit.utf8.count), steps = Self.redactor.redactWithStepCount(text).steps
                 #expect(steps <= 24 * text.utf8.count, "\(head)\(unit.debugDescription): \(Double(steps) / Double(text.utf8.count)) for each byte")
