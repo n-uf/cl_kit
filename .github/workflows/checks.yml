@@ -45,7 +45,9 @@ jobs:
         run: swift build
 
       - name: swift test --parallel
-        run: swift test --parallel
+        run: |
+          swift test --parallel --skip RedactorPropertyTests
+          swift test --skip-build --filter RedactorPropertyTests
 
       # AgentUsageExchange can reach no direct read. (The tests of the two modules that call agent-usage's library need the library, which
       # isn't in this repository: tools/agent-usage.sh test, where there is one.)

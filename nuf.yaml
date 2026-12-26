@@ -17,7 +17,8 @@ checks:
   full: [self-test, source, package, secrets]
   mac-package:
     - { name: mac-swift-build, run: [swift, build], timeout: 5m, proving: true }
-    - { name: mac-swift-test, run: [swift, test, --parallel], timeout: 6m, proving: true }
+    - { name: mac-swift-test, run: [swift, test, --parallel, --skip, RedactorPropertyTests], timeout: 4m, proving: true }
+    - { name: mac-swift-test-redactor, run: [swift, test, --skip-build, --filter, RedactorPropertyTests], timeout: 4m, proving: true }
     - { name: mac-agent-usage-split, run: [bash, tools/agent-usage.sh, split], timeout: 2m, proving: true }
     - { name: mac-extensions, run: [bash, tools/package-mac.sh, extensions], timeout: 3m, proving: true }
   mac-checks:
