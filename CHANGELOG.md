@@ -30,6 +30,9 @@ Versions and release).
   numbers are (`"bracketed"` or `"claimed"`); nil is left out of the JSON.
 - **AgentUsageExchange**: `RefreshRequest.Source.antigravity(agy:home:)`. `home` is the one `agy` runs in, for a second profile; left out, it
   is the exchange's, as before.
+- **AgentUsageExchange**: `localSeatKey(vendor:product:profile:machineId:)`, the key of a product's profile on this Mac. The headers are
+  agent-usage 0.4.0's, so a library of another version is refused; `tools/agent-usage.sh link` also checks its `providers` variant
+  (Claude, Codex and Antigravity, no direct read) when the folder has it.
 - **ProfileCore**: `FreshnessPolicy`, one ladder for how old a number may be (fresh under 15 minutes, aging under 30, then stale; a full
   limit is held until it resets), and `PrimaryLimits.project`, the two limits a small surface shows out of several groups' (the worst
   of each, or a pinned group's).

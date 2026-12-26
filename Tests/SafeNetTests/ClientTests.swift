@@ -243,6 +243,27 @@ enum Client: CaseIterable, Sendable {
         s.invalidateAndCancel()
     }
 
+    /// The session's question itself, with no request sent: a redirect that is allowed goes on as the very request proposed, a refused
+    /// one as none.
+    @Test func answersARedirectWithThatRequestOrNone() {
+        let asked = url("https://api.example.com/a"), same = "https://api.example.com/b", other = "https://www.example.com/b", plain = "http://api.example.com/b"
+        for (policy, to, follows) in [(RedirectPolicy.none, same, false), (.sameOrigin, same, true), (.sameOrigin, other, false), (.sameOrigin, plain, false),
+                                      (.httpsOnly, other, true), (.httpsOnly, plain, false), (.allowedHosts(["www.example.com"]), other, true), (.allowedHosts(["www.example.com"]), same, false)] {
+            let c = CappedSession(maxBytes: 10, redirects: policy), s = URLSession(configuration: PublicClient.configuration()), t = s.dataTask(with: asked)
+            let response = HTTPURLResponse(url: asked, statusCode: 302, httpVersion: "HTTP/1.1", headerFields: ["Location": to])!
+            var next = URLRequest(url: url(to), timeoutInterval: 7)
+            next.httpMethod = "POST"; next.httpBody = Data("body".utf8); next.setValue("kept", forHTTPHeaderField: "X-Own")
+            let answers = OSAllocatedUnfairLock(initialState: [URLRequest?]())
+            c.urlSession(s, task: t, willPerformHTTPRedirection: response, newRequest: next) { r in answers.withLock { $0.append(r) } }
+            let given = answers.withLock { $0 }
+            #expect(given == [follows ? next : nil], "\(policy) to \(to)")
+            if follows, let r = given.first ?? nil {
+                #expect(r.url == next.url && r.httpMethod == "POST" && r.httpBody == next.httpBody && r.allHTTPHeaderFields == next.allHTTPHeaderFields && r.timeoutInterval == 7)
+            }
+            s.invalidateAndCancel()
+        }
+    }
+
     /// A configuration made elsewhere keeps nothing either, and is itself left as it was.
     @Test func aCallersConfigurationKeepsNothingEither() async throws {
         let given = StandIn.instead(.ephemeral), cache = URLCache(memoryCapacity: 1 << 20, diskCapacity: 0, directory: nil)

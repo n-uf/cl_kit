@@ -91,6 +91,41 @@ import Testing
         #expect(!UsageExchange.libraryVersion.isEmpty && UsageExchange.Configuration.commandFolder?.path.hasSuffix("/n-uf-au/v2/cli") == true)
     }
 
+    /// The key of a profile on one machine: always the same for the same names, and another for any other machine or profile.
+    @Test func aLocalKeyIsItsMachinesAndProfiles() async throws {
+        let home = try Home(), e = exchange(home), codex = Product.codex
+        // the contract's own examples (agent-usage's contract/v2/fixtures/identity.json)
+        #expect(try await e.localSeatKey(vendor: "openai", product: codex, machineId: "machine-example").rawValue == "openai/local-db307b400c4cdc9c")
+        #expect(try await e.localSeatKey(vendor: "google", product: .antigravity, profile: "work", machineId: "machine-example").rawValue == "google/local-5e5747450aa7db43")
+        var keys: Set<SeatKey> = []
+        for machine in [nil, "machine-a", "machine-b"] {
+            for profile in ["default", "work", "work-2"] {
+                let key = try await e.localSeatKey(vendor: "openai", product: codex, profile: profile, machineId: machine)
+                #expect(try await exchange(home, "other").localSeatKey(vendor: "openai", product: codex, profile: profile, machineId: machine) == key, "the same from any program")
+                #expect(key.rawValue.hasPrefix("openai/local-") && !key.isVendors)
+                keys.insert(key)
+            }
+        }
+        #expect(keys.count == 9)
+        // on this Mac it is what a seat's subject gives
+        for (vendor, product, profile) in [("openai", codex, "default"), ("openai", codex, "work"), ("google", Product.antigravity, "default")] {
+            #expect(try await e.localSeatKey(vendor: vendor, product: product, profile: profile) == e.seatKey(for: .local(vendor: vendor, product: product, profile: profile)))
+        }
+        #expect(try await e.localSeatKey(vendor: "openai", product: codex) == e.localSeatKey(vendor: "openai", product: codex, profile: "default"))
+        // without a machine the request doesn't name one, not even as null
+        #expect(try !Wire.text(LocalSeatKeyRequest(vendor: "openai", product: codex, profile: "default", machineId: nil)).contains("machineId"))
+    }
+
+    @Test func aLocalKeyTakesOnlyTheContractsNames() async throws {
+        let home = try Home(), e = exchange(home)
+        for bad in ["", "OpenAI", "open ai", "-openai", "open/ai", "open_ai", "openaı", String(repeating: "a", count: 33)] {
+            #expect(await failure { try await e.localSeatKey(vendor: bad, product: .codex) }?.kind == .badInput, "vendor \"\(bad)\"")
+            #expect(await failure { try await e.localSeatKey(vendor: "openai", product: .codex, profile: bad) }?.kind == .badInput, "profile \"\(bad)\"")
+        }
+        #expect(await failure { try await e.localSeatKey(vendor: "openai", product: .codex, machineId: " ") }?.kind == .badInput, "a machine with no name")
+        #expect(try await e.localSeatKey(vendor: String(repeating: "a", count: 32), product: .codex).isVendors == false)
+    }
+
     // MARK: whose it is
 
     @Test func theThreeLooks() throws {
@@ -377,7 +412,7 @@ import Testing
         let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         nm.waitUntilExit()
         let ours = Set(text.split(whereSeparator: \.isWhitespace).filter { $0.hasPrefix("_au_") }.map { String($0.dropFirst()) })
-        #expect(ours == ["au_version", "au_free", "au_providers", "au_discover", "au_v2_seat_key", "au_v2_peek", "au_v2_list_peer_seats", "au_v2_lock_path", "au_v2_observe", "au_v2_refresh",
+        #expect(ours == ["au_version", "au_free", "au_providers", "au_discover", "au_v2_seat_key", "au_v2_local_seat_key", "au_v2_peek", "au_v2_list_peer_seats", "au_v2_lock_path", "au_v2_observe", "au_v2_refresh",
                          "au_claude_folder_identity"])
     }
 }

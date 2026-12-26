@@ -25,6 +25,8 @@ final class StandIn: URLProtocol, @unchecked Sendable {
     private static let book = OSAllocatedUnfairLock(initialState: Book())
 
     /// An address of its own that is answered with `steps`. A script without `.finish`, `.fail` or `.redirect` leaves the request open.
+    /// So does a `.redirect` that is refused without `deliverFallbackResponse: true`: nothing more comes, and the request ends only by
+    /// its timeout. A `.redirect` is the last step served.
     static func serve(_ address: String, _ steps: [Step]) -> URL {
         let url = URL(string: address + "/" + UUID().uuidString)!
         book.withLock { $0.scripts[url] = steps }
